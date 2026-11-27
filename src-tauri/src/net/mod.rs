@@ -62,6 +62,9 @@ impl NetDoor {
     pub fn new(store: Arc<Store>) -> Result<Self> {
         let client = reqwest::Client::builder()
             .user_agent(format!("{}/{}", brand::APP_NAME, env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(|e| AppError::Network(e.to_string()))?;
         let (events, _) = broadcast::channel(64);
@@ -82,55 +85,75 @@ impl NetDoor {
         Ok(resp)
     }
 
-    /// A logged GET, optionally resuming from byte `range_from`. The returned
-    /// guard ends the activity when dropped (use it for streamed bodies).
+    /// A logged GET, optionally resuming from byte `range_from`. Redirects are
+    /// followed by hand (up to 10) so every hop is logged under the host that
+    /// answered, and the log shows which host the bytes really came from. The
+    /// returned guard ends the activity of the final hop when dropped.
     pub async fn get_ranged(
         &self,
         url: &Url,
         purpose: Purpose,
         range_from: Option<u64>,
     ) -> Result<(reqwest::Response, ActivityGuard)> {
-        let host = url.host_str().unwrap_or("unknown").to_string();
-        let _ = self.events.send(NetActivity::Started {
-            host: host.clone(),
-            purpose,
-        });
-        let guard = ActivityGuard {
-            host: host.clone(),
-            events: self.events.clone(),
-        };
-        let mut req = self.client.get(url.clone());
-        if let Some(from) = range_from {
-            req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
-        }
-        let result = req.send().await;
-        let (status, bytes_in) = match &result {
-            Ok(r) => (
-                i64::from(r.status().as_u16()),
-                r.content_length().unwrap_or(0),
-            ),
-            Err(_) => (0, 0),
-        };
-        network_log::append(
-            &self.store,
-            NetLogEntry {
-                at: now_ms(),
+        let mut current = url.clone();
+        for _ in 0..=MAX_REDIRECTS {
+            let host = current.host_str().unwrap_or("unknown").to_string();
+            let _ = self.events.send(NetActivity::Started {
                 host: host.clone(),
-                purpose: purpose.label().to_string(),
-                method: "GET".into(),
-                bytes_in: bytes_in as i64,
-                bytes_out: 0,
-                status,
-            },
-        )?;
-        let resp = result.map_err(|e| {
-            AppError::Network(format!(
-                "Could not reach {host}. Check the internet connection and try again. ({e})"
-            ))
-        })?;
-        Ok((resp, guard))
+                purpose,
+            });
+            let guard = ActivityGuard {
+                host: host.clone(),
+                events: self.events.clone(),
+            };
+            let mut req = self.client.get(current.clone());
+            if let Some(from) = range_from {
+                req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
+            }
+            let result = req.send().await;
+            let (status, bytes_in) = match &result {
+                Ok(r) => (
+                    i64::from(r.status().as_u16()),
+                    r.content_length().unwrap_or(0),
+                ),
+                Err(_) => (0, 0),
+            };
+            network_log::append(
+                &self.store,
+                NetLogEntry {
+                    at: now_ms(),
+                    host: host.clone(),
+                    purpose: purpose.label().to_string(),
+                    method: "GET".into(),
+                    bytes_in: bytes_in as i64,
+                    bytes_out: 0,
+                    status,
+                },
+            )?;
+            let resp = result.map_err(|e| {
+                AppError::Network(format!(
+                    "Could not reach {host}. Check the internet connection and try again. ({e})"
+                ))
+            })?;
+            if resp.status().is_redirection()
+                && let Some(next) = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|loc| current.join(loc).ok())
+            {
+                current = next;
+                continue;
+            }
+            return Ok((resp, guard));
+        }
+        Err(AppError::Network(
+            "The download address redirected too many times. Try again later.".into(),
+        ))
     }
 }
+
+const MAX_REDIRECTS: usize = 10;
 
 #[cfg(test)]
 mod tests {
@@ -207,5 +230,32 @@ mod tests {
                 host: "127.0.0.1".into()
             }
         );
+    }
+
+    #[tokio::test]
+    async fn redirect_logs_the_host_that_served_the_bytes() {
+        let (_d, store, door) = door();
+        let b = MockServer::start_async().await;
+        b.mock_async(|when, then| {
+            when.method(GET).path("/file");
+            then.status(200).body("payload");
+        })
+        .await;
+        let a = MockServer::start_async().await;
+        let target = format!("http://localhost:{}/file", b.port());
+        a.mock_async(|when, then| {
+            when.method(GET).path("/start");
+            then.status(302).header("location", &target);
+        })
+        .await;
+        let url = Url::parse(&a.url("/start")).unwrap();
+        let resp = door.get(&url, Purpose::ModelDownload).await.unwrap();
+        assert_eq!(resp.text().await.unwrap(), "payload");
+        let rows = network_log::list(&store, 10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].host, "localhost");
+        assert_eq!(rows[0].status, 200);
+        assert_eq!(rows[1].host, "127.0.0.1");
+        assert_eq!(rows[1].status, 302);
     }
 }

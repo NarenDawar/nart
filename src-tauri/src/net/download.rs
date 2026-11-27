@@ -66,9 +66,28 @@ fn bad_status(host: &str, status: reqwest::StatusCode) -> AppError {
     ))
 }
 
+/// First byte of a `Content-Range: bytes START-END/TOTAL` header.
+fn content_range_start(resp: &reqwest::Response) -> Option<u64> {
+    let v = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)?
+        .to_str()
+        .ok()?;
+    v.strip_prefix("bytes ")?
+        .split('-')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// Download `url` to `dest`, verifying `expected_sha256` (hex). Data goes to
 /// `dest.with_extension("part")` and is resumed from there if it exists. The
 /// final file only appears once the checksum matches. Cancelling keeps the partial file.
+///
+/// On a checksum mismatch the `.part` file is deleted. A file that already
+/// existed at `dest` is left untouched: this run never wrote it, and deleting
+/// something it did not create risks data loss.
 pub async fn download_file(
     door: &NetDoor,
     url: &Url,
@@ -89,14 +108,31 @@ pub async fn download_file(
     };
 
     let (resp, _guard) = loop {
-        if cancel.is_cancelled() {
-            return Err(AppError::Cancelled);
-        }
         let range = (existing > 0).then_some(existing);
-        let (resp, guard) = door.get_ranged(url, Purpose::ModelDownload, range).await?;
+        let (resp, guard) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+            r = door.get_ranged(url, Purpose::ModelDownload, range) => r?,
+        };
         let status = resp.status();
         if range.is_some() && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-            // The partial file does not fit what the server has: start over.
+            // Either the partial file is already complete, or it does not fit
+            // what the server has.
+            let mut hasher = Sha256::new();
+            hash_existing(&part, &mut hasher).await?;
+            if hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected_sha256.trim()) {
+                tokio::fs::rename(&part, dest).await?;
+                return Ok(dest.to_path_buf());
+            }
+            tokio::fs::remove_file(&part).await?;
+            existing = 0;
+            continue;
+        }
+        if range.is_some()
+            && status == reqwest::StatusCode::PARTIAL_CONTENT
+            && content_range_start(&resp) != range
+        {
+            // The server sent a different slice than we asked for: start over.
             tokio::fs::remove_file(&part).await?;
             existing = 0;
             continue;
@@ -143,6 +179,7 @@ pub async fn download_file(
     let mut stream = resp.bytes_stream();
     loop {
         let next = tokio::select! {
+            biased;
             _ = cancel.cancelled() => {
                 let _ = file.flush().await;
                 return Err(AppError::Cancelled);
@@ -236,9 +273,11 @@ mod tests {
         let dest = d.path().join("m.gguf");
         std::fs::write(dest.with_extension("part"), &all[..500]).unwrap();
         let server = MockServer::start_async().await;
-        server
+        let m = server
             .mock_async(|when, then| {
-                when.method(GET).path("/m.gguf");
+                when.method(GET)
+                    .path("/m.gguf")
+                    .header("range", "bytes=500-");
                 then.status(200).body(&all);
             })
             .await;
@@ -252,6 +291,7 @@ mod tests {
         )
         .await
         .unwrap();
+        m.assert_async().await;
         assert_eq!(std::fs::read(&dest).unwrap(), all);
     }
 
@@ -340,5 +380,168 @@ mod tests {
         assert!(msg.contains("free space"), "{msg}");
         let other = map_write_error(std::io::Error::other("x"), None);
         assert!(matches!(other, AppError::Io(_)));
+    }
+
+    #[tokio::test]
+    async fn complete_part_with_416_is_finished_without_redownload() {
+        let (d, _s, door) = door();
+        let all = data(2500);
+        let dest = d.path().join("m.gguf");
+        std::fs::write(dest.with_extension("part"), &all).unwrap();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/m.gguf").header_exists("range");
+                then.status(416);
+            })
+            .await;
+        download_file(
+            &door,
+            &url(&server),
+            &dest,
+            &sha(&all),
+            |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), all);
+        assert!(!dest.with_extension("part").exists());
+    }
+
+    #[tokio::test]
+    async fn wrong_part_with_416_restarts_from_zero() {
+        let (d, _s, door) = door();
+        let all = data(2500);
+        let dest = d.path().join("m.gguf");
+        std::fs::write(dest.with_extension("part"), b"junk junk").unwrap();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/m.gguf").header_exists("range");
+                then.status(416);
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/m.gguf").is_true(|r| {
+                    !r.headers_vec()
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case("range"))
+                });
+                then.status(200).body(&all);
+            })
+            .await;
+        download_file(
+            &door,
+            &url(&server),
+            &dest,
+            &sha(&all),
+            |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), all);
+    }
+
+    #[tokio::test]
+    async fn mismatched_content_range_restarts_from_zero() {
+        let (d, _s, door) = door();
+        let all = data(3000);
+        let dest = d.path().join("m.gguf");
+        std::fs::write(dest.with_extension("part"), &all[..1000]).unwrap();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/m.gguf").header_exists("range");
+                then.status(206)
+                    .header("content-range", "bytes 0-2999/3000")
+                    .body(&all);
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/m.gguf").is_true(|r| {
+                    !r.headers_vec()
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case("range"))
+                });
+                then.status(200).body(&all);
+            })
+            .await;
+        download_file(
+            &door,
+            &url(&server),
+            &dest,
+            &sha(&all),
+            |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), all);
+    }
+
+    #[tokio::test]
+    async fn cancel_mid_stream_keeps_flushed_bytes() {
+        let (d, _s, door) = door();
+        let all = data(4000);
+        let dest = d.path().join("m.gguf");
+        let part = dest.with_extension("part");
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/m.gguf");
+                then.status(200).body(&all);
+            })
+            .await;
+        let token = CancellationToken::new();
+        let t2 = token.clone();
+        // The first progress report fires right after bytes were written.
+        let err = download_file(
+            &door,
+            &url(&server),
+            &dest,
+            &sha(&all),
+            move |_| t2.cancel(),
+            token,
+        )
+        .await;
+        assert!(matches!(err, Err(AppError::Cancelled)));
+        let kept = std::fs::read(&part).unwrap();
+        assert!(!kept.is_empty());
+        assert_eq!(kept, &all[..kept.len()]);
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn cancel_before_headers_keeps_partial() {
+        let (d, _s, door) = door();
+        let all = data(2000);
+        let dest = d.path().join("m.gguf");
+        let part = dest.with_extension("part");
+        std::fs::write(&part, &all[..300]).unwrap();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/m.gguf");
+                then.status(206)
+                    .header("content-range", "bytes 300-1999/2000")
+                    .delay(Duration::from_secs(5))
+                    .body(&all[300..]);
+            })
+            .await;
+        let token = CancellationToken::new();
+        let t2 = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            t2.cancel();
+        });
+        let started = Instant::now();
+        let err = download_file(&door, &url(&server), &dest, &sha(&all), |_| {}, token).await;
+        assert!(matches!(err, Err(AppError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(std::fs::read(&part).unwrap(), &all[..300]);
     }
 }
