@@ -10,24 +10,34 @@ interface SidebarProps {
   children?: ReactNode;
 }
 
+/**
+ * Wordmark, then the page navigation (new page and the list), then settings
+ * outside the navigation landmark.
+ */
 export function Sidebar({ onNewPage, onOpenSettings, children }: SidebarProps) {
   return (
     <div className="sidebar">
-      <p className="sidebar__wordmark">{APP_NAME}</p>
-      <button type="button" className="sidebar__action" onClick={onNewPage}>
-        <Icon.Plus />
-        New page
-      </button>
-      <div className="sidebar__list">{children}</div>
-      {onOpenSettings && (
-        <button
-          type="button"
-          className="sidebar__action sidebar__action--quiet"
-          onClick={onOpenSettings}
-        >
-          <Icon.Sliders />
-          Settings
+      <div className="sidebar__wordmark" translate="no">
+        {APP_NAME}
+      </div>
+      <nav className="sidebar__nav" aria-label="Pages">
+        <button type="button" className="sidebar__action" onClick={onNewPage}>
+          <Icon.Plus />
+          New page
         </button>
+        <div className="sidebar__list">{children}</div>
+      </nav>
+      {onOpenSettings && (
+        <div className="sidebar__foot">
+          <button
+            type="button"
+            className="sidebar__action sidebar__action--quiet"
+            onClick={onOpenSettings}
+          >
+            <Icon.Sliders />
+            Settings
+          </button>
+        </div>
       )}
     </div>
   );

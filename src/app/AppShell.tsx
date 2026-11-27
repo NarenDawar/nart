@@ -13,9 +13,7 @@ interface AppShellProps {
 export function AppShell({ sidebar, bar, main }: AppShellProps) {
   return (
     <div className="shell">
-      <nav className="shell__sidebar" aria-label="Pages">
-        {sidebar}
-      </nav>
+      <div className="shell__sidebar">{sidebar}</div>
       <div className="shell__column">
         {bar !== undefined && <header className="shell__bar">{bar}</header>}
         <main className="shell__main">{main}</main>

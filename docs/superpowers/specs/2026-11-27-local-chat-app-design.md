@@ -141,7 +141,15 @@ The owner picked **Moss**: muted sage green on soft neutrals, in a light (daytim
 | ink-3 (tertiary) | #606A59 | #8A9483 |
 | line | #D3D9CB | #2F352E |
 | accent | #3F6B3B | #9BBE91 |
-| margin fill | #6C9264 | #6F9566 |
+| margin fill | #668C5E (was #6C9264, 2.93:1 on panel) | #6F9566 |
+| accent-soft (pressed, primary text-button hover) | #DDE6D6 | #283326 |
+| field (composer, inputs, menus, dialogs) | #FBFCF8 | #1F231E |
+| on-accent (text on accent and danger) | = ground | = ground |
+| selection (text selection) | #C5D8B9 | #3D5537 |
+| danger / danger-soft | #9A3B2E / #F3E2DC | #E39A88 / #3A2723 |
+| warning / warning-soft (also the margin near full) | #7A5A12 / #F0E8D2 | #D6B46C / #332D1D |
+
+Code blocks use `--code-*` tokens (shiki css-variables theme) built from the palette; each passes 4.5:1 on panel. Tertiary ink (ink-3) is never put on panel-hi or accent-soft. The live values are in `src/design/tokens.css`.
 
 ### 7.3 Type and signature detail
 - Interface font: one well-made sans (Hanken Grotesk in the mockup; final choice in the design pass). Avoid Inter and Geist.

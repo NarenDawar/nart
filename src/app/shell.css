@@ -39,7 +39,7 @@
 .shell__main {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
 }
 
 /* Sidebar */
@@ -92,11 +92,22 @@
   font-weight: var(--weight-regular);
 }
 
+.sidebar__nav {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-height: 0;
+}
+
 .sidebar__list {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  margin-top: var(--space-4);
+  margin-top: var(--space-3);
+}
+
+.sidebar__foot {
+  padding-top: var(--space-2);
 }
 
 /* Status bar */
@@ -122,29 +133,14 @@
   background: var(--warning);
 }
 
-/* Placeholder empty state until the chat view lands */
+/* Page title in the top bar */
 
-.shell-empty {
-  max-width: var(--measure-reply);
-  margin: 0 auto;
-  padding: var(--space-12) var(--space-6);
-}
-
-.shell-empty__title {
-  font-size: var(--text-xl);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-tight);
-  margin-bottom: var(--space-2);
-}
-
-.shell-empty__body {
-  font-family: var(--font-reply);
-  font-size: var(--text-md);
-  line-height: var(--leading-reply);
-  color: var(--ink-2);
-}
-
-.shell-empty__hint {
-  padding: 0 var(--space-2);
-  color: var(--ink-2);
+.page-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }

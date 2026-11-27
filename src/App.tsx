@@ -1,24 +1,60 @@
+import { useState } from "react";
 import { AppShell } from "./app/AppShell";
 import { Sidebar } from "./app/Sidebar";
 import { StatusBar } from "./app/StatusBar";
+import { ChatView } from "./features/chat/ChatView";
+import { ConversationList, useConversations } from "./features/conversations/ConversationList";
+import type { ConversationId } from "./ipc/bindings";
 
-// Placeholder composition. The chat view (Task 10) fills `main` and the list.
 export default function App() {
+  const pages = useConversations();
+  const [selected, setSelected] = useState<ConversationId | null>(null);
+  const refresh = pages.refresh;
+
+  const title =
+    selected === null ? "New page" : (pages.items.find((p) => p.id === selected)?.title ?? "");
+
   return (
     <AppShell
       sidebar={
-        <Sidebar onNewPage={() => undefined}>
-          <p className="shell-empty__hint">Your pages will show up here.</p>
+        <Sidebar
+          onNewPage={() => {
+            setSelected(null);
+          }}
+        >
+          <ConversationList
+            items={pages.items}
+            loading={pages.loading}
+            error={pages.error}
+            search={pages.search}
+            onSearch={pages.setSearch}
+            selectedId={selected}
+            onSelect={setSelected}
+            onRename={pages.rename}
+            onDelete={async (id) => {
+              await pages.remove(id);
+              if (id === selected) setSelected(null);
+            }}
+          />
         </Sidebar>
       }
-      bar={<StatusBar state="idle" />}
+      bar={
+        <>
+          <h1 className="page-title" title={title}>
+            {title}
+          </h1>
+          <StatusBar state="idle" />
+        </>
+      }
       main={
-        <section className="shell-empty">
-          <h1 className="shell-empty__title">A blank page</h1>
-          <p className="shell-empty__body">
-            Start a new page to talk with a model. Everything you write stays on this computer.
-          </p>
-        </section>
+        <ChatView
+          conversationId={selected}
+          onCreated={(id) => {
+            setSelected(id);
+            void refresh();
+          }}
+          onChanged={() => void refresh()}
+        />
       }
     />
   );

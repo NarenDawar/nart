@@ -1,0 +1,242 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ConversationId } from "../../ipc/bindings";
+import { Icon } from "../../icons";
+import { Composer } from "./Composer";
+import { InkMargin } from "./InkMargin";
+import { MessageList, markPositions } from "./MessageList";
+import { useChatStream } from "./useChatStream";
+import "./chat.css";
+
+interface ChatViewProps {
+  /** `null`: a new, blank page. */
+  conversationId: ConversationId | null;
+  onCreated?: (id: ConversationId) => void;
+  onChanged?: () => void;
+}
+
+const STARTERS = [
+  {
+    label: "Plan a slow weekend I can drive to",
+    text: "Help me plan a slow weekend somewhere I can drive to in a few hours. I'd like quiet places, not crowds.",
+  },
+  {
+    label: "Explain what a graphics card does here",
+    text: "Explain in plain words what a graphics card does when a language model runs on my computer.",
+  },
+  {
+    label: "Tighten a paragraph I wrote",
+    text: "Make this paragraph shorter and clearer without changing what it says:\n\n",
+  },
+];
+
+/** How close to the bottom still counts as "following" the reply. */
+const STICK_PX = 96;
+
+function BlankPage({ onPick }: { onPick: (text: string) => void }) {
+  return (
+    <section className="blank" aria-labelledby="blank-title">
+      <h2 id="blank-title" className="blank__title">
+        A blank page
+      </h2>
+      <p className="blank__body">
+        Write anything below. It stays on this computer. The line on the left fills like ink as the
+        model&rsquo;s memory of this page fills up.
+      </p>
+      <ul className="blank__starters">
+        {STARTERS.map((s) => (
+          <li key={s.label}>
+            <button
+              type="button"
+              className="starter"
+              aria-label={`Start with: ${s.label}`}
+              onClick={() => {
+                onPick(s.text);
+              }}
+            >
+              <span>{s.label}</span>
+              <Icon.ChevronRight size={14} className="starter__icon" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Skeleton() {
+  return (
+    <div className="skeleton" aria-busy="true" aria-label="Opening the page">
+      <div className="skeleton__bubble" />
+      <div className="skeleton__line" />
+      <div className="skeleton__line" />
+      <div className="skeleton__line skeleton__line--short" />
+      <div className="skeleton__bubble skeleton__bubble--short" />
+      <div className="skeleton__line" />
+      <div className="skeleton__line skeleton__line--short" />
+    </div>
+  );
+}
+
+export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps) {
+  /** The page id our own first send created; that change keeps the composer as is. */
+  const createdHere = useRef<ConversationId | null>(null);
+  const chat = useChatStream(conversationId, {
+    onCreated: (id) => {
+      createdHere.current = id;
+      onCreated?.(id);
+    },
+    onChanged,
+  });
+  const [draft, setDraft] = useState("");
+  const input = useRef<HTMLTextAreaElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+
+  const { thread, streaming, pending } = chat;
+  const messages = thread?.messages ?? [];
+  const memory = thread?.memory ?? null;
+  const busy = pending || streaming !== null;
+
+  // Another page: start at the bottom with an empty composer. A new page
+  // starts with the cursor in the composer.
+  useEffect(() => {
+    if (conversationId !== null && conversationId === createdHere.current) return;
+    stick.current = true;
+    setDraft("");
+    if (conversationId === null) input.current?.focus();
+  }, [conversationId]);
+
+  // Follow the reply while the reader is at the bottom.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  });
+
+  const onScroll = () => {
+    const el = scroller.current;
+    if (!el) return;
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
+  };
+
+  const sendText = chat.send;
+  const send = useCallback(
+    (text: string) => {
+      stick.current = true;
+      void sendText(text).then((ok) => {
+        // Refused: give the words back.
+        if (!ok) setDraft((d) => (d === "" ? text : d));
+      });
+    },
+    [sendText],
+  );
+
+  const pick = (text: string) => {
+    setDraft(text);
+    const el = input.current;
+    if (el) {
+      el.focus();
+      requestAnimationFrame(() => {
+        el.setSelectionRange(el.value.length, el.value.length);
+      });
+    }
+  };
+
+  const fraction = memory && memory.capacity > 0 ? memory.used / memory.capacity : 0;
+  const condensing =
+    pending &&
+    memory !== null &&
+    (memory.state.kind === "needsCondense" || memory.state.kind === "warn");
+
+  let body;
+  if (chat.loading) body = <Skeleton />;
+  else if (chat.loadError)
+    body = (
+      <div className="page-problem" role="alert">
+        <p>This page could not be opened. {chat.loadError}</p>
+        <button type="button" className="text-button text-button--primary" onClick={chat.reload}>
+          Try again
+        </button>
+      </div>
+    );
+  else if (messages.length === 0) body = <BlankPage onPick={pick} />;
+  else
+    body = (
+      <MessageList
+        messages={messages}
+        condensations={thread?.condensations ?? []}
+        busy={busy}
+        condensing={condensing}
+        onRegenerate={(id) => {
+          stick.current = true;
+          void chat.regenerate(id);
+        }}
+        onEdit={(id, text) => {
+          stick.current = true;
+          void chat.edit(id, text);
+        }}
+        onSwitch={(id) => {
+          void chat.switchBranch(id);
+        }}
+      />
+    );
+
+  return (
+    <div className="chat">
+      <div className="chat__body">
+        <div className="chat__scroll" ref={scroller} onScroll={onScroll}>
+          <div className="chat__page">
+            <div className="chat__rail">
+              <InkMargin
+                fraction={fraction}
+                state={memory && memory.state.kind !== "ok" ? "warn" : "ok"}
+                marks={markPositions(messages, thread?.condensations ?? [])}
+              />
+            </div>
+            <div className="chat__content">{body}</div>
+          </div>
+        </div>
+      </div>
+      <div className="chat__foot">
+        {chat.error && (
+          <div className="banner" data-kind="error" role="alert">
+            <p>{chat.error}</p>
+            <button
+              type="button"
+              className="icon-button icon-button--small"
+              aria-label="Dismiss"
+              title="Dismiss"
+              onClick={chat.dismissError}
+            >
+              <Icon.X size={14} />
+            </button>
+          </div>
+        )}
+        {chat.notice && (
+          <div className="banner" data-kind="warning" role="status">
+            <p>{chat.notice}</p>
+            <button
+              type="button"
+              className="icon-button icon-button--small"
+              aria-label="Dismiss"
+              title="Dismiss"
+              onClick={chat.dismissNotice}
+            >
+              <Icon.X size={14} />
+            </button>
+          </div>
+        )}
+        <Composer
+          value={draft}
+          onChange={setDraft}
+          onSend={send}
+          onStop={chat.stop}
+          streaming={streaming !== null}
+          pending={pending}
+          memory={memory}
+          explainFull={chat.notice === null}
+          inputRef={input}
+        />
+      </div>
+    </div>
+  );
+}

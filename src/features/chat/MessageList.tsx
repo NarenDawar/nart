@@ -1,0 +1,113 @@
+import { Fragment, useEffect, useRef, useState } from "react";
+import type { CondensationMark, MessageId } from "../../ipc/bindings";
+import { CondensedMark } from "./CondensedMark";
+import { Message } from "./Message";
+import type { ChatMessage } from "./useChatStream";
+
+interface MessageListProps {
+  messages: ChatMessage[];
+  condensations: CondensationMark[];
+  busy: boolean;
+  /** The reply that is waiting for its send may be condensing first. */
+  condensing: boolean;
+  onRegenerate: (id: MessageId) => void;
+  onEdit: (id: MessageId, text: string) => void;
+  onSwitch: (id: MessageId) => void;
+}
+
+/** How often new reply text is read out to screen readers. */
+const ANNOUNCE_EVERY_MS = 2000;
+
+/**
+ * Reads a streaming reply to screen readers politely, a few sentences at a
+ * time instead of every token.
+ */
+function useStreamAnnouncer(messages: ChatMessage[]): string {
+  const last = messages.at(-1)?.message;
+  const streamingId = last?.role === "assistant" && last.status === "streaming" ? last.id : null;
+  const text = last?.role === "assistant" ? last.content : "";
+  const [said, setSaid] = useState("");
+  const spoken = useRef<{ id: MessageId | null; length: number }>({ id: null, length: 0 });
+  const latest = useRef(text);
+
+  useEffect(() => {
+    latest.current = text;
+  }, [text]);
+
+  useEffect(() => {
+    if (streamingId === null) return;
+    spoken.current = { id: streamingId, length: 0 };
+    const flush = () => {
+      const all = latest.current;
+      const fresh = all.slice(spoken.current.length).trim();
+      if (fresh !== "") {
+        spoken.current.length = all.length;
+        setSaid(fresh);
+      }
+    };
+    const t = setInterval(flush, ANNOUNCE_EVERY_MS);
+    return () => {
+      clearInterval(t);
+      flush(); // the rest, once the reply ends
+    };
+  }, [streamingId]);
+
+  return said;
+}
+
+export function MessageList({
+  messages,
+  condensations,
+  busy,
+  condensing,
+  onRegenerate,
+  onEdit,
+  onSwitch,
+}: MessageListProps) {
+  const announcement = useStreamAnnouncer(messages);
+  const marksAfter = new Map(condensations.map((c) => [c.afterMessageId, c.summary]));
+  return (
+    <>
+      <ol className="messages" aria-label="Messages">
+        {messages.map((item, i) => {
+          const summary = marksAfter.get(item.message.id);
+          const last = i === messages.length - 1;
+          return (
+            <Fragment key={item.message.id}>
+              <li className="messages__item" data-last={last}>
+                <Message
+                  item={item}
+                  busy={busy}
+                  condensing={last && condensing}
+                  onRegenerate={onRegenerate}
+                  onEdit={onEdit}
+                  onSwitch={onSwitch}
+                />
+              </li>
+              {summary !== undefined && !last && (
+                <li className="messages__item messages__item--mark">
+                  <CondensedMark summary={summary} />
+                </li>
+              )}
+            </Fragment>
+          );
+        })}
+      </ol>
+      <div className="visually-hidden" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
+    </>
+  );
+}
+
+/** Where each condensation sits along the conversation, 0 (top) to 1 (bottom). */
+export function markPositions(
+  messages: ChatMessage[],
+  condensations: CondensationMark[],
+): number[] {
+  if (messages.length === 0) return [];
+  return condensations.flatMap((c) => {
+    const i = messages.findIndex((m) => m.message.id === c.afterMessageId);
+    return i < 0 ? [] : [(i + 1) / messages.length];
+  });
+}

@@ -1,0 +1,200 @@
+import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { MessageId } from "../../ipc/bindings";
+import { Icon } from "../../icons";
+import { BranchSwitcher } from "./BranchSwitcher";
+import { CopyButton, Markdown } from "./markdown";
+import type { ChatMessage } from "./useChatStream";
+
+/** Shown for a reply cut off by the engine when no specific reason came with it. */
+export const MSG_INTERRUPTED = "The model stopped while writing this reply.";
+
+interface MessageProps {
+  item: ChatMessage;
+  /** A reply is being written or a send is waiting: no new branches now. */
+  busy: boolean;
+  /** This reply is waiting for the send to return and memory is nearly full. */
+  condensing?: boolean;
+  onRegenerate: (id: MessageId) => void;
+  onEdit: (id: MessageId, text: string) => void;
+  onSwitch: (id: MessageId) => void;
+}
+
+function UserMessage({ item, busy, onEdit, onSwitch }: MessageProps) {
+  const { message, siblings } = item;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(message.content);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const standIn = message.id < 0;
+
+  useEffect(() => {
+    if (!editing) return;
+    const el = box.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [editing]);
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${String(el.scrollHeight)}px`;
+  }, [draft, editing]);
+
+  const save = () => {
+    const text = draft.trim();
+    if (text === "" || busy) return;
+    setEditing(false);
+    if (text !== message.content.trim()) onEdit(message.id, text);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      save();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setEditing(false);
+    }
+  };
+
+  if (editing) {
+    return (
+      <div className="msg msg--user msg--editing">
+        <div className="bubble bubble--editing">
+          <textarea
+            ref={box}
+            className="bubble__input"
+            aria-label="Edit message"
+            rows={1}
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+            }}
+            onKeyDown={onKeyDown}
+          />
+          <div className="bubble__edit-actions">
+            <span className="bubble__hint">Saved as a new version. The original stays.</span>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setEditing(false);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="text-button text-button--primary"
+              disabled={busy || draft.trim() === ""}
+              onClick={save}
+            >
+              Send
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="msg msg--user">
+      <div className="bubble">{message.content}</div>
+      {!standIn && (
+        <div className="msg__tools">
+          {siblings.count > 1 && (
+            <BranchSwitcher siblings={siblings} onSwitch={onSwitch} disabled={busy} />
+          )}
+          <div className="msg__actions">
+            <CopyButton text={message.content} />
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Edit"
+              title="Edit"
+              disabled={busy}
+              onClick={() => {
+                setDraft(message.content);
+                setEditing(true);
+              }}
+            >
+              <Icon.Pencil />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AssistantMessage({ item, busy, condensing, onRegenerate, onSwitch }: MessageProps) {
+  const { message, siblings, errorText } = item;
+  const streaming = message.status === "streaming";
+  const failed = message.status === "interrupted" || message.status === "error";
+  const empty = message.content.trim() === "";
+  const standIn = message.id < 0;
+
+  return (
+    <div className="msg msg--assistant" data-status={message.status}>
+      <div className="reply" data-streaming={streaming} data-empty={empty}>
+        {!empty && <Markdown text={message.content} />}
+        {streaming && empty && (
+          <p className="reply__waiting">
+            {condensing ? "Condensing earlier messages to make room" : null}
+            <span className="caret" aria-hidden="true" />
+          </p>
+        )}
+      </div>
+      {failed && (
+        <div className="reply__problem">
+          <p>{errorText ?? MSG_INTERRUPTED}</p>
+          <button
+            type="button"
+            className="text-button text-button--primary"
+            disabled={busy}
+            onClick={() => {
+              onRegenerate(message.id);
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      )}
+      {!streaming && !standIn && (
+        <div className="msg__tools">
+          {siblings.count > 1 && (
+            <BranchSwitcher siblings={siblings} onSwitch={onSwitch} disabled={busy} />
+          )}
+          {message.status === "stopped" && <span className="msg__status">Stopped</span>}
+          <div className="msg__actions">
+            {!empty && <CopyButton text={message.content} />}
+            {!failed && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Write again"
+                title="Write again"
+                disabled={busy}
+                onClick={() => {
+                  onRegenerate(message.id);
+                }}
+              >
+                <Icon.Refresh />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One message: a user bubble in the sans, or a reply in the reading serif. */
+export const Message = memo(function Message(props: MessageProps) {
+  return props.item.message.role === "user" ? (
+    <UserMessage {...props} />
+  ) : (
+    <AssistantMessage {...props} />
+  );
+});

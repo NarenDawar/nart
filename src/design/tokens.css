@@ -4,8 +4,11 @@
  *
  * Contrast rule (WCAG AA, both themes): ink and ink-2 pass 4.5:1 on every
  * surface. ink-3 passes 4.5:1 on ground, panel and field, but not on
- * panel-hi (about 4.3:1), so tertiary text on a hovered or selected row
- * switches to ink-2. margin-fill passes 3:1 on ground as a meaningful graphic.
+ * panel-hi (about 4.3:1) or accent-soft (about 4.4:1), so tertiary text on
+ * a hovered, selected or pressed surface switches to ink-2. margin-fill
+ * passes 3:1 on ground and on panel as a meaningful graphic (light 3.47 and
+ * 3.17, dark 5.05 and 4.62). The selection tint keeps ink above 6:1.
+ * Code token colors pass 4.5:1 on code-background in both themes.
  */
 
 :root,
@@ -21,18 +24,33 @@
   --ink-3: #606a59;
   --line: #d3d9cb;
   --accent: #3f6b3b;
-  --margin-fill: #6c9264;
+  /* §7.2 had #6C9264, which is 2.93:1 on panel; darkened one step to pass 3:1. */
+  --margin-fill: #668c5e;
 
   /* From the moss-v3 mockup */
   --accent-soft: #dde6d6;
   --field: #fbfcf8;
   --on-accent: var(--ground);
+  --selection: #c5d8b9;
 
   /* State colors, earth tones that sit with the greens */
   --danger: #9a3b2e;
   --danger-soft: #f3e2dc;
   --warning: #7a5a12;
   --warning-soft: #f0e8d2;
+
+  /* Code blocks (shiki css-variables theme, see features/chat/highlight.ts) */
+  --code-background: var(--panel);
+  --code-foreground: var(--ink);
+  --code-token-keyword: #3f6b3b;
+  --code-token-string: #7a4f1c;
+  --code-token-string-expression: #7a4f1c;
+  --code-token-function: #2c5866;
+  --code-token-constant: #8a3b55;
+  --code-token-parameter: var(--ink);
+  --code-token-comment: var(--ink-3);
+  --code-token-punctuation: var(--ink-2);
+  --code-token-link: var(--accent);
 }
 
 :root[data-theme="dark"] {
@@ -51,20 +69,36 @@
   --accent-soft: #283326;
   --field: #1f231e;
   --on-accent: var(--ground);
+  /* accent-soft is about 1.2:1 on ground here, too faint for a selection. */
+  --selection: #3d5537;
 
   --danger: #e39a88;
   --danger-soft: #3a2723;
   --warning: #d6b46c;
   --warning-soft: #332d1d;
+
+  --code-background: var(--panel);
+  --code-foreground: var(--ink);
+  --code-token-keyword: #9bbe91;
+  --code-token-string: #d6b46c;
+  --code-token-string-expression: #d6b46c;
+  --code-token-function: #8cbac8;
+  --code-token-constant: #d9a3b6;
+  --code-token-parameter: var(--ink);
+  --code-token-comment: var(--ink-3);
+  --code-token-punctuation: var(--ink-2);
+  --code-token-link: var(--accent);
 }
 
 :root {
   /* Type. Fixed rem scale, steps between 1.125 and 1.167. */
   --font-ui: "Hanken Grotesk", system-ui, sans-serif;
   --font-reply: "Literata", Georgia, serif;
+  --font-code: ui-monospace, "Cascadia Mono", Consolas, monospace;
 
   --text-xs: 0.75rem; /* 12px: meta, counters */
   --text-sm: 0.875rem; /* 14px: UI body */
+  --text-base: 0.9375rem; /* 15px: what you write (bubbles, composer) */
   --text-md: 1rem; /* 16px: replies, emphasis */
   --text-lg: 1.125rem; /* 18px: section headings */
   --text-xl: 1.3125rem; /* 21px: page headings */
@@ -97,9 +131,21 @@
 
   /* Layout */
   --sidebar-width: 248px;
+  /* The page: ink margin + gap + text column, centred in the main column. */
+  --page-width: 47rem;
+  --page-gutter: var(--space-6);
+  --margin-gap: 1.375rem;
 
   /* Motion: state changes only */
   --duration-fast: 150ms;
   --duration-base: 200ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Narrow windows: a slimmer sidebar and page gutters. */
+@media (max-width: 960px) {
+  :root {
+    --sidebar-width: 216px;
+    --page-gutter: var(--space-4);
+  }
 }
