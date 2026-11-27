@@ -38,6 +38,12 @@ pub enum AppError {
     /// A request to the running model engine failed.
     #[error("{0}")]
     Engine(String),
+    /// Condensing was asked for but there is not enough earlier conversation
+    /// (or no room for the summary request itself).
+    #[error(
+        "There is not enough earlier conversation to condense. Start a new page, or delete some messages to free up memory."
+    )]
+    CannotCondense,
 }
 
 impl AppError {
@@ -54,6 +60,7 @@ impl AppError {
             AppError::NotFound => "not_found",
             AppError::EngineUnavailable(_) => "engine_unavailable",
             AppError::Engine(_) => "engine",
+            AppError::CannotCondense => "cannot_condense",
         }
     }
 }

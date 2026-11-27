@@ -13,7 +13,7 @@ pub const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n";
 /// now and must never be sent back), and so is anything whose text is empty or
 /// only whitespace. An interrupted or stopped message with partial text is
 /// kept, because that is what the user saw.
-fn is_sendable(m: &Message) -> bool {
+pub(crate) fn is_sendable(m: &Message) -> bool {
     !matches!(m.status, MessageStatus::Error | MessageStatus::Streaming)
         && !m.content.trim().is_empty()
 }
