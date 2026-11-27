@@ -80,10 +80,10 @@ impl std::fmt::Display for CondenseReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             CondenseReason::NotEnough => {
-                "There is not enough earlier conversation to condense. Start a new chat, or delete some messages to free up memory."
+                "There is not enough earlier writing on this page to condense. Start a new page to keep going."
             }
             CondenseReason::TooLong => {
-                "The earlier conversation is too long to summarize in one go. Start a new chat, or delete some of the older messages to free up memory."
+                "The earlier part of this page is too long to summarize in one go. Start a new page to keep going."
             }
         })
     }

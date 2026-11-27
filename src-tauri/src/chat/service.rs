@@ -156,7 +156,7 @@ impl ActiveStreams {
 
     /// Claims `c` for one reply. `AppError::Busy` if a reply is already
     /// being prepared or written there. The claim ends when the guard drops.
-    fn reserve(self: &Arc<Self>, c: ConversationId) -> Result<StreamGuard> {
+    pub(crate) fn reserve(self: &Arc<Self>, c: ConversationId) -> Result<StreamGuard> {
         let mut map = self.lock();
         if map.contains_key(&c) {
             return Err(AppError::Busy);

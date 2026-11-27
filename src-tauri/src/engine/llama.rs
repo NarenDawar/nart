@@ -300,7 +300,7 @@ fn status_message(status: u16, body: &str) -> &'static str {
         .unwrap_or_default();
     match status {
         400 if detail.contains("context") => {
-            "This conversation is longer than the model can read at once. Start a new page or remove some text."
+            "This page is longer than the model can read at once. Start a new page or remove some text."
         }
         401 | 403 => "The model refused the request. Restart the app.",
         503 => "The model is still loading. Try again in a moment.",

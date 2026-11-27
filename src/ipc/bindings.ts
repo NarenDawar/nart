@@ -24,6 +24,12 @@ export const commands = {
 	getThread: (conversationId: ConversationId, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<Thread>("get_thread", { conversationId, leafId }, options),
 	/**  Make the newest branch through `message_id` the active one and return it. */
 	switchBranch: (messageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<Thread>("switch_branch", { messageId }, options),
+	/**  Every page, newest first, optionally filtered by `search`. */
+	listConversations: (search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ConversationSummary[]>("list_conversations", { search }, options),
+	/**  Give a page a new name. Returns the name as saved. */
+	renameConversation: (conversationId: ConversationId, title: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("rename_conversation", { conversationId, title }, options),
+	/**  Delete a page and everything on it. This cannot be undone. */
+	deleteConversation: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_conversation", { conversationId }, options),
 };
 
 /** Events */
@@ -69,6 +75,16 @@ export type CondensationMark = {
 };
 
 export type ConversationId = number;
+
+export type ConversationSummary = {
+	id: ConversationId,
+	title: string,
+	createdAt: number,
+	updatedAt: number,
+	modelId: number | null,
+	activeLeafId: MessageId | null,
+	pinned: boolean,
+};
 
 export type MemoryState = { kind: "ok" } | { kind: "warn" } | { kind: "needsCondense" } | { kind: "tooBig"; needed: number; available: number };
 

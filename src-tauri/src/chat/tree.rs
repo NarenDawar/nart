@@ -18,9 +18,7 @@ pub struct SiblingInfo {
 }
 
 fn damaged(what: &str) -> AppError {
-    AppError::Data(format!(
-        "This conversation's message links are damaged ({what})."
-    ))
+    AppError::Data(format!("This page's message links are damaged ({what})."))
 }
 
 /// The messages from the first message down to `leaf`, in order.

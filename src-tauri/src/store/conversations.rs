@@ -328,7 +328,7 @@ pub fn set_active_leaf(store: &Store, c: ConversationId, leaf: MessageId) -> Res
     let owner = get_message(store, leaf)?.conversation_id;
     if owner != c {
         return Err(AppError::Data(
-            "That message belongs to a different conversation.".into(),
+            "That message is on a different page.".into(),
         ));
     }
     let n = store.conn().execute(

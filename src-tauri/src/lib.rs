@@ -2,6 +2,8 @@ pub mod brand;
 pub mod catalog;
 pub mod chat;
 pub mod commands;
+#[cfg(debug_assertions)]
+mod dev;
 pub mod engine;
 pub mod error;
 pub mod hardware;
@@ -17,7 +19,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use store::Store;
 
 /// Shown when a chat command runs before a model has been started.
-pub const MSG_NO_MODEL: &str = "No model is running yet. Choose a model to start chatting.";
+pub const MSG_NO_MODEL: &str = "No model is running yet. Choose a model, then try again.";
 
 /// Everything the commands share.
 ///
@@ -78,7 +80,7 @@ impl AppState {
 /// Integer ids are exported as `number`: they are SQLite row ids, far below
 /// 2^53, so the cast is exact.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    use commands::chat;
+    use commands::{chat, conversations};
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             chat::send_message,
@@ -87,6 +89,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             chat::stop_generation,
             chat::get_thread,
             chat::switch_branch,
+            conversations::list_conversations,
+            conversations::rename_conversation,
+            conversations::delete_conversation,
         ])
         .events(tauri_specta::collect_events![ChatStream])
         .dangerously_cast_bigints_to_number()
@@ -124,6 +129,8 @@ pub fn run() {
             use tauri::Manager;
             builder.mount_events(app);
             open_store(app, &app.state::<AppState>());
+            #[cfg(debug_assertions)]
+            dev::start_dev_model(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

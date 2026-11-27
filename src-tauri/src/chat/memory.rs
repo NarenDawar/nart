@@ -680,7 +680,9 @@ mod tests {
         let b = AppError::CannotCondense(CondenseReason::TooLong).to_string();
         assert_ne!(a, b);
         for m in [&a, &b] {
-            assert!(!m.contains('\u{2014}') && !m.contains("page") && !m.contains("Moss"));
+            // notebook language (spec §7.3): the recovery is a new page
+            assert!(!m.contains('\u{2014}') && !m.contains("Moss") && !m.contains("chat"));
+            assert!(m.contains("Start a new page"));
         }
     }
 }
