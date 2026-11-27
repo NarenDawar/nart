@@ -3,7 +3,7 @@
 
 use crate::chat::{prompt, tree};
 use crate::engine::{ChatMessage, ChatRequest, Engine, StreamEvent};
-use crate::error::{AppError, Result};
+use crate::error::{AppError, CondenseReason, Result};
 use crate::store::Store;
 use crate::store::conversations::{
     self, Condensation, ConversationId, MessageId, NewCondensation, Role,
@@ -65,10 +65,15 @@ pub async fn measure(engine: &dyn Engine, msgs: &[ChatMessage]) -> Result<Memory
 pub fn check(usage: &MemoryUsage, next_input_tokens: u32) -> MemoryState {
     let available = usage.usable().saturating_sub(usage.used);
     if next_input_tokens > available {
-        return MemoryState::TooBig {
-            needed: next_input_tokens,
-            available,
-        };
+        // Only a message bigger than the whole window can never fit. Anything
+        // smaller fits once older turns are condensed.
+        if next_input_tokens > usage.usable() {
+            return MemoryState::TooBig {
+                needed: next_input_tokens,
+                available,
+            };
+        }
+        return MemoryState::NeedsCondense;
     }
     let after = MemoryUsage {
         used: usage.used.saturating_add(next_input_tokens),
@@ -153,12 +158,21 @@ async fn summarize(engine: &dyn Engine, req: ChatRequest) -> Result<String> {
 /// `CONDENSE_TARGET`, and never asks for a summary that cannot fit the
 /// context. Nothing is written until the summary is complete, and the write is
 /// a single INSERT (one transaction).
+///
+/// - `KEEP_RECENT` counts sendable messages (see `prompt::is_sendable`), not rows.
+/// - `pending_input_tokens` is the message about to be sent; the target is
+///   (projected path usage + pending) <= `CONDENSE_TARGET` of the usable window.
+/// - The range ends on an assistant message when possible, so the kept tail
+///   starts with a user message.
+/// - It does not loop: one summary per call. The caller re-measures once
+///   afterwards and warns (never truncates) if it is still too full.
 pub async fn condense(
     store: &Store,
     engine: &dyn Engine,
     conversation: ConversationId,
     leaf: MessageId,
     system_prompt: &str,
+    pending_input_tokens: u32,
 ) -> Result<Condensation> {
     let path = tree::path_to(store, leaf)?;
     let conds = conversations::condensations_for(store, conversation)?;
@@ -172,11 +186,29 @@ pub async fn condense(
         .max_by_key(|(pos, c)| (*pos, c.id));
     let start = prior.map_or(0, |(pos, _)| pos + 1);
     let earlier = prior.map(|(_, c)| c.summary.as_str());
-    let end = path.len().saturating_sub(KEEP_RECENT);
+    // The kept tail starts at the KEEP_RECENT-th sendable message from the end.
+    let end = path
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, m)| prompt::is_sendable(m))
+        .nth(KEEP_RECENT - 1)
+        .map_or(0, |(i, _)| i);
     if end <= start {
-        return Err(AppError::CannotCondense);
+        return Err(AppError::CannotCondense(CondenseReason::NotEnough));
     }
-    let kmax = end - start;
+    // Largest k' <= k (at least 1) where the first kept message is a sendable
+    // user message; unchanged when there is none.
+    let round_down = |k: usize| {
+        (1..=k)
+            .rev()
+            .find(|&k2| {
+                let m = &path[start + k2];
+                m.role == Role::User && prompt::is_sendable(m)
+            })
+            .unwrap_or(k)
+    };
+    let kmax = round_down(end - start);
     let capacity = engine.context_size();
 
     // Largest range whose summary request fits the context (binary search:
@@ -189,7 +221,7 @@ pub async fn condense(
         }
     };
     if !fits(1).await? {
-        return Err(AppError::CannotCondense);
+        return Err(AppError::CannotCondense(CondenseReason::TooLong));
     }
     let (mut lo, mut hi) = (1, kmax);
     while lo < hi {
@@ -222,7 +254,7 @@ pub async fn condense(
             // the summary is expected to be much shorter than what it replaces
             let est = (removed / 3).min(SUMMARY_MAX_TOKENS);
             let projected = MemoryUsage {
-                used: after + est,
+                used: after + est + pending_input_tokens,
                 ..before
             };
             Ok::<bool, AppError>(projected.fraction() <= CONDENSE_TARGET)
@@ -242,11 +274,11 @@ pub async fn condense(
     } else {
         kmax
     };
-    let k = k_target.min(k_fit);
+    let k = round_down(k_target.min(k_fit));
 
     let range = &path[start..start + k];
     if transcript(range, None).trim().is_empty() {
-        return Err(AppError::CannotCondense);
+        return Err(AppError::CannotCondense(CondenseReason::NotEnough));
     }
     let summary = summarize(engine, summary_request(transcript(range, earlier))).await?;
     let token_count = engine.count_tokens(&summary).await?;
@@ -375,7 +407,7 @@ mod tests {
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
         e.push_reply("short notes");
-        let cond = condense(&s, &e, c, ids[11], "sys").await.unwrap();
+        let cond = condense(&s, &e, c, ids[11], "sys", 0).await.unwrap();
         assert_eq!(cond.summary, "short notes");
         assert_eq!(cond.first_message_id, ids[0]);
         let out = assembled(&s, c, ids[11], "sys");
@@ -396,7 +428,7 @@ mod tests {
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
         e.push_reply("notes");
-        condense(&s, &e, c, ids[11], "sys").await.unwrap();
+        condense(&s, &e, c, ids[11], "sys", 0).await.unwrap();
         let r = &e.requests()[0];
         assert_eq!(
             r.messages[0],
@@ -420,7 +452,7 @@ mod tests {
             .await
             .unwrap();
         assert!(before.fraction() > CONDENSE_AT);
-        condense(&s, &e, c, ids[11], "sys").await.unwrap();
+        condense(&s, &e, c, ids[11], "sys", 0).await.unwrap();
         let after = measure(&e, &assembled(&s, c, ids[11], "sys"))
             .await
             .unwrap();
@@ -434,7 +466,7 @@ mod tests {
         let ids = chat(&s, c, 16, 30);
         let e = FakeEngine::new(1000);
         e.push_reply("short notes");
-        let cond = condense(&s, &e, c, ids[15], "sys").await.unwrap();
+        let cond = condense(&s, &e, c, ids[15], "sys", 0).await.unwrap();
         // 6 oldest messages are enough; 12 were eligible
         assert_eq!(cond.last_message_id, ids[5]);
     }
@@ -445,7 +477,7 @@ mod tests {
         let c = create_conversation(&s, "t", None).unwrap();
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
-        condense(&s, &e, c, ids[11], "sys").await.unwrap();
+        condense(&s, &e, c, ids[11], "sys", 0).await.unwrap();
         for (i, id) in ids.iter().enumerate() {
             let m = conversations::get_message(&s, *id).unwrap();
             assert!(m.content.starts_with(&format!("m{i}w0")));
@@ -464,12 +496,12 @@ mod tests {
             StreamEvent::Error("engine died".into()),
         ]);
         let before = assembled(&s, c, ids[11], "sys");
-        assert!(condense(&s, &e, c, ids[11], "sys").await.is_err());
+        assert!(condense(&s, &e, c, ids[11], "sys", 0).await.is_err());
         assert!(conversations::condensations_for(&s, c).unwrap().is_empty());
         assert_eq!(assembled(&s, c, ids[11], "sys"), before);
         // an engine that fails outright leaves nothing behind either
         e.fail_with(Some("down"));
-        assert!(condense(&s, &e, c, ids[11], "sys").await.is_err());
+        assert!(condense(&s, &e, c, ids[11], "sys", 0).await.is_err());
         assert!(conversations::condensations_for(&s, c).unwrap().is_empty());
     }
 
@@ -485,7 +517,7 @@ mod tests {
                 completion_tokens: 1,
             },
         ]);
-        let err = condense(&s, &e, c, ids[11], "sys").await.unwrap_err();
+        let err = condense(&s, &e, c, ids[11], "sys", 0).await.unwrap_err();
         assert!(matches!(err, AppError::Engine(_)));
         assert!(conversations::condensations_for(&s, c).unwrap().is_empty());
     }
@@ -496,10 +528,13 @@ mod tests {
         let c = create_conversation(&s, "t", None).unwrap();
         let ids = chat(&s, c, KEEP_RECENT, 20);
         let e = FakeEngine::new(1000);
-        let err = condense(&s, &e, c, ids[KEEP_RECENT - 1], "sys")
+        let err = condense(&s, &e, c, ids[KEEP_RECENT - 1], "sys", 0)
             .await
             .unwrap_err();
-        assert!(matches!(err, AppError::CannotCondense));
+        assert!(matches!(
+            err,
+            AppError::CannotCondense(CondenseReason::NotEnough)
+        ));
         assert!(e.requests().is_empty());
     }
 
@@ -510,7 +545,7 @@ mod tests {
         let ids = chat(&s, c, 14, 30);
         let e = FakeEngine::new(520);
         e.push_reply("notes");
-        let cond = condense(&s, &e, c, ids[13], "sys").await.unwrap();
+        let cond = condense(&s, &e, c, ids[13], "sys", 0).await.unwrap();
         // oldest-first, and fewer than the 10 that were eligible
         assert_eq!(cond.first_message_id, ids[0]);
         assert_eq!(cond.last_message_id, ids[1]);
@@ -525,8 +560,11 @@ mod tests {
         let c = create_conversation(&s, "t", None).unwrap();
         let ids = chat(&s, c, 8, 30);
         let e = FakeEngine::new(450);
-        let err = condense(&s, &e, c, ids[7], "sys").await.unwrap_err();
-        assert!(matches!(err, AppError::CannotCondense));
+        let err = condense(&s, &e, c, ids[7], "sys", 0).await.unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::CannotCondense(CondenseReason::TooLong)
+        ));
         assert!(conversations::condensations_for(&s, c).unwrap().is_empty());
     }
 
@@ -537,10 +575,10 @@ mod tests {
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
         e.push_reply("FIRSTSUM remembers alpha");
-        let first = condense(&s, &e, c, ids[11], "sys").await.unwrap();
+        let first = condense(&s, &e, c, ids[11], "sys", 0).await.unwrap();
         let ids = extend(&s, c, &ids, 8, 20);
         e.push_reply("SECONDSUM");
-        let second = condense(&s, &e, c, ids[19], "sys").await.unwrap();
+        let second = condense(&s, &e, c, ids[19], "sys", 0).await.unwrap();
         let reqs = e.requests();
         assert!(user_text(&reqs[1]).contains("FIRSTSUM remembers alpha"));
         let path = tree::path_to(&s, ids[19]).unwrap();
@@ -554,5 +592,94 @@ mod tests {
                 .content
                 .ends_with("SECONDSUM")
         );
+    }
+
+    #[test]
+    fn needs_condense_when_it_would_fit_after_condensing() {
+        // usable 3072, used 2600, next 600: over the window now, but it fits once older turns go
+        assert_eq!(
+            check(&usage(2600, 4096, 1024), 600),
+            MemoryState::NeedsCondense
+        );
+        // bigger than the whole usable window: never fits
+        assert_eq!(
+            check(&usage(2600, 4096, 1024), 3100),
+            MemoryState::TooBig {
+                needed: 3100,
+                available: 472
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_input_raises_how_much_is_condensed() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let ids = chat(&s, c, 16, 30);
+        let e = FakeEngine::new(1000);
+        e.push_reply("short notes");
+        let cond = condense(&s, &e, c, ids[15], "sys", 100).await.unwrap();
+        // without pending input 6 messages were enough (ids[5]); with 100 more tokens
+        // coming it takes 11, rounded down so the kept tail starts with a user message
+        assert_eq!(cond.last_message_id, ids[9]);
+    }
+
+    #[tokio::test]
+    async fn range_ends_on_an_assistant_message() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let ids = chat(&s, c, 17, 30);
+        let e = FakeEngine::new(1000);
+        let cond = condense(&s, &e, c, ids[16], "sys", 0).await.unwrap();
+        // 7 would be enough, but ids[6] is a user message; stop one earlier
+        assert_eq!(cond.last_message_id, ids[5]);
+    }
+
+    #[tokio::test]
+    async fn rounding_is_skipped_when_no_user_boundary_exists() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let mut ids: Vec<MessageId> = Vec::new();
+        for i in 0..8 {
+            let mut m = NewMessage::user(c, ids.last().copied(), &words(30, &format!("a{i}w")));
+            m.role = Role::Assistant;
+            ids.push(insert_message(&s, m).unwrap());
+        }
+        let e = FakeEngine::new(1000);
+        let cond = condense(&s, &e, c, ids[7], "sys", 0).await.unwrap();
+        assert_eq!(cond.last_message_id, ids[0]);
+    }
+
+    #[tokio::test]
+    async fn keep_recent_counts_sendable_messages_not_rows() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let ids = chat(&s, c, 12, 60);
+        for i in [9, 10, 11] {
+            conversations::update_message_content(
+                &s,
+                ids[i],
+                "boom",
+                conversations::MessageStatus::Error,
+            )
+            .unwrap();
+        }
+        let e = FakeEngine::new(1000);
+        let cond = condense(&s, &e, c, ids[11], "sys", 0).await.unwrap();
+        // the last 4 sendable messages are ids[5..=8]; ids[5] is an assistant turn,
+        // so the range stops at ids[3] and the tail starts with user ids[4]
+        assert_eq!(cond.last_message_id, ids[3]);
+        let out = assembled(&s, c, ids[11], "sys");
+        assert!(out.len() > KEEP_RECENT);
+    }
+
+    #[tokio::test]
+    async fn too_few_and_too_long_have_different_plain_messages() {
+        let a = AppError::CannotCondense(CondenseReason::NotEnough).to_string();
+        let b = AppError::CannotCondense(CondenseReason::TooLong).to_string();
+        assert_ne!(a, b);
+        for m in [&a, &b] {
+            assert!(!m.contains('\u{2014}') && !m.contains("page") && !m.contains("Moss"));
+        }
     }
 }
