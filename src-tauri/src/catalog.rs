@@ -87,6 +87,15 @@ mod tests {
             assert_eq!(m.url.host_str(), Some("huggingface.co"), "{}", m.id);
             assert_eq!(m.url.scheme(), "https");
             assert!(m.url.path().ends_with(&m.file), "{}", m.id);
+            // Pinned to an immutable 40-hex commit revision, never `main`.
+            let segs: Vec<&str> = m.url.path_segments().unwrap().collect();
+            let rev = segs[segs.len() - 2];
+            assert_eq!(segs[segs.len() - 3], "resolve", "{}", m.id);
+            assert!(
+                rev.len() == 40 && rev.chars().all(|c| c.is_ascii_hexdigit()),
+                "{} url revision is {rev}",
+                m.id
+            );
             assert!(m.size_bytes > 0 && m.max_context > 0);
         }
         assert_eq!(

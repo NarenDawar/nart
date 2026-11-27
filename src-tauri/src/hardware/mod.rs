@@ -32,7 +32,8 @@ pub struct HardwareInfo {
     pub gpus: Vec<GpuInfo>,
     pub total_ram_bytes: u64,
     pub available_ram_bytes: u64,
-    pub free_disk_bytes: u64,
+    /// `None` when the drive could not be identified.
+    pub free_disk_bytes: Option<u64>,
     pub cpu_name: String,
     pub cpu_threads: u32,
 }
@@ -74,18 +75,18 @@ pub fn detect(models_dir: &Path) -> HardwareInfo {
 }
 
 /// Free space on the drive holding `dir` (or its nearest existing parent).
-fn free_disk_bytes(dir: &Path) -> u64 {
+/// `None` when the drive cannot be identified (never reported as zero).
+fn free_disk_bytes(dir: &Path) -> Option<u64> {
     let mut probe = dir;
     let resolved = loop {
         match probe.canonicalize() {
-            Ok(p) => break Some(p),
+            Ok(p) => break p,
             Err(_) => match probe.parent() {
                 Some(parent) if !parent.as_os_str().is_empty() => probe = parent,
-                _ => break None,
+                _ => return None,
             },
         }
     };
-    let Some(resolved) = resolved else { return 0 };
     let resolved = strip_verbatim(&resolved);
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks
@@ -94,43 +95,106 @@ fn free_disk_bytes(dir: &Path) -> u64 {
         .filter(|d| resolved.starts_with(strip_verbatim(d.mount_point())))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| d.available_space())
-        .unwrap_or(0)
 }
 
-/// Windows canonical paths start with the verbatim prefix, which sysinfo mount points lack.
+/// Windows canonical paths carry a verbatim prefix that sysinfo mount points
+/// lack: the verbatim form of `C:\x` becomes `C:\x`, and the verbatim UNC form
+/// of `\\srv\share` becomes `\\srv\share`.
 fn strip_verbatim(p: &Path) -> std::path::PathBuf {
+    const BS: char = '\u{5c}';
+    let verbatim = format!("{BS}{BS}?{BS}");
+    let unc = format!("{verbatim}UNC{BS}");
     let s = p.to_string_lossy();
-    match s.strip_prefix("\\\\?\\") {
-        Some(rest) => std::path::PathBuf::from(rest),
-        None => p.to_path_buf(),
+    if let Some(rest) = s.strip_prefix(&unc) {
+        std::path::PathBuf::from(format!("{BS}{BS}{rest}"))
+    } else if let Some(rest) = s.strip_prefix(&verbatim) {
+        std::path::PathBuf::from(rest.to_string())
+    } else {
+        p.to_path_buf()
     }
 }
 
-/// Memory sizes as people say them. Windows reports about 15.3 GiB for a
-/// "16 GB" laptop because hardware reserves some, so plain rounding says 15.
-/// Rule: the smallest common size that is at least `gib - 0.5`; sizes past the
-/// list round to the nearest whole GB.
-fn round_gb(bytes: u64) -> u64 {
-    const COMMON: [u64; 17] = [
-        1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 96, 128, 256,
-    ];
-    let gib = bytes as f64 / GIB as f64;
-    COMMON
-        .iter()
-        .copied()
-        .find(|&s| s as f64 >= gib - 0.5)
-        .unwrap_or_else(|| gib.round() as u64)
+/// Decides whether an adapter shares system memory (an APU or integrated chip).
+///
+/// Rule: NVIDIA is always discrete and Apple always integrated. For AMD and
+/// Intel, an adapter with under 1 GiB dedicated is integrated; one with more is
+/// still integrated unless its name carries a discrete-card marker (Radeon RX,
+/// Radeon Pro, Arc A/B series), because a Ryzen can reserve 2 to 4 GiB of RAM
+/// as "dedicated". Other vendors keep the plain test: under 1 GiB dedicated
+/// and some shared memory.
+pub(crate) fn is_integrated(
+    vendor: GpuVendor,
+    name: &str,
+    dedicated_bytes: u64,
+    shared_bytes: u64,
+) -> bool {
+    match vendor {
+        GpuVendor::Nvidia => false,
+        GpuVendor::Apple => true,
+        GpuVendor::Amd | GpuVendor::Intel => dedicated_bytes < GIB || !has_discrete_marker(name),
+        GpuVendor::Other => dedicated_bytes < GIB && shared_bytes > 0,
+    }
 }
 
+/// True for names like "RX 7600", "RX7600", "Radeon Pro W7800", "Arc A770", "Arc B580".
+fn has_discrete_marker(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let words: Vec<&str> = n
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |w: &str| words.contains(&w);
+    let series = |w: &&str, letters: &[char]| {
+        w.len() > 1
+            && w.starts_with(|c: char| letters.contains(&c))
+            && w[1..].chars().all(|c| c.is_ascii_digit())
+    };
+    has("rx")
+        || words.iter().any(|w| {
+            w.len() > 2 && w.starts_with("rx") && w[2..].chars().all(|c| c.is_ascii_digit())
+        })
+        || (has("radeon") && has("pro"))
+        || has("instinct")
+        || (has("arc") && words.iter().any(|w| series(w, &['a', 'b'])))
+}
+
+/// The common marketed sizes people say for a PC's total memory.
+const COMMON_RAM_GB: [u64; 10] = [4, 8, 12, 16, 24, 32, 48, 64, 96, 128];
+
+/// Total memory as people say it. Windows reports about 15.3 GiB for a
+/// "16 GB" laptop because hardware reserves some, so plain rounding says 15.
+/// Rule: the nearest common size, if within 15 percent; otherwise plain rounding.
+fn round_total_ram_gb(bytes: u64) -> u64 {
+    let gib = bytes as f64 / GIB as f64;
+    let nearest = COMMON_RAM_GB
+        .iter()
+        .copied()
+        .min_by(|a, b| (*a as f64 - gib).abs().total_cmp(&(*b as f64 - gib).abs()))
+        .unwrap_or(0);
+    if nearest > 0 && (nearest as f64 - gib).abs() <= nearest as f64 * 0.15 {
+        nearest
+    } else {
+        gib.round() as u64
+    }
+}
+
+/// Plain nearest whole GB, for video memory.
+fn round_gb(bytes: u64) -> u64 {
+    (bytes as f64 / GIB as f64).round() as u64
+}
+
+/// Biggest dedicated video memory among discrete cards. An integrated chip's
+/// "dedicated" share is carved out of system RAM, which is counted already.
 fn max_vram(hw: &HardwareInfo) -> u64 {
     hw.gpus
         .iter()
+        .filter(|g| !g.integrated)
         .map(|g| g.dedicated_vram_bytes)
         .max()
         .unwrap_or(0)
 }
 
-/// Memory a model could use: free RAM plus the biggest graphics card's own memory.
+/// Memory a model could use: free RAM plus the biggest discrete card's own memory.
 fn effective_memory(hw: &HardwareInfo) -> u64 {
     hw.available_ram_bytes + max_vram(hw)
 }
@@ -159,10 +223,15 @@ fn with_article(name: &str) -> String {
 
 /// One plain sentence describing the PC.
 pub fn summary(hw: &HardwareInfo) -> String {
-    let ram = round_gb(hw.total_ram_bytes);
+    let ram = round_total_ram_gb(hw.total_ram_bytes);
     let words = size_words(effective_memory(hw));
-    // The card with the most dedicated memory leads; integrated ones are described as built in.
-    match hw.gpus.iter().max_by_key(|g| g.dedicated_vram_bytes) {
+    // A discrete card with the most video memory leads; otherwise the integrated chip.
+    let discrete = hw
+        .gpus
+        .iter()
+        .filter(|g| !g.integrated)
+        .max_by_key(|g| g.dedicated_vram_bytes);
+    match discrete.or_else(|| hw.gpus.iter().max_by_key(|g| g.shared_bytes)) {
         Some(g) if !g.integrated => format!(
             "Your PC has {} with {} GB of graphics memory, which is good for {words}.",
             with_article(&clean_gpu_name(&g.name)),
@@ -189,20 +258,26 @@ fn clean_gpu_name(name: &str) -> String {
 }
 
 /// Picks the default model when memory and disk allow it, otherwise the small one.
-/// Memory is checked first, so a PC short on both hears about memory.
+/// Memory is checked first. An unknown free-disk figure is never treated as
+/// "full": the choice then rests on memory alone.
 pub fn recommend(hw: &HardwareInfo, catalog: &Catalog) -> Recommendation {
     let default = catalog.default_model();
     let fallback = catalog.fallback_model();
-    let (model, reason) = if effective_memory(hw) < 8 * GIB {
+    let effective = effective_memory(hw);
+    let short_on_disk = |m: &crate::catalog::CatalogModel| {
+        hw.free_disk_bytes.is_some_and(|d| d < m.size_bytes + GIB)
+    };
+    let (model, reason) = if effective < 8 * GIB {
+        // Rounded down so the figure never reaches the 8 GB threshold.
         (
             fallback,
             format!(
-                "This PC has about {} GB of free memory, so the smaller {} will run more smoothly.",
-                round_gb(effective_memory(hw)),
+                "This PC has about {} GB of memory to use, so the smaller {} will run more smoothly.",
+                effective / GIB,
                 fallback.name
             ),
         )
-    } else if hw.free_disk_bytes < default.size_bytes + GIB {
+    } else if short_on_disk(default) {
         (
             fallback,
             format!(
@@ -218,6 +293,17 @@ pub fn recommend(hw: &HardwareInfo, catalog: &Catalog) -> Recommendation {
                 default.name
             ),
         )
+    };
+    let reason = if model.id == fallback.id && short_on_disk(fallback) {
+        let free = hw.free_disk_bytes.unwrap_or(0);
+        let need = (fallback.size_bytes + GIB)
+            .saturating_sub(free)
+            .div_ceil(GIB);
+        format!(
+            "{reason} There is not enough free space on this drive even for that one. Free up about {need} GB and try again."
+        )
+    } else {
+        reason
     };
     Recommendation {
         model_id: model.id.clone(),
@@ -239,7 +325,7 @@ mod tests {
             gpus: vec![],
             total_ram_bytes: gib(15.3),
             available_ram_bytes: gib(avail_gib),
-            free_disk_bytes: 200 * GIB,
+            free_disk_bytes: Some(200 * GIB),
             cpu_name: "Test CPU".into(),
             cpu_threads: 16,
         }
@@ -303,11 +389,14 @@ mod tests {
 
     #[test]
     fn memory_rounds_to_the_size_people_say() {
-        assert_eq!(round_gb(gib(15.3)), 16);
-        assert_eq!(round_gb(gib(7.4)), 8);
-        assert_eq!(round_gb(gib(31.4)), 32);
-        assert_eq!(round_gb(gib(16.0)), 16);
+        assert_eq!(round_total_ram_gb(gib(15.3)), 16);
+        assert_eq!(round_total_ram_gb(gib(7.4)), 8);
+        assert_eq!(round_total_ram_gb(gib(31.4)), 32);
+        assert_eq!(round_total_ram_gb(gib(16.0)), 16);
+        assert_eq!(round_total_ram_gb(gib(2.0)), 2);
+        assert_eq!(round_total_ram_gb(gib(20.0)), 20);
         assert_eq!(round_gb(gib(11.9)), 12);
+        assert_eq!(round_gb(gib(5.4)), 5);
     }
 
     #[test]
@@ -337,11 +426,11 @@ mod tests {
     fn recommends_fallback_when_disk_too_small() {
         let c = catalog::load();
         let mut hw = base(9.0);
-        hw.free_disk_bytes = c.default_model().size_bytes + GIB - 1;
+        hw.free_disk_bytes = Some(c.default_model().size_bytes + GIB - 1);
         let r = recommend(&hw, &c);
         assert_eq!(r.model_id, c.fallback_model().id);
         assert!(r.reason.contains("space"), "{}", r.reason);
-        hw.free_disk_bytes = c.default_model().size_bytes + GIB;
+        hw.free_disk_bytes = Some(c.default_model().size_bytes + GIB);
         assert_eq!(recommend(&hw, &c).model_id, c.default_model().id);
     }
 
@@ -352,7 +441,7 @@ mod tests {
         assert!(hw.total_ram_bytes > 0);
         assert!(hw.available_ram_bytes <= hw.total_ram_bytes);
         assert!(hw.cpu_threads > 0);
-        assert!(hw.free_disk_bytes > 0);
+        assert!(hw.free_disk_bytes.unwrap() > 0);
         println!("DETECTED: {hw:?}");
         println!("SUMMARY: {}", summary(&hw));
     }
@@ -361,6 +450,144 @@ mod tests {
     fn detect_handles_a_missing_models_folder() {
         let dir = tempfile::tempdir().unwrap();
         let hw = detect(&dir.path().join("not").join("created").join("yet"));
-        assert!(hw.free_disk_bytes > 0);
+        assert!(hw.free_disk_bytes.unwrap() > 0);
+    }
+
+    fn gpu(name: &str, vendor: GpuVendor, ded_gib: f64, shared_gib: f64) -> GpuInfo {
+        GpuInfo {
+            name: name.into(),
+            vendor,
+            dedicated_vram_bytes: gib(ded_gib),
+            shared_bytes: gib(shared_gib),
+            integrated: is_integrated(vendor, name, gib(ded_gib), gib(shared_gib)),
+        }
+    }
+
+    #[test]
+    fn integrated_rule() {
+        let amd = GpuVendor::Amd;
+        // Ryzen iGPU with a 4 GiB carve-out is still integrated.
+        assert!(is_integrated(
+            amd,
+            "AMD Radeon(TM) Graphics",
+            gib(4.0),
+            gib(8.0)
+        ));
+        assert!(is_integrated(
+            amd,
+            "AMD Radeon 780M Graphics",
+            gib(0.5),
+            gib(8.0)
+        ));
+        assert!(is_integrated(
+            GpuVendor::Intel,
+            "Intel(R) Arc(TM) Graphics",
+            gib(0.1),
+            gib(16.0)
+        ));
+        // Discrete cards.
+        assert!(!is_integrated(
+            amd,
+            "AMD Radeon RX 7600",
+            gib(8.0),
+            gib(16.0)
+        ));
+        assert!(!is_integrated(
+            amd,
+            "AMD Radeon Pro W7800",
+            gib(32.0),
+            gib(16.0)
+        ));
+        assert!(!is_integrated(
+            GpuVendor::Intel,
+            "Intel(R) Arc(TM) A770 Graphics",
+            gib(16.0),
+            gib(16.0)
+        ));
+        assert!(!is_integrated(
+            GpuVendor::Intel,
+            "Intel(R) Arc(TM) B580 Graphics",
+            gib(12.0),
+            gib(16.0)
+        ));
+        // NVIDIA is always discrete, even with a small card.
+        assert!(!is_integrated(
+            GpuVendor::Nvidia,
+            "NVIDIA GeForce MX150",
+            gib(0.5),
+            gib(8.0)
+        ));
+    }
+
+    #[test]
+    fn igpu_carve_out_does_not_add_to_effective_memory() {
+        let c = catalog::load();
+        let mut hw = base(5.0);
+        hw.gpus = vec![gpu("AMD Radeon(TM) Graphics", GpuVendor::Amd, 4.0, 8.0)];
+        assert!(hw.gpus[0].integrated);
+        assert_eq!(recommend(&hw, &c).model_id, c.fallback_model().id);
+        assert!(summary(&hw).contains("built into the processor"));
+    }
+
+    #[test]
+    fn multi_gpu_uses_the_discrete_card() {
+        let c = catalog::load();
+        let mut hw = base(3.0);
+        hw.gpus = vec![
+            gpu("AMD Radeon(TM) Graphics", GpuVendor::Amd, 4.0, 8.0),
+            gpu("NVIDIA GeForce RTX 3060", GpuVendor::Nvidia, 12.0, 8.0),
+        ];
+        assert_eq!(effective_memory(&hw), gib(15.0));
+        assert_eq!(recommend(&hw, &c).model_id, c.default_model().id);
+        let expected = "Your PC has an NVIDIA GeForce RTX 3060 with 12 GB of graphics memory, which is good for small and medium models.";
+        assert_eq!(summary(&hw), expected);
+        hw.gpus.reverse();
+        assert_eq!(summary(&hw), expected);
+    }
+
+    #[test]
+    fn reason_never_quotes_a_figure_at_or_above_the_threshold() {
+        let c = catalog::load();
+        let r = recommend(&base(7.9), &c);
+        assert_eq!(r.model_id, c.fallback_model().id);
+        assert!(r.reason.contains("about 7 GB"), "{}", r.reason);
+        assert!(!r.reason.contains("free memory"));
+    }
+
+    #[test]
+    fn unknown_disk_recommends_by_memory_only() {
+        let c = catalog::load();
+        let mut hw = base(9.0);
+        hw.free_disk_bytes = None;
+        assert_eq!(recommend(&hw, &c).model_id, c.default_model().id);
+        hw.available_ram_bytes = gib(5.0);
+        let r = recommend(&hw, &c);
+        assert_eq!(r.model_id, c.fallback_model().id);
+        assert!(!r.reason.contains("space"), "{}", r.reason);
+    }
+
+    #[test]
+    fn fallback_size_is_checked_against_disk_too() {
+        let c = catalog::load();
+        let mut hw = base(5.0);
+        hw.free_disk_bytes = Some(GIB / 2);
+        let r = recommend(&hw, &c);
+        assert_eq!(r.model_id, c.fallback_model().id);
+        assert!(r.reason.contains("free space"), "{}", r.reason);
+        assert!(r.reason.contains("Free up"), "{}", r.reason);
+    }
+
+    #[test]
+    fn strips_verbatim_prefixes() {
+        let bs = '\u{5c}';
+        let p = |s: String| std::path::PathBuf::from(s);
+        assert_eq!(
+            strip_verbatim(&p(format!("{bs}{bs}?{bs}C:{bs}Users"))),
+            p(format!("C:{bs}Users"))
+        );
+        assert_eq!(
+            strip_verbatim(&p(format!("{bs}{bs}?{bs}UNC{bs}srv{bs}share{bs}x"))),
+            p(format!("{bs}{bs}srv{bs}share{bs}x"))
+        );
     }
 }
