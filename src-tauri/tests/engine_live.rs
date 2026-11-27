@@ -137,3 +137,54 @@ async fn rejects_requests_without_key() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 401);
 }
+
+/// The chat service end to end on a real model: send, reply saved, title set.
+#[tokio::test]
+async fn chat_service_sends_and_titles() {
+    use localchat_lib::chat::service::{self, ActiveStreams};
+    use localchat_lib::chat::titles::DEFAULT_TITLE;
+    use localchat_lib::store::conversations::{self, MessageStatus};
+    use localchat_lib::store::key::MemoryKeySource;
+    use localchat_lib::store::{OpenOutcome, Store};
+    use std::sync::Arc;
+
+    let Some(sup) = start().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let OpenOutcome::Opened(store) =
+        Store::open_or_create(dir.path(), &MemoryKeySource::default()).unwrap()
+    else {
+        panic!("key missing")
+    };
+    let engine = sup.engine();
+    let streams = Arc::new(ActiveStreams::default());
+    let p = service::send_message(
+        &store,
+        &*engine,
+        &streams,
+        None,
+        None,
+        "Name three colors.",
+        &[],
+    )
+    .await
+    .unwrap();
+    let res = p.result;
+    let out = service::run_reply(&store, &*engine, p, &|_| {}).await;
+    println!("REPLY {:?}: {:?}", out.status, out.content);
+    assert_eq!(out.status, MessageStatus::Complete);
+    assert!(!out.content.trim().is_empty());
+    let saved = conversations::get_message(&store, res.assistant_message_id).unwrap();
+    assert_eq!(saved.content, out.content);
+    let title = conversations::get_conversation(&store, res.conversation_id)
+        .unwrap()
+        .title;
+    println!("TITLE: {title:?}");
+    assert_ne!(title, DEFAULT_TITLE);
+    assert!(title.split_whitespace().count() <= 6);
+    let t = service::get_thread(&store, Some(&*engine), res.conversation_id, None)
+        .await
+        .unwrap();
+    assert_eq!(t.messages.len(), 2);
+    println!("MEMORY: {:?}", t.memory);
+    assert!(t.memory.unwrap().used > 0);
+}

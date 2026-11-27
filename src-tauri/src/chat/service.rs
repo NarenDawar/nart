@@ -1,0 +1,731 @@
+//! Sending messages, streaming replies and reading threads.
+//!
+//! Everything here takes `&Store` and `&dyn Engine`, so it runs in tests
+//! without Tauri. The Tauri commands (`commands::chat`) only unwrap app state,
+//! call these functions and forward `ChatStream` events to the webview.
+//!
+//! A send happens in two steps:
+//! 1. `send_message` / `regenerate` / `edit_message` check memory, condense
+//!    if needed and insert the messages (the reply as `Streaming`). They
+//!    return a `PreparedReply` holding the ids and the request.
+//! 2. `run_reply` streams the reply, saves it every `FLUSH_EVERY`, sets the
+//!    final status and, after the first finished reply, names the conversation.
+//!
+//! Memory check order (ruling R4): the EXISTING branch is measured first and
+//! the new text is counted on its own; a message that can never fit is refused
+//! before anything is written. Condensing happens at most once per send.
+
+use crate::chat::memory::{self, MemoryState, MemoryUsage};
+use crate::chat::titles::{self, DEFAULT_TITLE};
+use crate::chat::{prompt, tree};
+use crate::engine::{ChatRequest, Engine, MSG_INTERRUPTED, Role, StreamEvent};
+use crate::error::{AppError, Result};
+use crate::store::Store;
+use crate::store::conversations::{
+    self, ConversationId, Message, MessageId, MessageStatus, NewMessage,
+};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+/// System prompt for every conversation until presets exist (Plan 2).
+/// Deliberately plain and short, and it does not name the app.
+pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a helpful assistant. Answer clearly and plainly.";
+/// How often a reply being written is saved. If the app closes mid-reply, at
+/// most this much text is lost; on the next launch the message reads "interrupted".
+pub const FLUSH_EVERY: Duration = Duration::from_millis(250);
+/// Sampling until presets exist (Plan 2).
+pub const REPLY_TEMPERATURE: f32 = 0.7;
+pub const REPLY_TOP_P: f32 = 0.9;
+/// Shown when files are attached; attachments arrive with Task 11.
+pub const MSG_NO_ATTACHMENTS: &str =
+    "Attaching files is not supported yet. Remove the file and send the message again.";
+pub const MSG_EMPTY: &str = "Write a message first.";
+
+/// Ids of the messages a send created (or, for `regenerate`, reused).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SendResult {
+    pub conversation_id: ConversationId,
+    pub user_message_id: MessageId,
+    pub assistant_message_id: MessageId,
+}
+
+/// What a `ChatStream` event reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamKind {
+    /// `text` is the next piece of the reply.
+    Token,
+    /// The reply is complete.
+    Done,
+    /// The user stopped the reply; the partial text is kept.
+    Stopped,
+    /// The reply failed; `text` is a plain message. Partial text is kept.
+    Error,
+    /// Older messages were condensed before sending; `text` is the summary.
+    Condensed,
+    /// Memory is (nearly) full and condensing could not make room; `text`
+    /// says so. The message is still sent and nothing is cut.
+    Warning,
+    /// The conversation got its title; `text` is the title.
+    Title,
+}
+
+/// Payload of the `chat://stream` event. Every event of one reply carries
+/// that reply's id. A reply ends with exactly one `done`, `stopped` or
+/// `error`; `condensed` / `warning` come before the first `token`, and
+/// `title` (if any) comes after `done`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStream {
+    pub assistant_message_id: MessageId,
+    pub kind: StreamKind,
+    pub text: Option<String>,
+}
+
+impl ChatStream {
+    fn new(id: MessageId, kind: StreamKind, text: Option<String>) -> Self {
+        Self {
+            assistant_message_id: id,
+            kind,
+            text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMessage {
+    pub message: Message,
+    pub siblings: tree::SiblingInfo,
+}
+
+/// A condensation on this branch: the summary replaces every message up to
+/// and including `after_message_id` in what the model reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CondensationMark {
+    pub after_message_id: MessageId,
+    pub summary: String,
+}
+
+/// How full the model's memory is for this branch. `capacity` is the part of
+/// the context a prompt may use (the reply reserve is already taken off), so
+/// `used / capacity` is the "memory used" share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryView {
+    pub used: u32,
+    pub capacity: u32,
+    pub state: MemoryState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Thread {
+    pub conversation_id: ConversationId,
+    pub title: String,
+    /// Last message of the branch shown, `None` for an empty conversation.
+    pub leaf_id: Option<MessageId>,
+    /// Root to leaf.
+    pub messages: Vec<ThreadMessage>,
+    pub condensations: Vec<CondensationMark>,
+    /// `None` when no model is running, so memory cannot be measured.
+    pub memory: Option<MemoryView>,
+}
+
+struct Slot {
+    reply: Option<MessageId>,
+    cancel: CancellationToken,
+}
+
+/// Replies being written, at most one per conversation.
+#[derive(Default)]
+pub struct ActiveStreams {
+    inner: Mutex<HashMap<ConversationId, Slot>>,
+}
+
+impl ActiveStreams {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ConversationId, Slot>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Claims `c` for one reply. `AppError::Busy` if a reply is already
+    /// being prepared or written there. The claim ends when the guard drops.
+    fn reserve(self: &Arc<Self>, c: ConversationId) -> Result<StreamGuard> {
+        let mut map = self.lock();
+        if map.contains_key(&c) {
+            return Err(AppError::Busy);
+        }
+        let cancel = CancellationToken::new();
+        map.insert(
+            c,
+            Slot {
+                reply: None,
+                cancel: cancel.clone(),
+            },
+        );
+        Ok(StreamGuard {
+            streams: self.clone(),
+            conversation: c,
+            cancel,
+        })
+    }
+
+    fn attach(&self, c: ConversationId, reply: MessageId) {
+        if let Some(slot) = self.lock().get_mut(&c) {
+            slot.reply = Some(reply);
+        }
+    }
+
+    /// Stops the reply `reply` if it is being written. Returns whether it was.
+    pub fn stop(&self, reply: MessageId) -> bool {
+        let map = self.lock();
+        match map.values().find(|s| s.reply == Some(reply)) {
+            Some(slot) => {
+                slot.cancel.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether a reply is being prepared or written in `c`.
+    pub fn is_active(&self, c: ConversationId) -> bool {
+        self.lock().contains_key(&c)
+    }
+}
+
+/// Holds a conversation's slot in `ActiveStreams`; removes it when dropped,
+/// on every exit path.
+pub struct StreamGuard {
+    streams: Arc<ActiveStreams>,
+    conversation: ConversationId,
+    cancel: CancellationToken,
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        self.streams.lock().remove(&self.conversation);
+    }
+}
+
+/// A reply that is saved as `Streaming` and ready to be written by `run_reply`.
+pub struct PreparedReply {
+    pub result: SendResult,
+    request: ChatRequest,
+    notices: Vec<(StreamKind, String)>,
+    guard: StreamGuard,
+    /// The user's text, when the conversation still has the default title.
+    title_source: Option<String>,
+}
+
+/// How a reply ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyOutcome {
+    pub status: MessageStatus,
+    pub content: String,
+}
+
+/// Plain warning for a send that goes ahead with memory nearly full.
+fn condense_warning(reason: &AppError) -> String {
+    match reason {
+        AppError::CannotCondense(r) => format!("Memory is almost full. {r}"),
+        _ => "Memory is almost full and older messages could not be condensed. This message is sent in full; if the model cannot read it all, start a new page.".to_string(),
+    }
+}
+
+fn free(usage: &MemoryUsage) -> u32 {
+    usage.usable().saturating_sub(usage.used)
+}
+
+/// The messages already on the branch ending at `base` (none for a first message).
+fn existing_path(store: &Store, base: Option<MessageId>) -> Result<Vec<Message>> {
+    match base {
+        Some(id) => tree::path_to(store, id),
+        None => Ok(Vec::new()),
+    }
+}
+
+async fn measure_branch(
+    store: &Store,
+    engine: &dyn Engine,
+    conversation: Option<ConversationId>,
+    base: Option<MessageId>,
+) -> Result<MemoryUsage> {
+    let path = existing_path(store, base)?;
+    let conds = match conversation {
+        Some(c) => conversations::condensations_for(store, c)?,
+        None => Vec::new(),
+    };
+    memory::measure(
+        engine,
+        &prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT),
+    )
+    .await
+}
+
+/// What is being replied to.
+enum Ask {
+    /// A new user message `text` under `parent` (`None`: a first message, or
+    /// an edit of the first message).
+    New {
+        conversation: Option<ConversationId>,
+        parent: Option<MessageId>,
+        text: String,
+    },
+    /// Another reply to this existing user message.
+    Again { user: Message },
+}
+
+/// Memory check, condensing, inserts and the reply request (see module docs).
+async fn prepare(
+    store: &Store,
+    engine: &dyn Engine,
+    streams: &Arc<ActiveStreams>,
+    ask: Ask,
+) -> Result<PreparedReply> {
+    let (conversation, base, new_text) = match &ask {
+        Ask::New {
+            conversation,
+            parent,
+            text,
+        } => (*conversation, *parent, Some(text.as_str())),
+        Ask::Again { user } => (Some(user.conversation_id), Some(user.id), None),
+    };
+    // One reply per conversation, claimed before anything else happens.
+    let mut guard = match conversation {
+        Some(c) => Some(streams.reserve(c)?),
+        None => None,
+    };
+
+    // R4: measure what is already there, count the new text on its own.
+    let usage = measure_branch(store, engine, conversation, base).await?;
+    let new_tokens = match new_text {
+        Some(t) => engine.count_tokens(t).await?,
+        None => 0,
+    };
+    let mut notices = Vec::new();
+    match memory::check(&usage, new_tokens) {
+        MemoryState::TooBig { needed, available } => {
+            return Err(AppError::TooBig { needed, available });
+        }
+        MemoryState::NeedsCondense => {
+            let condensed = match (conversation, base) {
+                (Some(c), Some(leaf)) => {
+                    memory::condense(store, engine, c, leaf, DEFAULT_SYSTEM_PROMPT, new_tokens)
+                        .await
+                }
+                _ => Err(AppError::CannotCondense(
+                    crate::error::CondenseReason::NotEnough,
+                )),
+            };
+            match condensed {
+                Ok(cond) => {
+                    notices.push((StreamKind::Condensed, cond.summary));
+                    // Re-measure once; never condense twice for one send.
+                    let after = measure_branch(store, engine, conversation, base).await?;
+                    if new_tokens > free(&after) {
+                        return Err(AppError::TooBig {
+                            needed: new_tokens,
+                            available: free(&after),
+                        });
+                    }
+                    if memory::check(&after, new_tokens) == MemoryState::NeedsCondense {
+                        notices.push((
+                            StreamKind::Warning,
+                            "Memory is almost full even after condensing. Start a new page soon."
+                                .to_string(),
+                        ));
+                    }
+                }
+                // Never cut anything: warn and send it all; the engine
+                // refuses with a plain message if it truly cannot fit.
+                Err(e) => notices.push((StreamKind::Warning, condense_warning(&e))),
+            }
+        }
+        MemoryState::Ok | MemoryState::Warn => {}
+    }
+
+    // Only now write anything.
+    let c = match conversation {
+        Some(c) => c,
+        None => {
+            let c = conversations::create_conversation(store, DEFAULT_TITLE, None)?;
+            guard = Some(streams.reserve(c)?);
+            c
+        }
+    };
+    let guard = guard.ok_or(AppError::Busy)?;
+    let reply_slot = NewMessage {
+        conversation_id: c,
+        parent_id: base,
+        role: Role::Assistant,
+        content: String::new(),
+        status: MessageStatus::Streaming,
+        model_id: None,
+        token_count: None,
+    };
+    let (user_id, assistant_id) = match &ask {
+        Ask::New { parent, text, .. } => {
+            let (u, a) = conversations::insert_exchange(
+                store,
+                Some(NewMessage::user(c, *parent, text)),
+                reply_slot,
+            )?;
+            (u.ok_or(AppError::NotFound)?, a)
+        }
+        Ask::Again { user } => {
+            let (_, a) = conversations::insert_exchange(store, None, reply_slot)?;
+            (user.id, a)
+        }
+    };
+    streams.attach(c, assistant_id);
+
+    let finish = async {
+        let path = tree::path_to(store, user_id)?;
+        let conds = conversations::condensations_for(store, c)?;
+        let messages = prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT);
+        let prompt_tokens = match engine.count_chat_tokens(&messages).await {
+            Ok(n) => n,
+            Err(_) => usage.used.saturating_add(new_tokens),
+        };
+        // All the room left, so a reply is never cut short by a guess.
+        let max_tokens = engine.context_size().saturating_sub(prompt_tokens).max(16);
+        let title = conversations::get_conversation(store, c)?.title;
+        let user_text = path.last().map(|m| m.content.clone()).unwrap_or_default();
+        Ok::<_, AppError>((
+            ChatRequest {
+                messages,
+                max_tokens,
+                temperature: REPLY_TEMPERATURE,
+                top_p: REPLY_TOP_P,
+            },
+            (title == DEFAULT_TITLE).then_some(user_text),
+        ))
+    };
+    match finish.await {
+        Ok((request, title_source)) => Ok(PreparedReply {
+            result: SendResult {
+                conversation_id: c,
+                user_message_id: user_id,
+                assistant_message_id: assistant_id,
+            },
+            request,
+            notices,
+            guard,
+            title_source,
+        }),
+        Err(e) => {
+            // Never leave a reply slot "streaming" with nothing writing it.
+            let _ = conversations::update_message_content(
+                store,
+                assistant_id,
+                "",
+                MessageStatus::Error,
+            );
+            Err(e)
+        }
+    }
+}
+
+/// Send `text` as a reply to `parent_id`, or as the first message of a new
+/// conversation (`conversation_id` = `None`, `parent_id` = `None`).
+///
+/// `attachment_ids` must be empty for now: attachments arrive with Task 11,
+/// and a non-empty list is refused with `MSG_NO_ATTACHMENTS`.
+pub async fn send_message(
+    store: &Store,
+    engine: &dyn Engine,
+    streams: &Arc<ActiveStreams>,
+    conversation_id: Option<ConversationId>,
+    parent_id: Option<MessageId>,
+    text: &str,
+    attachment_ids: &[i64],
+) -> Result<PreparedReply> {
+    if !attachment_ids.is_empty() {
+        return Err(AppError::Invalid(MSG_NO_ATTACHMENTS.into()));
+    }
+    if text.trim().is_empty() {
+        return Err(AppError::Invalid(MSG_EMPTY.into()));
+    }
+    match conversation_id {
+        Some(c) => {
+            conversations::get_conversation(store, c)?;
+            if let Some(p) = parent_id
+                && conversations::get_message(store, p)?.conversation_id != c
+            {
+                return Err(AppError::Invalid(
+                    "That message is on a different page. Open its page and try again.".into(),
+                ));
+            }
+        }
+        None if parent_id.is_some() => {
+            return Err(AppError::Invalid(
+                "A reply needs the page it belongs to. Open the page and try again.".into(),
+            ));
+        }
+        None => {}
+    }
+    prepare(
+        store,
+        engine,
+        streams,
+        Ask::New {
+            conversation: conversation_id,
+            parent: parent_id,
+            text: text.to_string(),
+        },
+    )
+    .await
+}
+
+/// A new reply next to `assistant_message_id`, answering the same user message.
+pub async fn regenerate(
+    store: &Store,
+    engine: &dyn Engine,
+    streams: &Arc<ActiveStreams>,
+    assistant_message_id: MessageId,
+) -> Result<PreparedReply> {
+    let reply = conversations::get_message(store, assistant_message_id)?;
+    let user = match (reply.role, reply.parent_id) {
+        (Role::Assistant, Some(p)) => conversations::get_message(store, p)?,
+        _ => {
+            return Err(AppError::Invalid(
+                "Only a reply can be written again.".into(),
+            ));
+        }
+    };
+    if user.role != Role::User {
+        return Err(AppError::Invalid(
+            "Only a reply to your message can be written again.".into(),
+        ));
+    }
+    prepare(store, engine, streams, Ask::Again { user }).await
+}
+
+/// `text` as a new version of `user_message_id` (a sibling), then a reply to it.
+pub async fn edit_message(
+    store: &Store,
+    engine: &dyn Engine,
+    streams: &Arc<ActiveStreams>,
+    user_message_id: MessageId,
+    text: &str,
+) -> Result<PreparedReply> {
+    let original = conversations::get_message(store, user_message_id)?;
+    if original.role != Role::User {
+        return Err(AppError::Invalid(
+            "Only your own messages can be edited.".into(),
+        ));
+    }
+    send_message(
+        store,
+        engine,
+        streams,
+        Some(original.conversation_id),
+        original.parent_id,
+        text,
+        &[],
+    )
+    .await
+}
+
+/// Write the reply: emit notices, stream tokens, save every `FLUSH_EVERY`,
+/// set the final status (with a last save, so no tail is lost), then free the
+/// conversation and, after its first finished reply, give it a title.
+pub async fn run_reply(
+    store: &Store,
+    engine: &dyn Engine,
+    prepared: PreparedReply,
+    emit: &(dyn Fn(ChatStream) + Send + Sync),
+) -> ReplyOutcome {
+    let PreparedReply {
+        result,
+        request,
+        notices,
+        guard,
+        title_source,
+    } = prepared;
+    let id = result.assistant_message_id;
+    for (kind, text) in notices {
+        emit(ChatStream::new(id, kind, Some(text)));
+    }
+    let cancel = guard.cancel.clone();
+    let (tx, mut rx) = mpsc::channel(64);
+    let run = engine.stream(request, tx, cancel.clone());
+    let consume = async {
+        let mut content = String::new();
+        let mut done = false;
+        let mut failure: Option<String> = None;
+        let mut last_save = Instant::now();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                StreamEvent::Token(t) => {
+                    content.push_str(&t);
+                    emit(ChatStream::new(id, StreamKind::Token, Some(t)));
+                    if last_save.elapsed() >= FLUSH_EVERY {
+                        let _ = conversations::update_message_content(
+                            store,
+                            id,
+                            &content,
+                            MessageStatus::Streaming,
+                        );
+                        last_save = Instant::now();
+                    }
+                }
+                StreamEvent::Done { .. } => done = true,
+                StreamEvent::Error(m) => failure = Some(m),
+            }
+        }
+        (content, done, failure)
+    };
+    let (res, (content, done, failure)) = tokio::join!(run, consume);
+
+    let (status, last) = if done {
+        (
+            MessageStatus::Complete,
+            ChatStream::new(id, StreamKind::Done, None),
+        )
+    } else if cancel.is_cancelled() {
+        (
+            MessageStatus::Stopped,
+            ChatStream::new(id, StreamKind::Stopped, None),
+        )
+    } else {
+        let msg = failure
+            .or_else(|| res.err().map(|e| e.to_string()))
+            .unwrap_or_else(|| MSG_INTERRUPTED.to_string());
+        // Partial text is kept and marked interrupted; with nothing written
+        // the reply is an error and is never sent back to the model.
+        let status = if content.trim().is_empty() {
+            MessageStatus::Error
+        } else {
+            MessageStatus::Interrupted
+        };
+        (status, ChatStream::new(id, StreamKind::Error, Some(msg)))
+    };
+    let saved = conversations::update_message_content(store, id, &content, status);
+    emit(last);
+    if saved.is_err() {
+        emit(ChatStream::new(
+            id,
+            StreamKind::Error,
+            Some("This reply could not be saved. Copy it now if you need it.".into()),
+        ));
+    }
+    // Free the page before titling, so the next message is not held up.
+    drop(guard);
+
+    if status == MessageStatus::Complete
+        && let Some(user_text) = title_source
+    {
+        let c = result.conversation_id;
+        let still_untitled = conversations::get_conversation(store, c)
+            .map(|s| s.title == DEFAULT_TITLE)
+            .unwrap_or(false);
+        if still_untitled {
+            let title = titles::generate(engine, &user_text, &content).await;
+            // The user may have renamed it meanwhile; theirs wins.
+            let still_untitled = conversations::get_conversation(store, c)
+                .map(|s| s.title == DEFAULT_TITLE)
+                .unwrap_or(false);
+            if still_untitled
+                && title != DEFAULT_TITLE
+                && conversations::rename_conversation(store, c, &title).is_ok()
+            {
+                emit(ChatStream::new(id, StreamKind::Title, Some(title)));
+            }
+        }
+    }
+    ReplyOutcome { status, content }
+}
+
+/// Stops the reply if it is being written; does nothing otherwise.
+pub fn stop_generation(streams: &ActiveStreams, id: MessageId) {
+    streams.stop(id);
+}
+
+/// The branch ending at `leaf_id` (followed down to its newest leaf), or the
+/// conversation's active branch. Reads only; `switch_branch` changes the
+/// active branch.
+pub async fn get_thread(
+    store: &Store,
+    engine: Option<&dyn Engine>,
+    conversation_id: ConversationId,
+    leaf_id: Option<MessageId>,
+) -> Result<Thread> {
+    let conv = conversations::get_conversation(store, conversation_id)?;
+    let start = match leaf_id {
+        Some(l) => {
+            if conversations::get_message(store, l)?.conversation_id != conversation_id {
+                return Err(AppError::Invalid(
+                    "That message is on a different page.".into(),
+                ));
+            }
+            Some(l)
+        }
+        None => match conv.active_leaf_id {
+            Some(l) => Some(l),
+            None => conversations::root_messages(store, conversation_id)?
+                .last()
+                .map(|m| m.id),
+        },
+    };
+    let leaf = match start {
+        Some(s) => Some(tree::latest_leaf_under(store, s)?),
+        None => None,
+    };
+    let path = existing_path(store, leaf)?;
+    let conds = conversations::condensations_for(store, conversation_id)?;
+    let condensations = conds
+        .iter()
+        .filter(|c| path.iter().any(|m| m.id == c.last_message_id))
+        .map(|c| CondensationMark {
+            after_message_id: c.last_message_id,
+            summary: c.summary.clone(),
+        })
+        .collect();
+    let memory = match engine {
+        Some(e) => memory::measure(e, &prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT))
+            .await
+            .ok()
+            .map(|u| MemoryView {
+                used: u.used,
+                capacity: u.usable(),
+                state: memory::check(&u, 0),
+            }),
+        None => None,
+    };
+    let mut messages = Vec::with_capacity(path.len());
+    for m in path {
+        let siblings = tree::siblings(store, m.id)?;
+        messages.push(ThreadMessage {
+            message: m,
+            siblings,
+        });
+    }
+    Ok(Thread {
+        conversation_id,
+        title: conv.title,
+        leaf_id: leaf,
+        messages,
+        condensations,
+        memory,
+    })
+}
+
+/// Makes the newest branch through `message_id` the active one and returns it.
+pub async fn switch_branch(
+    store: &Store,
+    engine: Option<&dyn Engine>,
+    message_id: MessageId,
+) -> Result<Thread> {
+    let m = conversations::get_message(store, message_id)?;
+    let leaf = tree::latest_leaf_under(store, m.id)?;
+    conversations::set_active_leaf(store, m.conversation_id, leaf)?;
+    get_thread(store, engine, m.conversation_id, Some(leaf)).await
+}

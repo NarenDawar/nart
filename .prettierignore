@@ -6,3 +6,4 @@ src-tauri/gen/
 src-tauri/icons/
 .superpowers/
 docs/superpowers/
+src/ipc/bindings.ts

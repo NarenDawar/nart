@@ -1,8 +1,16 @@
 use serde::{Serialize, Serializer};
 
+/// The wire shape of `AppError`, for the TypeScript bindings.
+#[derive(Serialize, specta::Type)]
+pub struct AppErrorShape {
+    pub kind: String,
+    pub message: String,
+}
+
 /// Error type returned by every Tauri command. Serializes as `{ kind, message }`.
 /// Later tasks add their own variants.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, specta::Type)]
+#[specta(type = AppErrorShape)]
 pub enum AppError {
     /// The database could not be read or written (includes a wrong key).
     #[error("The notebook database could not be opened or written: {0}")]
@@ -42,6 +50,21 @@ pub enum AppError {
     /// (or no room for the summary request itself).
     #[error("{0}")]
     CannotCondense(CondenseReason),
+    /// The new message (or a reply to it) can never fit the model's memory.
+    /// Refused before anything is saved or sent.
+    #[error(
+        "This message is too long for the model's memory: it needs about {needed} tokens and only about {available} fit. Shorten it or split it into smaller parts."
+    )]
+    TooBig { needed: u32, available: u32 },
+    /// A reply is already being written on this page.
+    #[error(
+        "A reply is still being written on this page. Wait for it to finish, or stop it first."
+    )]
+    Busy,
+    /// The request itself is not valid (empty message, wrong kind of message, ...).
+    /// The message says what to change.
+    #[error("{0}")]
+    Invalid(String),
 }
 
 /// Why condensing was not possible.
@@ -81,6 +104,9 @@ impl AppError {
             AppError::EngineUnavailable(_) => "engine_unavailable",
             AppError::Engine(_) => "engine",
             AppError::CannotCondense(_) => "cannot_condense",
+            AppError::TooBig { .. } => "too_big",
+            AppError::Busy => "busy",
+            AppError::Invalid(_) => "invalid",
         }
     }
 }

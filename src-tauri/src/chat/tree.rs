@@ -7,7 +7,7 @@ use crate::store::Store;
 use crate::store::conversations::{self, Message, MessageId};
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SiblingInfo {
     /// Zero-based position among the siblings, oldest first (`created_at`, then id).

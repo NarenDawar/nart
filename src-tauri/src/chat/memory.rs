@@ -36,12 +36,13 @@ impl MemoryUsage {
         self.used as f32 / self.usable().max(1) as f32
     }
 
-    fn usable(&self) -> u32 {
+    /// Tokens the prompt may use: capacity minus the reply reserve.
+    pub fn usable(&self) -> u32 {
         self.capacity.saturating_sub(self.reserved_for_reply)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum MemoryState {
     Ok,

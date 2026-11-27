@@ -3,15 +3,15 @@ use crate::error::{AppError, Result};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(transparent)]
 pub struct ConversationId(pub i64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(transparent)]
 pub struct MessageId(pub i64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     System,
@@ -37,7 +37,7 @@ impl Role {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum MessageStatus {
     Complete,
@@ -69,7 +69,9 @@ impl MessageStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Serialized in camelCase, like every other type sent to the webview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct Message {
     pub id: MessageId,
     pub conversation_id: ConversationId,
@@ -128,7 +130,8 @@ pub struct NewCondensation {
     pub token_count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct ConversationSummary {
     pub id: ConversationId,
     pub title: String,
@@ -204,20 +207,87 @@ pub fn insert_message(store: &Store, m: NewMessage) -> Result<MessageId> {
     Ok(id)
 }
 
+/// Replace a message's text and status. Also bumps the conversation's
+/// `updated_at`, so the list order reflects the latest reply or edit.
 pub fn update_message_content(
     store: &Store,
     id: MessageId,
     content: &str,
     status: MessageStatus,
 ) -> Result<()> {
-    let n = store.conn().execute(
+    let conn = store.conn();
+    let tx = conn.unchecked_transaction()?;
+    let n = tx.execute(
         "UPDATE messages SET content = ?1, status = ?2 WHERE id = ?3",
         params![content, status.as_str(), id.0],
     )?;
     if n == 0 {
         return Err(AppError::NotFound);
     }
+    tx.execute(
+        "UPDATE conversations SET updated_at = ?1
+         WHERE id = (SELECT conversation_id FROM messages WHERE id = ?2)",
+        params![now_ms(), id.0],
+    )?;
+    tx.commit()?;
     Ok(())
+}
+
+/// Insert an optional user message and then an assistant message under it
+/// (or under `assistant.parent_id` when there is no user message), and make
+/// the assistant message the active leaf. All in one transaction, so a
+/// failure never leaves a question without its reply slot.
+///
+/// With `user` given, `assistant.parent_id` is ignored and set to the new
+/// user message. Returns (user id, assistant id).
+pub fn insert_exchange(
+    store: &Store,
+    user: Option<NewMessage>,
+    mut assistant: NewMessage,
+) -> Result<(Option<MessageId>, MessageId)> {
+    let now = now_ms();
+    let conn = store.conn();
+    let tx = conn.unchecked_transaction()?;
+    let insert = |m: &NewMessage| -> Result<MessageId> {
+        tx.execute(
+            "INSERT INTO messages (conversation_id, parent_id, role, content, status, model_id, token_count, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                m.conversation_id.0,
+                m.parent_id.map(|p| p.0),
+                m.role.as_str(),
+                m.content,
+                m.status.as_str(),
+                m.model_id,
+                m.token_count,
+                now
+            ],
+        )?;
+        Ok(MessageId(tx.last_insert_rowid()))
+    };
+    let user_id = match &user {
+        Some(u) => {
+            if u.conversation_id != assistant.conversation_id {
+                return Err(AppError::Data(
+                    "The question and its reply must be on the same page.".into(),
+                ));
+            }
+            let id = insert(u)?;
+            assistant.parent_id = Some(id);
+            Some(id)
+        }
+        None => None,
+    };
+    let assistant_id = insert(&assistant)?;
+    let n = tx.execute(
+        "UPDATE conversations SET active_leaf_id = ?1, updated_at = ?2 WHERE id = ?3",
+        params![assistant_id.0, now, assistant.conversation_id.0],
+    )?;
+    if n == 0 {
+        return Err(AppError::NotFound);
+    }
+    tx.commit()?;
+    Ok((user_id, assistant_id))
 }
 
 pub fn get_message(store: &Store, id: MessageId) -> Result<Message> {
@@ -319,6 +389,29 @@ pub fn list_conversations(store: &Store, search: Option<&str>) -> Result<Vec<Con
         }
     };
     Ok(out)
+}
+
+/// One conversation's summary row.
+pub fn get_conversation(store: &Store, id: ConversationId) -> Result<ConversationSummary> {
+    let conn = store.conn();
+    conn.query_row(
+        "SELECT id, title, created_at, updated_at, model_id, active_leaf_id, pinned
+         FROM conversations WHERE id = ?1",
+        params![id.0],
+        |r| {
+            Ok(ConversationSummary {
+                id: ConversationId(r.get(0)?),
+                title: r.get(1)?,
+                created_at: r.get(2)?,
+                updated_at: r.get(3)?,
+                model_id: r.get(4)?,
+                active_leaf_id: r.get::<_, Option<i64>>(5)?.map(MessageId),
+                pinned: r.get::<_, i64>(6)? != 0,
+            })
+        },
+    )
+    .optional()?
+    .ok_or(AppError::NotFound)
 }
 
 pub fn rename_conversation(store: &Store, id: ConversationId, title: &str) -> Result<()> {
@@ -486,6 +579,42 @@ mod tests {
             list.iter().find(|c| c.id == b).unwrap().active_leaf_id,
             None
         );
+    }
+
+    #[test]
+    fn content_update_bumps_conversation_updated_at() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let m = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
+        s.conn()
+            .execute("UPDATE conversations SET updated_at = 1", [])
+            .unwrap();
+        update_message_content(&s, m, "q2", MessageStatus::Complete).unwrap();
+        assert!(get_conversation(&s, c).unwrap().updated_at > 1);
+        assert!(matches!(
+            get_conversation(&s, ConversationId(99)),
+            Err(AppError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn insert_exchange_adds_both_and_sets_leaf() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let mut a = NewMessage::user(c, None, "");
+        a.role = Role::Assistant;
+        a.status = MessageStatus::Streaming;
+        let (u, aid) =
+            insert_exchange(&s, Some(NewMessage::user(c, None, "q")), a.clone()).unwrap();
+        let u = u.unwrap();
+        assert_eq!(get_message(&s, aid).unwrap().parent_id, Some(u));
+        assert_eq!(get_conversation(&s, c).unwrap().active_leaf_id, Some(aid));
+        // a reply slot alone (regenerate)
+        a.parent_id = Some(u);
+        let (none, a2) = insert_exchange(&s, None, a).unwrap();
+        assert!(none.is_none());
+        assert_eq!(children(&s, u).unwrap().len(), 2);
+        assert_eq!(get_conversation(&s, c).unwrap().active_leaf_id, Some(a2));
     }
 
     #[test]

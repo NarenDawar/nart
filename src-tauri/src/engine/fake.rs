@@ -13,12 +13,15 @@
 //! - Cancellation is checked before each event; a cancelled call returns
 //!   `Err(AppError::Cancelled)` and sends nothing more.
 //! - Every request is recorded; read them with `requests()`.
+//! - `set_delay(Some(d))` waits `d` after each event, so tests can act
+//!   mid-reply (stop it, read what was saved so far).
 
 use super::{ChatMessage, ChatRequest, Engine, StreamEvent};
 use crate::error::{AppError, Result};
 use async_trait::async_trait;
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -28,6 +31,7 @@ pub struct FakeEngine {
     fail: Mutex<Option<String>>,
     fail_counts: Mutex<bool>,
     requests: Mutex<Vec<ChatRequest>>,
+    delay: Mutex<Option<Duration>>,
 }
 
 fn words(text: &str) -> u32 {
@@ -42,6 +46,7 @@ impl FakeEngine {
             fail: Mutex::new(None),
             fail_counts: Mutex::new(false),
             requests: Mutex::new(Vec::new()),
+            delay: Mutex::new(None),
         }
     }
 
@@ -80,6 +85,12 @@ impl FakeEngine {
     /// Makes `count_tokens` and `count_chat_tokens` return `AppError::Engine`.
     pub fn fail_counts(&self, on: bool) -> &Self {
         *self.fail_counts.lock().unwrap() = on;
+        self
+    }
+
+    /// `Some(d)`: wait `d` after every streamed event. `None` turns it off.
+    pub fn set_delay(&self, d: Option<Duration>) -> &Self {
+        *self.delay.lock().unwrap() = d;
         self
     }
 
@@ -146,7 +157,11 @@ impl Engine for FakeEngine {
             if let Some(m) = err {
                 return Err(AppError::Engine(m));
             }
-            tokio::task::yield_now().await;
+            let delay = *self.delay.lock().unwrap();
+            match delay {
+                Some(d) => tokio::time::sleep(d).await,
+                None => tokio::task::yield_now().await,
+            }
         }
         Ok(())
     }

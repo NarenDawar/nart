@@ -1,0 +1,737 @@
+//! Chat commands and the `chat://stream` event.
+//!
+//! A send returns as soon as the messages are saved (after any condensing);
+//! the reply is then written in the background and reported through
+//! `chat://stream` events. Listen before sending, and match events on
+//! `assistantMessageId`: the `condensed` / `warning` notices may arrive
+//! before the command's result does.
+
+use crate::AppState;
+use crate::chat::service::{self, ChatStream, PreparedReply, SendResult, Thread};
+use crate::engine::Engine;
+use crate::error::AppError;
+use crate::store::Store;
+use crate::store::conversations::{ConversationId, MessageId};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, State};
+
+impl tauri_specta::Event for ChatStream {
+    const NAME: &'static str = "chat://stream";
+}
+
+fn spawn_reply(app: AppHandle, store: Arc<Store>, engine: Arc<dyn Engine>, p: PreparedReply) {
+    tauri::async_runtime::spawn(async move {
+        let emit = move |ev: ChatStream| {
+            let _ = app.emit(<ChatStream as tauri_specta::Event>::NAME, ev);
+        };
+        service::run_reply(&store, &*engine, p, &emit).await;
+    });
+}
+
+/// Send `text` as a reply to `parent_id` (or as the first message), in an
+/// existing conversation or, with `conversation_id` = null, a new one.
+/// `attachment_ids` must be empty until attachments exist (Task 11).
+#[tauri::command]
+#[specta::specta]
+pub async fn send_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    conversation_id: Option<ConversationId>,
+    parent_id: Option<MessageId>,
+    text: String,
+    attachment_ids: Vec<i64>,
+) -> Result<SendResult, AppError> {
+    let store = state.store()?;
+    let engine = state.engine()?;
+    let p = service::send_message(
+        &store,
+        &*engine,
+        &state.active_streams,
+        conversation_id,
+        parent_id,
+        &text,
+        &attachment_ids,
+    )
+    .await?;
+    let result = p.result;
+    spawn_reply(app, store, engine, p);
+    Ok(result)
+}
+
+/// Write a new reply next to `assistant_message_id` (a new sibling).
+#[tauri::command]
+#[specta::specta]
+pub async fn regenerate(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    assistant_message_id: MessageId,
+) -> Result<SendResult, AppError> {
+    let store = state.store()?;
+    let engine = state.engine()?;
+    let p = service::regenerate(
+        &store,
+        &*engine,
+        &state.active_streams,
+        assistant_message_id,
+    )
+    .await?;
+    let result = p.result;
+    spawn_reply(app, store, engine, p);
+    Ok(result)
+}
+
+/// Save `text` as a new version of `user_message_id` (a new sibling) and reply to it.
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_message(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    user_message_id: MessageId,
+    text: String,
+) -> Result<SendResult, AppError> {
+    let store = state.store()?;
+    let engine = state.engine()?;
+    let p = service::edit_message(
+        &store,
+        &*engine,
+        &state.active_streams,
+        user_message_id,
+        &text,
+    )
+    .await?;
+    let result = p.result;
+    spawn_reply(app, store, engine, p);
+    Ok(result)
+}
+
+/// Stop the reply being written. Does nothing if it already finished.
+#[tauri::command]
+#[specta::specta]
+pub fn stop_generation(state: State<'_, AppState>, assistant_message_id: MessageId) {
+    service::stop_generation(&state.active_streams, assistant_message_id);
+}
+
+/// The branch ending at `leaf_id` (or the conversation's active branch).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_thread(
+    state: State<'_, AppState>,
+    conversation_id: ConversationId,
+    leaf_id: Option<MessageId>,
+) -> Result<Thread, AppError> {
+    let store = state.store()?;
+    let engine = state.engine().ok();
+    service::get_thread(&store, engine.as_deref(), conversation_id, leaf_id).await
+}
+
+/// Make the newest branch through `message_id` the active one and return it.
+#[tauri::command]
+#[specta::specta]
+pub async fn switch_branch(
+    state: State<'_, AppState>,
+    message_id: MessageId,
+) -> Result<Thread, AppError> {
+    let store = state.store()?;
+    let engine = state.engine().ok();
+    service::switch_branch(&store, engine.as_deref(), message_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::chat::memory::KEEP_RECENT;
+    use crate::chat::prompt::SUMMARY_PREFIX;
+    use crate::chat::service::*;
+    use crate::chat::titles::DEFAULT_TITLE;
+    use crate::chat::tree;
+    use crate::engine::{FakeEngine, MSG_INTERRUPTED, Role, StreamEvent};
+    use crate::error::AppError;
+    use crate::store::Store;
+    use crate::store::conversations::*;
+    use crate::store::testutil::fresh;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    struct Rig {
+        _d: tempfile::TempDir,
+        _k: crate::store::key::MemoryKeySource,
+        store: Store,
+        engine: FakeEngine,
+        streams: Arc<ActiveStreams>,
+        events: Arc<Mutex<Vec<ChatStream>>>,
+    }
+
+    fn rig(ctx: u32) -> Rig {
+        let (d, k, store) = fresh();
+        Rig {
+            _d: d,
+            _k: k,
+            store,
+            engine: FakeEngine::new(ctx),
+            streams: Arc::new(ActiveStreams::default()),
+            events: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    impl Rig {
+        fn emitter(&self) -> impl Fn(ChatStream) + Send + Sync + use<> {
+            let events = self.events.clone();
+            move |ev| events.lock().unwrap().push(ev)
+        }
+
+        async fn run(&self, p: PreparedReply) -> ReplyOutcome {
+            let emit = self.emitter();
+            run_reply(&self.store, &self.engine, p, &emit).await
+        }
+
+        async fn send(
+            &self,
+            c: Option<ConversationId>,
+            parent: Option<MessageId>,
+            text: &str,
+        ) -> crate::error::Result<SendResult> {
+            let p = send_message(
+                &self.store,
+                &self.engine,
+                &self.streams,
+                c,
+                parent,
+                text,
+                &[],
+            )
+            .await?;
+            let r = p.result;
+            self.run(p).await;
+            Ok(r)
+        }
+
+        fn events(&self) -> Vec<ChatStream> {
+            self.events.lock().unwrap().clone()
+        }
+
+        fn kinds(&self, id: MessageId) -> Vec<StreamKind> {
+            self.events()
+                .iter()
+                .filter(|e| e.assistant_message_id == id)
+                .map(|e| e.kind)
+                .collect()
+        }
+
+        fn count(&self, sql: &str) -> i64 {
+            self.store.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+        }
+    }
+
+    fn words(n: usize, tag: &str) -> String {
+        (0..n)
+            .map(|i| format!("{tag}{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[tokio::test]
+    async fn send_streams_and_saves_complete_reply() {
+        let r = rig(4096);
+        r.engine.push_reply("hello big world");
+        let res = r.send(None, None, "hi there").await.unwrap();
+
+        let tokens: Vec<String> = r
+            .events()
+            .iter()
+            .filter(|e| e.kind == StreamKind::Token)
+            .map(|e| e.text.clone().unwrap())
+            .collect();
+        assert_eq!(tokens, vec!["hello", " big", " world"]);
+        let kinds = r.kinds(res.assistant_message_id);
+        let done_at = kinds.iter().position(|k| *k == StreamKind::Done).unwrap();
+        assert!(kinds[..done_at].iter().all(|k| *k == StreamKind::Token));
+
+        let a = get_message(&r.store, res.assistant_message_id).unwrap();
+        assert_eq!(a.status, MessageStatus::Complete);
+        assert_eq!(a.content, "hello big world");
+        assert_eq!(a.parent_id, Some(res.user_message_id));
+        let u = get_message(&r.store, res.user_message_id).unwrap();
+        assert_eq!(u.content, "hi there");
+        let conv = get_conversation(&r.store, res.conversation_id).unwrap();
+        assert_eq!(conv.active_leaf_id, Some(res.assistant_message_id));
+
+        // what the model read: one system message, then the question
+        let req = &r.engine.requests()[0];
+        assert_eq!(req.messages.len(), 2);
+        assert_eq!(req.messages[0].role, Role::System);
+        assert_eq!(req.messages[0].content, DEFAULT_SYSTEM_PROMPT);
+        assert_eq!(req.messages[1].content, "hi there");
+        assert!(!r.streams.is_active(res.conversation_id));
+
+        // a follow-up continues the branch
+        r.engine.push_reply("second answer");
+        let res2 = r
+            .send(
+                Some(res.conversation_id),
+                Some(res.assistant_message_id),
+                "more",
+            )
+            .await
+            .unwrap();
+        let thread = get_thread(&r.store, Some(&r.engine), res.conversation_id, None)
+            .await
+            .unwrap();
+        assert_eq!(thread.messages.len(), 4);
+        assert_eq!(thread.leaf_id, Some(res2.assistant_message_id));
+        assert!(thread.memory.is_some());
+    }
+
+    #[tokio::test]
+    async fn stop_saves_partial_as_stopped() {
+        let r = rig(4096);
+        let full = words(200, "w");
+        r.engine.push_reply(&full);
+        r.engine.set_delay(Some(Duration::from_millis(10)));
+        let p = send_message(&r.store, &r.engine, &r.streams, None, None, "go", &[])
+            .await
+            .unwrap();
+        let res = p.result;
+        let stopper = async {
+            loop {
+                let n = r
+                    .events()
+                    .iter()
+                    .filter(|e| e.kind == StreamKind::Token)
+                    .count();
+                if n >= 3 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            stop_generation(&r.streams, res.assistant_message_id);
+        };
+        let (out, ()) = tokio::join!(r.run(p), stopper);
+        assert_eq!(out.status, MessageStatus::Stopped);
+        let a = get_message(&r.store, res.assistant_message_id).unwrap();
+        assert_eq!(a.status, MessageStatus::Stopped);
+        assert!(!a.content.is_empty());
+        assert!(full.starts_with(&a.content));
+        assert!(a.content.len() < full.len());
+        // everything streamed is saved (final flush, no lost tail)
+        let streamed: String = r
+            .events()
+            .iter()
+            .filter(|e| e.kind == StreamKind::Token)
+            .map(|e| e.text.clone().unwrap())
+            .collect();
+        assert_eq!(a.content, streamed);
+        assert_eq!(
+            r.kinds(res.assistant_message_id).last(),
+            Some(&StreamKind::Stopped)
+        );
+        assert!(!r.streams.is_active(res.conversation_id));
+        // stopping again, or an unknown reply, is harmless
+        stop_generation(&r.streams, res.assistant_message_id);
+        stop_generation(&r.streams, MessageId(9999));
+    }
+
+    #[tokio::test]
+    async fn stream_error_marks_message_interrupted() {
+        let r = rig(4096);
+        r.engine.push_script(vec![
+            StreamEvent::Token("a".into()),
+            StreamEvent::Token(" b".into()),
+            StreamEvent::Token(" c".into()),
+            StreamEvent::Error(MSG_INTERRUPTED.into()),
+        ]);
+        let res = r.send(None, None, "question").await.unwrap();
+        let a = get_message(&r.store, res.assistant_message_id).unwrap();
+        assert_eq!(a.status, MessageStatus::Interrupted);
+        assert_eq!(a.content, "a b c");
+        let last = r.events().last().unwrap().clone();
+        assert_eq!(last.kind, StreamKind::Error);
+        assert_eq!(last.text.as_deref(), Some(MSG_INTERRUPTED));
+        // no title from a failed reply
+        assert_eq!(
+            get_conversation(&r.store, res.conversation_id)
+                .unwrap()
+                .title,
+            DEFAULT_TITLE
+        );
+        assert!(!r.streams.is_active(res.conversation_id));
+    }
+
+    #[tokio::test]
+    async fn engine_down_before_any_token_marks_error() {
+        let r = rig(4096);
+        r.engine
+            .fail_with(Some("The model is not running. Restart the app."));
+        let res = r.send(None, None, "question").await.unwrap();
+        let a = get_message(&r.store, res.assistant_message_id).unwrap();
+        assert_eq!(a.status, MessageStatus::Error);
+        assert_eq!(a.content, "");
+        assert_eq!(r.kinds(res.assistant_message_id), vec![StreamKind::Error]);
+        assert!(!r.streams.is_active(res.conversation_id));
+    }
+
+    #[tokio::test]
+    async fn regenerate_creates_sibling() {
+        let r = rig(4096);
+        r.engine.push_reply("one").push_reply("A title");
+        let first = r.send(None, None, "q").await.unwrap();
+        r.engine.push_reply("two");
+        let p = regenerate(&r.store, &r.engine, &r.streams, first.assistant_message_id)
+            .await
+            .unwrap();
+        let second = p.result;
+        r.run(p).await;
+
+        assert_eq!(second.user_message_id, first.user_message_id);
+        assert_eq!(second.conversation_id, first.conversation_id);
+        let info = tree::siblings(&r.store, second.assistant_message_id).unwrap();
+        assert_eq!((info.index, info.count), (1, 2));
+        let conv = get_conversation(&r.store, first.conversation_id).unwrap();
+        assert_eq!(conv.active_leaf_id, Some(second.assistant_message_id));
+        assert_eq!(
+            get_message(&r.store, second.assistant_message_id)
+                .unwrap()
+                .content,
+            "two"
+        );
+        // the old reply is not sent back to the model
+        let req = r.engine.requests().last().unwrap().clone();
+        assert!(req.messages.iter().all(|m| m.content != "one"));
+
+        // switching back shows the first reply
+        let t = switch_branch(&r.store, Some(&r.engine), first.assistant_message_id)
+            .await
+            .unwrap();
+        assert_eq!(t.leaf_id, Some(first.assistant_message_id));
+        assert_eq!(t.messages.last().unwrap().siblings.count, 2);
+        let conv = get_conversation(&r.store, first.conversation_id).unwrap();
+        assert_eq!(conv.active_leaf_id, Some(first.assistant_message_id));
+
+        // only a reply can be regenerated
+        assert!(matches!(
+            regenerate(&r.store, &r.engine, &r.streams, first.user_message_id).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn edit_creates_user_sibling_and_reply() {
+        let r = rig(4096);
+        r.engine.push_reply("r1").push_reply("Title");
+        let first = r.send(None, None, "first question").await.unwrap();
+        r.engine.push_reply("r2 here");
+        let p = edit_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            first.user_message_id,
+            "second question",
+        )
+        .await
+        .unwrap();
+        let second = p.result;
+        r.run(p).await;
+
+        assert_ne!(second.user_message_id, first.user_message_id);
+        let u2 = get_message(&r.store, second.user_message_id).unwrap();
+        assert_eq!(u2.content, "second question");
+        assert_eq!(u2.parent_id, None);
+        let info = tree::siblings(&r.store, second.user_message_id).unwrap();
+        assert_eq!((info.index, info.count), (1, 2));
+        let a2 = get_message(&r.store, second.assistant_message_id).unwrap();
+        assert_eq!(a2.parent_id, Some(second.user_message_id));
+        assert_eq!(a2.content, "r2 here");
+        assert_eq!(a2.status, MessageStatus::Complete);
+        let req = r.engine.requests().last().unwrap().clone();
+        assert!(req.messages.iter().any(|m| m.content == "second question"));
+        assert!(req.messages.iter().all(|m| m.content != "first question"));
+        // the original message is untouched
+        assert_eq!(
+            get_message(&r.store, first.user_message_id)
+                .unwrap()
+                .content,
+            "first question"
+        );
+        // only a user message can be edited
+        assert!(matches!(
+            edit_message(
+                &r.store,
+                &r.engine,
+                &r.streams,
+                first.assistant_message_id,
+                "x"
+            )
+            .await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+
+    /// A conversation of `n` alternating messages of `w` words, active leaf set.
+    fn long_chat(s: &Store, n: usize, w: usize) -> (ConversationId, MessageId) {
+        let c = create_conversation(s, "Long one", None).unwrap();
+        let mut parent = None;
+        for i in 0..n {
+            let mut m = NewMessage::user(c, parent, &words(w, &format!("m{i}x")));
+            if i % 2 == 1 {
+                m.role = Role::Assistant;
+            }
+            parent = Some(insert_message(s, m).unwrap());
+        }
+        set_active_leaf(s, c, parent.unwrap()).unwrap();
+        (c, parent.unwrap())
+    }
+
+    #[tokio::test]
+    async fn condenses_before_sending_when_needed() {
+        // ctx 1000: reply reserve 250, usable 750. 10 x 66 words + 9-word system
+        // prompt = 669 used; with 5 new words that is about 0.9 of the window.
+        let r = rig(1000);
+        let (c, leaf) = long_chat(&r.store, 10, 66);
+        r.engine.push_reply("short notes about the earlier talk");
+        r.engine.push_reply("final answer");
+        let res = r
+            .send(Some(c), Some(leaf), "one two three four five")
+            .await
+            .unwrap();
+
+        let kinds = r.kinds(res.assistant_message_id);
+        assert_eq!(kinds.first(), Some(&StreamKind::Condensed));
+        let first_token = kinds.iter().position(|k| *k == StreamKind::Token).unwrap();
+        assert!(first_token > 0);
+        let conds = condensations_for(&r.store, c).unwrap();
+        assert_eq!(conds.len(), 1);
+        assert_eq!(conds[0].summary, "short notes about the earlier talk");
+
+        // the reply request carries the summary and keeps the recent turns verbatim
+        let reqs = r.engine.requests();
+        assert_eq!(reqs.len(), 2);
+        let sys = &reqs[1].messages[0];
+        assert_eq!(sys.role, Role::System);
+        assert!(sys.content.contains(SUMMARY_PREFIX));
+        assert!(reqs[1].messages.len() > KEEP_RECENT);
+        assert_eq!(
+            reqs[1].messages.last().unwrap().content,
+            "one two three four five"
+        );
+        let a = get_message(&r.store, res.assistant_message_id).unwrap();
+        assert_eq!(a.status, MessageStatus::Complete);
+
+        let t = get_thread(&r.store, Some(&r.engine), c, None)
+            .await
+            .unwrap();
+        assert_eq!(t.condensations.len(), 1);
+        assert_eq!(
+            t.condensations[0].after_message_id,
+            conds[0].last_message_id
+        );
+        assert_eq!(t.messages.len(), 12, "originals stay visible");
+        let mem = t.memory.unwrap();
+        assert!(mem.used < 669);
+        assert_eq!(mem.capacity, 750);
+    }
+
+    #[tokio::test]
+    async fn condense_failure_warns_and_still_sends() {
+        // Two long messages: nothing old enough to condense (KEEP_RECENT).
+        let r = rig(1000);
+        let (c, leaf) = long_chat(&r.store, 2, 320);
+        r.engine.push_reply("still answered");
+        let res = r.send(Some(c), Some(leaf), "a b c d e").await.unwrap();
+        let kinds = r.kinds(res.assistant_message_id);
+        assert_eq!(kinds.first(), Some(&StreamKind::Warning));
+        assert_eq!(kinds.last(), Some(&StreamKind::Done));
+        assert!(condensations_for(&r.store, c).unwrap().is_empty());
+        // nothing was cut: both long messages were sent whole
+        let req = r.engine.requests().last().unwrap().clone();
+        assert_eq!(req.messages.len(), 4); // system, user, assistant, user
+        let total: usize = req
+            .messages
+            .iter()
+            .map(|m| m.content.split_whitespace().count())
+            .sum();
+        assert_eq!(total, 9 + 320 + 320 + 5);
+    }
+
+    #[tokio::test]
+    async fn too_big_message_is_refused() {
+        let r = rig(1000);
+        let huge = words(800, "x");
+        let err = r.send(None, None, &huge).await.unwrap_err();
+        assert!(
+            matches!(err, AppError::TooBig { needed: 800, .. }),
+            "{err:?}"
+        );
+        assert_eq!(r.count("SELECT count(*) FROM conversations"), 0);
+        assert_eq!(r.count("SELECT count(*) FROM messages"), 0);
+        assert!(r.engine.requests().is_empty());
+
+        // in an existing conversation too
+        r.engine.push_reply("fine").push_reply("Title");
+        let ok = r.send(None, None, "short").await.unwrap();
+        let before = r.count("SELECT count(*) FROM messages");
+        let err = r
+            .send(
+                Some(ok.conversation_id),
+                Some(ok.assistant_message_id),
+                &huge,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::TooBig { .. }));
+        assert_eq!(r.count("SELECT count(*) FROM messages"), before);
+        assert!(!r.streams.is_active(ok.conversation_id));
+        assert!(err.to_string().contains("800"));
+    }
+
+    #[tokio::test]
+    async fn first_exchange_sets_a_title() {
+        let r = rig(4096);
+        r.engine.push_reply("Here is how.");
+        r.engine
+            .push_reply("\"Baking Sourdough Bread At Home Tonight Easily.\"");
+        let res = r.send(None, None, "how do I bake bread").await.unwrap();
+        let conv = get_conversation(&r.store, res.conversation_id).unwrap();
+        assert_ne!(conv.title, DEFAULT_TITLE);
+        assert_eq!(conv.title, "Baking Sourdough Bread At Home Tonight");
+        assert!(conv.title.split_whitespace().count() <= 6);
+        let kinds = r.kinds(res.assistant_message_id);
+        let done = kinds.iter().position(|k| *k == StreamKind::Done).unwrap();
+        let title = kinds.iter().position(|k| *k == StreamKind::Title).unwrap();
+        assert!(done < title, "done is not held back by titling");
+
+        // later exchanges keep the title
+        r.engine.push_reply("more");
+        r.send(
+            Some(res.conversation_id),
+            Some(res.assistant_message_id),
+            "again",
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.engine.requests().len(), 3);
+        assert_eq!(
+            get_conversation(&r.store, res.conversation_id)
+                .unwrap()
+                .title,
+            "Baking Sourdough Bread At Home Tonight"
+        );
+    }
+
+    #[tokio::test]
+    async fn title_failure_falls_back_to_first_words() {
+        let r = rig(4096);
+        r.engine.push_reply("Sure.");
+        r.engine
+            .push_script(vec![StreamEvent::Error("gone".into())]);
+        let res = r
+            .send(None, None, "plan a weekend trip to Porto in May")
+            .await
+            .unwrap();
+        let a = get_message(&r.store, res.assistant_message_id).unwrap();
+        assert_eq!(a.status, MessageStatus::Complete);
+        assert_eq!(
+            get_conversation(&r.store, res.conversation_id)
+                .unwrap()
+                .title,
+            "plan a weekend trip to Porto"
+        );
+    }
+
+    #[tokio::test]
+    async fn second_send_while_streaming_is_busy() {
+        let r = rig(4096);
+        r.engine.push_reply("one").push_reply("Title");
+        let first = r.send(None, None, "q").await.unwrap();
+        let held = send_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            Some(first.conversation_id),
+            Some(first.assistant_message_id),
+            "next",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert!(r.streams.is_active(first.conversation_id));
+        let busy = send_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            Some(first.conversation_id),
+            Some(first.assistant_message_id),
+            "again",
+            &[],
+        )
+        .await;
+        assert!(matches!(busy, Err(AppError::Busy)));
+        assert!(matches!(
+            regenerate(&r.store, &r.engine, &r.streams, first.assistant_message_id).await,
+            Err(AppError::Busy)
+        ));
+        // another conversation is not blocked
+        r.engine.push_reply("other");
+        r.send(None, None, "elsewhere").await.unwrap();
+        r.run(held).await;
+        assert!(!r.streams.is_active(first.conversation_id));
+    }
+
+    #[tokio::test]
+    async fn reply_is_saved_while_streaming() {
+        let r = rig(4096);
+        r.engine.push_reply(&words(30, "t"));
+        r.engine.set_delay(Some(Duration::from_millis(40)));
+        let p = send_message(&r.store, &r.engine, &r.streams, None, None, "go", &[])
+            .await
+            .unwrap();
+        let id = p.result.assistant_message_id;
+        let peek = async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            get_message(&r.store, id).unwrap()
+        };
+        let (out, mid) = tokio::join!(r.run(p), peek);
+        assert_eq!(mid.status, MessageStatus::Streaming);
+        assert!(!mid.content.is_empty(), "saved within 250 ms batches");
+        assert!(mid.content.len() < out.content.len());
+        assert_eq!(out.status, MessageStatus::Complete);
+    }
+
+    #[tokio::test]
+    async fn bad_input_is_refused_before_anything_is_saved() {
+        let r = rig(4096);
+        assert!(matches!(
+            r.send(None, None, "   ").await,
+            Err(AppError::Invalid(m)) if m == MSG_EMPTY
+        ));
+        let attached = send_message(&r.store, &r.engine, &r.streams, None, None, "hi", &[3]).await;
+        assert!(matches!(attached, Err(AppError::Invalid(m)) if m == MSG_NO_ATTACHMENTS));
+        assert!(matches!(
+            r.send(Some(ConversationId(77)), None, "hi").await,
+            Err(AppError::NotFound)
+        ));
+        assert_eq!(r.count("SELECT count(*) FROM messages"), 0);
+        // a parent from another conversation
+        r.engine.push_reply("a").push_reply("T");
+        let one = r.send(None, None, "one").await.unwrap();
+        r.engine.push_reply("b").push_reply("T");
+        let two = r.send(None, None, "two").await.unwrap();
+        assert!(matches!(
+            r.send(
+                Some(two.conversation_id),
+                Some(one.assistant_message_id),
+                "x"
+            )
+            .await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn empty_thread_and_thread_without_engine() {
+        let r = rig(4096);
+        let c = create_conversation(&r.store, DEFAULT_TITLE, None).unwrap();
+        let t = get_thread(&r.store, None, c, None).await.unwrap();
+        assert!(t.messages.is_empty());
+        assert_eq!(t.leaf_id, None);
+        assert!(t.memory.is_none());
+        assert_eq!(t.title, DEFAULT_TITLE);
+    }
+}
