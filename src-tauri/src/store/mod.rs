@@ -1,0 +1,279 @@
+pub mod conversations;
+pub mod key;
+pub mod models;
+pub mod network_log;
+pub mod settings;
+
+use crate::error::{AppError, Result};
+use key::{DbKey, KeySource};
+use rusqlite::Connection;
+use rusqlite_migration::{M, Migrations};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+pub const DB_FILE: &str = "localchat.db";
+
+fn migrations() -> Migrations<'static> {
+    Migrations::new(vec![M::up(include_str!("migrations/001_init.sql"))])
+}
+
+/// Current time in milliseconds since the Unix epoch.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Store")
+    }
+}
+
+#[derive(Debug)]
+pub enum OpenOutcome {
+    Opened(Store),
+    /// The database file exists but the credential store has no key for it.
+    /// Nothing was created or modified.
+    KeyMissing,
+}
+
+fn db_path(dir: &Path) -> PathBuf {
+    dir.join(DB_FILE)
+}
+
+impl Store {
+    /// Open the encrypted database in `dir`.
+    ///
+    /// A new key is generated only when no database file exists. If the file
+    /// exists and the key store has no key, returns `KeyMissing` and touches nothing.
+    pub fn open_or_create(dir: &Path, keys: &dyn KeySource) -> Result<OpenOutcome> {
+        let path = db_path(dir);
+        let key = if path.exists() {
+            match keys.load()? {
+                Some(k) => k,
+                None => return Ok(OpenOutcome::KeyMissing),
+            }
+        } else {
+            std::fs::create_dir_all(dir)?;
+            match keys.load()? {
+                Some(k) => k,
+                None => {
+                    let k = DbKey::generate()?;
+                    // Store the key before the database exists, so a crash
+                    // can never leave a database without its key.
+                    keys.store(&k)?;
+                    k
+                }
+            }
+        };
+        let conn = Self::open_connection(&path, &key)?;
+        Ok(OpenOutcome::Opened(Store {
+            conn: Mutex::new(conn),
+        }))
+    }
+
+    fn open_connection(path: &Path, key: &DbKey) -> Result<Connection> {
+        let mut conn = Connection::open(path)?;
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))?;
+        // Reading the schema fails here if the key is wrong.
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map_err(|e| {
+            AppError::Database(format!(
+                "the database could not be unlocked with the stored key ({e})"
+            ))
+        })?;
+        conn.execute_batch(
+            "PRAGMA cipher_memory_security = ON;
+             PRAGMA secure_delete = ON;
+             PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;",
+        )?;
+        migrations().to_latest(&mut conn)?;
+        conn.execute(
+            "UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'",
+            [],
+        )?;
+        Ok(conn)
+    }
+
+    pub fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Delete the database files and the stored key.
+    pub fn wipe(dir: &Path, keys: &dyn KeySource) -> Result<()> {
+        let base = db_path(dir);
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut p = base.clone().into_os_string();
+            p.push(suffix);
+            match std::fs::remove_file(PathBuf::from(p)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        keys.delete()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::*;
+    use key::MemoryKeySource;
+
+    pub fn open(dir: &Path, keys: &dyn KeySource) -> Store {
+        match Store::open_or_create(dir, keys).unwrap() {
+            OpenOutcome::Opened(s) => s,
+            OpenOutcome::KeyMissing => panic!("key missing"),
+        }
+    }
+
+    pub fn fresh() -> (tempfile::TempDir, MemoryKeySource, Store) {
+        let d = tempfile::tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        let s = open(d.path(), &k);
+        (d, k, s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::*;
+    use super::*;
+    use crate::store::conversations::*;
+    use key::MemoryKeySource;
+    use tempfile::tempdir;
+
+    #[test]
+    fn creates_db_and_key_on_first_run() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        assert!(matches!(
+            Store::open_or_create(d.path(), &k).unwrap(),
+            OpenOutcome::Opened(_)
+        ));
+        assert!(k.load().unwrap().is_some());
+    }
+
+    #[test]
+    fn file_is_not_plaintext_sqlite() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        {
+            let s = open(d.path(), &k);
+            let c = create_conversation(&s, "secret title", None).unwrap();
+            insert_message(&s, NewMessage::user(c, None, "secret text")).unwrap();
+        }
+        let bytes = std::fs::read(d.path().join(DB_FILE)).unwrap();
+        assert!(bytes.len() >= 16);
+        assert_ne!(&bytes[..16], b"SQLite format 3\0");
+        assert!(!bytes.windows(11).any(|w| w == b"secret text"));
+    }
+
+    #[test]
+    fn missing_key_with_existing_db_is_an_error() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        drop(open(d.path(), &k));
+        let path = d.path().join(DB_FILE);
+        let before = std::fs::metadata(&path).unwrap();
+        let wal_before = d.path().join(format!("{DB_FILE}-wal")).exists();
+
+        k.delete().unwrap();
+        let out = Store::open_or_create(d.path(), &k).unwrap();
+        assert!(matches!(out, OpenOutcome::KeyMissing));
+
+        // No new key was invented, and the file is untouched.
+        assert!(k.load().unwrap().is_none());
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+        assert_eq!(wal_before, d.path().join(format!("{DB_FILE}-wal")).exists());
+    }
+
+    #[test]
+    fn wrong_key_fails_to_open() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        drop(open(d.path(), &k));
+        let size = std::fs::metadata(d.path().join(DB_FILE)).unwrap().len();
+        k.store(&DbKey::generate().unwrap()).unwrap();
+        let err = Store::open_or_create(d.path(), &k).unwrap_err();
+        assert!(matches!(err, AppError::Database(_)));
+        assert_eq!(
+            std::fs::metadata(d.path().join(DB_FILE)).unwrap().len(),
+            size
+        );
+    }
+
+    #[test]
+    fn reopens_with_same_key() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        {
+            let s = open(d.path(), &k);
+            create_conversation(&s, "kept", None).unwrap();
+        }
+        let s = open(d.path(), &k);
+        assert_eq!(list_conversations(&s, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn secure_delete_is_on() {
+        let (_d, _k, s) = fresh();
+        let v: i64 = s
+            .conn()
+            .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 1);
+    }
+
+    #[test]
+    fn startup_marks_streaming_as_interrupted() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        let id;
+        {
+            let s = open(d.path(), &k);
+            let c = create_conversation(&s, "t", None).unwrap();
+            let u = insert_message(&s, NewMessage::user(c, None, "hi")).unwrap();
+            id = insert_message(
+                &s,
+                NewMessage {
+                    conversation_id: c,
+                    parent_id: Some(u),
+                    role: Role::Assistant,
+                    content: "partial".into(),
+                    status: MessageStatus::Streaming,
+                    model_id: None,
+                    token_count: None,
+                },
+            )
+            .unwrap();
+        }
+        let s = open(d.path(), &k);
+        let m = get_message(&s, id).unwrap();
+        assert_eq!(m.status, MessageStatus::Interrupted);
+        assert_eq!(m.content, "partial");
+    }
+
+    #[test]
+    fn wipe_removes_db_and_key() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        drop(open(d.path(), &k));
+        Store::wipe(d.path(), &k).unwrap();
+        assert!(!d.path().join(DB_FILE).exists());
+        assert!(k.load().unwrap().is_none());
+        // wiping again is fine
+        Store::wipe(d.path(), &k).unwrap();
+    }
+}

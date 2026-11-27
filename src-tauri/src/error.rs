@@ -1,0 +1,88 @@
+use serde::{Serialize, Serializer};
+
+/// Error type returned by every Tauri command. Serializes as `{ kind, message }`.
+/// Later tasks add their own variants.
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    /// The database could not be read or written (includes a wrong key).
+    #[error("The notebook database could not be opened or written: {0}")]
+    Database(String),
+    /// The operating system credential store refused a request.
+    #[error("The Windows credential store could not be reached: {0}")]
+    KeyStore(String),
+    /// A file or folder operation failed.
+    #[error("A file operation failed: {0}")]
+    Io(String),
+    /// A stored value could not be converted.
+    #[error("Stored data was not in the expected format: {0}")]
+    Data(String),
+    /// The requested row does not exist.
+    #[error("That item no longer exists.")]
+    NotFound,
+}
+
+impl AppError {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            AppError::Database(_) => "database",
+            AppError::KeyStore(_) => "key_store",
+            AppError::Io(_) => "io",
+            AppError::Data(_) => "data",
+            AppError::NotFound => "not_found",
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, AppError>;
+
+impl Serialize for AppError {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("AppError", 2)?;
+        st.serialize_field("kind", self.kind())?;
+        st.serialize_field("message", &self.to_string())?;
+        st.end()
+    }
+}
+
+impl From<rusqlite::Error> for AppError {
+    fn from(e: rusqlite::Error) -> Self {
+        AppError::Database(e.to_string())
+    }
+}
+
+impl From<rusqlite_migration::Error> for AppError {
+    fn from(e: rusqlite_migration::Error) -> Self {
+        AppError::Database(e.to_string())
+    }
+}
+
+impl From<std::io::Error> for AppError {
+    fn from(e: std::io::Error) -> Self {
+        AppError::Io(e.to_string())
+    }
+}
+
+impl From<keyring::Error> for AppError {
+    fn from(e: keyring::Error) -> Self {
+        AppError::KeyStore(e.to_string())
+    }
+}
+
+impl From<serde_json::Error> for AppError {
+    fn from(e: serde_json::Error) -> Self {
+        AppError::Data(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serializes_as_kind_and_message() {
+        let v = serde_json::to_value(AppError::NotFound).unwrap();
+        assert_eq!(v["kind"], "not_found");
+        assert!(v["message"].as_str().unwrap().contains("no longer exists"));
+    }
+}
