@@ -1,5 +1,6 @@
 pub mod brand;
 pub mod catalog;
+pub mod chat;
 pub mod engine;
 pub mod error;
 pub mod hardware;

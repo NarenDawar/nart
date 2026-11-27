@@ -241,7 +241,26 @@ pub fn children(store: &Store, id: MessageId) -> Result<Vec<Message>> {
     rows.map(|r| r?).collect()
 }
 
+/// The messages of a conversation that have no parent (the first message and
+/// any edits of it), oldest first.
+pub fn root_messages(store: &Store, c: ConversationId) -> Result<Vec<Message>> {
+    let conn = store.conn();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {MESSAGE_COLS} FROM messages WHERE conversation_id = ?1 AND parent_id IS NULL ORDER BY id"
+    ))?;
+    let rows = stmt.query_map(params![c.0], message_from_row)?;
+    rows.map(|r| r?).collect()
+}
+
+/// Point a conversation at a leaf message. The message must belong to that
+/// conversation.
 pub fn set_active_leaf(store: &Store, c: ConversationId, leaf: MessageId) -> Result<()> {
+    let owner = get_message(store, leaf)?.conversation_id;
+    if owner != c {
+        return Err(AppError::Data(
+            "That message belongs to a different conversation.".into(),
+        ));
+    }
     let n = store.conn().execute(
         "UPDATE conversations SET active_leaf_id = ?1 WHERE id = ?2",
         params![leaf.0, c.0],
@@ -447,6 +466,37 @@ mod tests {
             get_message(&s, MessageId(999)),
             Err(AppError::NotFound)
         ));
+    }
+
+    #[test]
+    fn set_active_leaf_rejects_message_from_another_conversation() {
+        let (_d, _k, s) = fresh();
+        let a = create_conversation(&s, "a", None).unwrap();
+        let b = create_conversation(&s, "b", None).unwrap();
+        let ma = insert_message(&s, NewMessage::user(a, None, "x")).unwrap();
+        let mb = insert_message(&s, NewMessage::user(b, None, "y")).unwrap();
+        assert!(matches!(set_active_leaf(&s, a, mb), Err(AppError::Data(_))));
+        set_active_leaf(&s, a, ma).unwrap();
+        assert!(matches!(
+            set_active_leaf(&s, a, MessageId(999)),
+            Err(AppError::NotFound)
+        ));
+        let list = list_conversations(&s, None).unwrap();
+        assert_eq!(
+            list.iter().find(|c| c.id == b).unwrap().active_leaf_id,
+            None
+        );
+    }
+
+    #[test]
+    fn root_messages_lists_parentless_only() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let r1 = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
+        insert_message(&s, NewMessage::user(c, Some(r1), "a")).unwrap();
+        let r2 = insert_message(&s, NewMessage::user(c, None, "q edited")).unwrap();
+        let ids: Vec<_> = root_messages(&s, c).unwrap().iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec![r1, r2]);
     }
 
     #[test]
