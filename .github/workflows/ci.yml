@@ -36,9 +36,46 @@ jobs:
       - run: ./scripts/check-no-direct-http.ps1
         shell: pwsh
 
+      - uses: actions/cache@v4
+        with:
+          path: src-tauri/binaries/.cache
+          key: llama-engine-${{ hashFiles('src-tauri/engine.lock') }}
+
+      - name: Fetch llama-server sidecar
+        run: ./scripts/fetch-engine.ps1
+        shell: pwsh
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/localchat-test-models
+          key: smollm2-135m-q8-5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83
+
+      - name: Fetch live-test model (SmolLM2-135M-Instruct Q8_0, Apache-2.0)
+        id: testmodel
+        shell: pwsh
+        run: |
+          $dir = Join-Path $HOME 'localchat-test-models'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $file = Join-Path $dir 'SmolLM2-135M-Instruct-Q8_0.gguf'
+          $sha = '5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83'
+          $url = 'https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q8_0.gguf'
+          if ((Test-Path $file) -and ((Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant() -ne $sha)) { Remove-Item -Force $file }
+          if (-not (Test-Path $file)) {
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
+          }
+          $actual = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+          if ($actual -ne $sha) { Remove-Item -Force $file; throw "test model sha256 mismatch: $actual" }
+          "path=$file" >> $env:GITHUB_OUTPUT
+
       - run: cargo fmt --check
         working-directory: src-tauri
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: src-tauri
       - run: cargo test
         working-directory: src-tauri
+      - name: Live engine tests
+        run: cargo test --test engine_live -- --nocapture --test-threads=1
+        working-directory: src-tauri
+        env:
+          MOSS_TEST_MODEL: ${{ steps.testmodel.outputs.path }}
