@@ -2,10 +2,10 @@
  * Moss design tokens. Colors come from spec §7.2; nothing else in the app
  * may hard-code a color.
  *
- * Contrast rule: ink and ink-2 pass WCAG AA (4.5:1) on every ground in both
- * themes. ink-3 does not (3.50:1 on light ground), so it is reserved for
- * disabled text and non-text marks. Never use it for readable copy or
- * placeholders.
+ * Contrast rule (WCAG AA, both themes): ink and ink-2 pass 4.5:1 on every
+ * surface. ink-3 passes 4.5:1 on ground, panel and field, but not on
+ * panel-hi (about 4.3:1), so tertiary text on a hovered or selected row
+ * switches to ink-2. margin-fill passes 3:1 on ground as a meaningful graphic.
  */
 
 :root,
@@ -18,10 +18,10 @@
   --panel-hi: #dce2d4;
   --ink: #1e2520;
   --ink-2: #56614f;
-  --ink-3: #7a8572;
+  --ink-3: #606a59;
   --line: #d3d9cb;
   --accent: #3f6b3b;
-  --margin-fill: #7fa277;
+  --margin-fill: #6c9264;
 
   /* From the moss-v3 mockup */
   --accent-soft: #dde6d6;
@@ -43,7 +43,7 @@
   --panel-hi: #2a3029;
   --ink: #e3e6dd;
   --ink-2: #a7b09f;
-  --ink-3: #7f8978;
+  --ink-3: #8a9483;
   --line: #2f352e;
   --accent: #9bbe91;
   --margin-fill: #6f9566;

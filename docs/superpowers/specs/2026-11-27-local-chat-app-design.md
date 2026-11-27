@@ -138,10 +138,10 @@ The owner picked **Moss**: muted sage green on soft neutrals, in a light (daytim
 | panel-hi (hover, selected) | #DCE2D4 | #2A3029 |
 | ink (text) | #1E2520 | #E3E6DD |
 | ink-2 (secondary) | #56614F | #A7B09F |
-| ink-3 (tertiary) | #7A8572 | #7F8978 |
+| ink-3 (tertiary) | #606A59 | #8A9483 |
 | line | #D3D9CB | #2F352E |
 | accent | #3F6B3B | #9BBE91 |
-| margin fill | #7FA277 | #6F9566 |
+| margin fill | #6C9264 | #6F9566 |
 
 ### 7.3 Type and signature detail
 - Interface font: one well-made sans (Hanken Grotesk in the mockup; final choice in the design pass). Avoid Inter and Geist.

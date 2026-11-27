@@ -118,7 +118,7 @@ textarea,
 }
 
 ::placeholder {
-  color: var(--ink-2);
+  color: var(--ink-3);
   opacity: 1;
 }
 
