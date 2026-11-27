@@ -26,6 +26,12 @@ thiserror = "2.0.21"
 getrandom = "0.4.3"
 keyring = "4.2.0"
 hex = "0.4.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["stream", "rustls"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "fs", "io-util"] }
+tokio-util = "0.7.20"
+futures-util = "0.3.34"
+sha2 = "0.11.2"
+url = "2.5.9"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -37,4 +43,5 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
+httpmock = "0.9.0"
 tempfile = "3.27.0"

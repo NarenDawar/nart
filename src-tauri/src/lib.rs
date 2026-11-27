@@ -1,5 +1,6 @@
 pub mod brand;
 pub mod error;
+pub mod net;
 pub mod store;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

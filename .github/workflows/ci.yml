@@ -33,6 +33,9 @@ jobs:
       - run: pnpm format:check
       - run: pnpm test
 
+      - run: ./scripts/check-no-direct-http.ps1
+        shell: pwsh
+
       - run: cargo fmt --check
         working-directory: src-tauri
       - run: cargo clippy --all-targets -- -D warnings

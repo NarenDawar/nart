@@ -16,6 +16,18 @@ pub enum AppError {
     /// A stored value could not be converted.
     #[error("Stored data was not in the expected format: {0}")]
     Data(String),
+    /// A request to the internet failed or the server answered with an error.
+    #[error("{0}")]
+    Network(String),
+    /// The downloaded file did not match its published checksum.
+    #[error("The downloaded file was damaged and has been deleted. Try downloading it again.")]
+    ChecksumMismatch,
+    /// The drive ran out of space while writing.
+    #[error("There is not enough free space on this drive. {0}")]
+    DiskFull(String),
+    /// The user stopped the operation; any partial progress is kept.
+    #[error("Stopped. Your progress is kept and can be resumed.")]
+    Cancelled,
     /// The requested row does not exist.
     #[error("That item no longer exists.")]
     NotFound,
@@ -28,6 +40,10 @@ impl AppError {
             AppError::KeyStore(_) => "key_store",
             AppError::Io(_) => "io",
             AppError::Data(_) => "data",
+            AppError::Network(_) => "network",
+            AppError::ChecksumMismatch => "checksum_mismatch",
+            AppError::DiskFull(_) => "disk_full",
+            AppError::Cancelled => "cancelled",
             AppError::NotFound => "not_found",
         }
     }

@@ -1,0 +1,211 @@
+//! The single network door. Every outbound request in the app goes through
+//! `NetDoor`, which logs it (host, purpose, size) and announces it to the UI.
+//! `scripts/check-no-direct-http.ps1` fails CI if `reqwest::` is used anywhere else.
+
+pub mod download;
+
+use crate::brand;
+use crate::error::{AppError, Result};
+use crate::store::network_log::{self, NetLogEntry};
+use crate::store::{Store, now_ms};
+use std::sync::Arc;
+use tokio::sync::broadcast;
+use url::Url;
+
+/// The only reasons the app may go online.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    ModelDownload,
+    HuggingFaceSearch,
+    UpdateCheck,
+}
+
+impl Purpose {
+    /// Plain-language label stored in the network log and shown to the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            Purpose::ModelDownload => "model download",
+            Purpose::HuggingFaceSearch => "Hugging Face search",
+            Purpose::UpdateCheck => "update check",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetActivity {
+    Started { host: String, purpose: Purpose },
+    Finished { host: String },
+}
+
+pub struct NetDoor {
+    client: reqwest::Client,
+    store: Arc<Store>,
+    events: broadcast::Sender<NetActivity>,
+}
+
+/// Sends `NetActivity::Finished` when dropped, so a long body download
+/// keeps the "online" indicator lit until the last byte arrives.
+pub struct ActivityGuard {
+    host: String,
+    events: broadcast::Sender<NetActivity>,
+}
+
+impl Drop for ActivityGuard {
+    fn drop(&mut self) {
+        let _ = self.events.send(NetActivity::Finished {
+            host: self.host.clone(),
+        });
+    }
+}
+
+impl NetDoor {
+    pub fn new(store: Arc<Store>) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .user_agent(format!("{}/{}", brand::APP_NAME, env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| AppError::Network(e.to_string()))?;
+        let (events, _) = broadcast::channel(64);
+        Ok(NetDoor {
+            client,
+            store,
+            events,
+        })
+    }
+
+    pub fn activity(&self) -> broadcast::Receiver<NetActivity> {
+        self.events.subscribe()
+    }
+
+    /// A logged GET. `Finished` is sent once the response headers arrive.
+    pub async fn get(&self, url: &Url, purpose: Purpose) -> Result<reqwest::Response> {
+        let (resp, _guard) = self.get_ranged(url, purpose, None).await?;
+        Ok(resp)
+    }
+
+    /// A logged GET, optionally resuming from byte `range_from`. The returned
+    /// guard ends the activity when dropped (use it for streamed bodies).
+    pub async fn get_ranged(
+        &self,
+        url: &Url,
+        purpose: Purpose,
+        range_from: Option<u64>,
+    ) -> Result<(reqwest::Response, ActivityGuard)> {
+        let host = url.host_str().unwrap_or("unknown").to_string();
+        let _ = self.events.send(NetActivity::Started {
+            host: host.clone(),
+            purpose,
+        });
+        let guard = ActivityGuard {
+            host: host.clone(),
+            events: self.events.clone(),
+        };
+        let mut req = self.client.get(url.clone());
+        if let Some(from) = range_from {
+            req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
+        }
+        let result = req.send().await;
+        let (status, bytes_in) = match &result {
+            Ok(r) => (
+                i64::from(r.status().as_u16()),
+                r.content_length().unwrap_or(0),
+            ),
+            Err(_) => (0, 0),
+        };
+        network_log::append(
+            &self.store,
+            NetLogEntry {
+                at: now_ms(),
+                host: host.clone(),
+                purpose: purpose.label().to_string(),
+                method: "GET".into(),
+                bytes_in: bytes_in as i64,
+                bytes_out: 0,
+                status,
+            },
+        )?;
+        let resp = result.map_err(|e| {
+            AppError::Network(format!(
+                "Could not reach {host}. Check the internet connection and try again. ({e})"
+            ))
+        })?;
+        Ok((resp, guard))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testutil::fresh;
+    use httpmock::prelude::*;
+
+    pub(crate) fn door() -> (tempfile::TempDir, Arc<Store>, NetDoor) {
+        let (d, _k, s) = fresh();
+        let s = Arc::new(s);
+        let door = NetDoor::new(s.clone()).unwrap();
+        (d, s, door)
+    }
+
+    #[tokio::test]
+    async fn every_request_is_logged() {
+        let (_d, store, door) = door();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/x").header(
+                    "user-agent",
+                    format!("{}/{}", brand::APP_NAME, env!("CARGO_PKG_VERSION")),
+                );
+                then.status(200).body("hello");
+            })
+            .await;
+        let url = Url::parse(&server.url("/x")).unwrap();
+        let resp = door.get(&url, Purpose::HuggingFaceSearch).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        let rows = network_log::list(&store, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].host, "127.0.0.1");
+        assert_eq!(rows[0].purpose, "Hugging Face search");
+        assert_eq!(rows[0].method, "GET");
+        assert_eq!(rows[0].status, 200);
+        assert_eq!(rows[0].bytes_in, 5);
+    }
+
+    #[tokio::test]
+    async fn failed_request_is_logged_with_status_zero() {
+        let (_d, store, door) = door();
+        let url = Url::parse("http://127.0.0.1:1/").unwrap();
+        let err = door.get(&url, Purpose::UpdateCheck).await.unwrap_err();
+        assert!(matches!(err, AppError::Network(_)));
+        let rows = network_log::list(&store, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, 0);
+    }
+
+    #[tokio::test]
+    async fn activity_events_bracket_the_request() {
+        let (_d, _s, door) = door();
+        let mut rx = door.activity();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/y");
+                then.status(200).body("ok");
+            })
+            .await;
+        let url = Url::parse(&server.url("/y")).unwrap();
+        door.get(&url, Purpose::UpdateCheck).await.unwrap();
+        assert_eq!(
+            rx.recv().await.unwrap(),
+            NetActivity::Started {
+                host: "127.0.0.1".into(),
+                purpose: Purpose::UpdateCheck
+            }
+        );
+        assert_eq!(
+            rx.recv().await.unwrap(),
+            NetActivity::Finished {
+                host: "127.0.0.1".into()
+            }
+        );
+    }
+}
