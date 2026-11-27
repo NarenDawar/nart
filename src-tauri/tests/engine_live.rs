@@ -78,7 +78,7 @@ async fn streams_a_reply() {
     assert!(r.is_ok(), "{r:?}");
     assert!(tokens >= 1);
     assert!(
-        matches!(last, Some(StreamEvent::Done { completion_tokens }) if completion_tokens >= 1)
+        matches!(last, Some(StreamEvent::Done { completion_tokens, .. }) if completion_tokens >= 1)
     );
 }
 

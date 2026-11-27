@@ -63,6 +63,11 @@ export type ChatStream = {
 	assistantMessageId: MessageId,
 	kind: StreamKind,
 	text: string | null,
+	/**
+	 *  On `done` only: the engine stopped the reply at its length limit
+	 *  (`max_tokens`) rather than because it was finished.
+	 */
+	lengthLimited: boolean,
 };
 
 /**

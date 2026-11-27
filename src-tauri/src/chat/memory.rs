@@ -51,14 +51,21 @@ pub enum MemoryState {
     TooBig { needed: u32, available: u32 },
 }
 
+/// Tokens held back for the reply in a context of `capacity` tokens:
+/// `RESERVED_FOR_REPLY`, capped at a quarter of the capacity. A prompt may use
+/// the rest, and a reply may never be longer than this (ruling R12).
+pub fn reply_reserve(capacity: u32) -> u32 {
+    RESERVED_FOR_REPLY.min(capacity / 4)
+}
+
 /// How much of the model's memory `msgs` take. The reply reserve is
-/// `RESERVED_FOR_REPLY`, capped at a quarter of the capacity.
+/// `reply_reserve(capacity)`.
 pub async fn measure(engine: &dyn Engine, msgs: &[ChatMessage]) -> Result<MemoryUsage> {
     let capacity = engine.context_size();
     Ok(MemoryUsage {
         used: engine.count_chat_tokens(msgs).await?,
         capacity,
-        reserved_for_reply: RESERVED_FOR_REPLY.min(capacity / 4),
+        reserved_for_reply: reply_reserve(capacity),
     })
 }
 
@@ -516,6 +523,7 @@ mod tests {
             StreamEvent::Token("  \n ".into()),
             StreamEvent::Done {
                 completion_tokens: 1,
+                length_limited: false,
             },
         ]);
         let err = condense(&s, &e, c, ids[11], "sys", 0).await.unwrap_err();

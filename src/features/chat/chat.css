@@ -397,6 +397,12 @@
   font-style: italic;
 }
 
+.reply__note {
+  margin-top: var(--space-2);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
 .reply__problem {
   display: flex;
   flex-wrap: wrap;

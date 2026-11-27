@@ -528,6 +528,84 @@ mod tests {
         assert_eq!(mem.capacity, 750);
     }
 
+    #[test]
+    fn reply_length_is_capped_at_the_memory_reserve() {
+        use crate::chat::memory::reply_reserve;
+        // R12: the room left, but never more than the reserve.
+        assert_eq!(reply_max_tokens(2048, 10), reply_reserve(2048));
+        assert_eq!(reply_reserve(2048), 512);
+        assert_eq!(reply_max_tokens(8192, 100), 1024);
+        assert_eq!(reply_max_tokens(2048, 1900), 148);
+        assert_eq!(reply_max_tokens(2048, 2048), 16);
+    }
+
+    #[tokio::test]
+    async fn replies_at_their_length_limit_never_strand_the_page() {
+        // ctx 1000: reserve 250, usable 750. Every reply runs to its limit
+        // (the model never stops on its own). Each send must still go through,
+        // condensing when needed, and a whole reply must always fit.
+        use crate::chat::memory::reply_reserve;
+        let r = rig(1000);
+        let mut conv = None;
+        let mut leaf = None;
+        for turn in 0..16 {
+            let p = send_message(
+                &r.store,
+                &r.engine,
+                &r.streams,
+                conv,
+                leaf,
+                "go on please",
+                &[],
+            )
+            .await
+            .unwrap_or_else(|e| panic!("turn {turn} refused: {e}"));
+            let max = p.max_tokens();
+            assert!(max <= reply_reserve(1000), "turn {turn}: {max}");
+            let mut script: Vec<StreamEvent> = (0..max)
+                .map(|i| StreamEvent::Token(format!(" w{turn}x{i}")))
+                .collect();
+            script.push(StreamEvent::Done {
+                completion_tokens: max,
+                length_limited: true,
+            });
+            r.engine.push_script(script);
+            let res = p.result;
+            let out = r.run(p).await;
+            assert_eq!(out.status, MessageStatus::Complete, "turn {turn}");
+            let last = r
+                .events()
+                .into_iter()
+                .filter(|e| e.assistant_message_id == res.assistant_message_id)
+                .find(|e| e.kind == StreamKind::Done)
+                .unwrap();
+            assert!(last.length_limited, "turn {turn}: done carries the flag");
+            // what the model read plus the whole reply fits the context
+            let req = r
+                .engine
+                .requests()
+                .iter()
+                .rev()
+                .find(|q| q.max_tokens == max)
+                .cloned()
+                .unwrap();
+            let prompt: u32 = req
+                .messages
+                .iter()
+                .map(|m| m.content.split_whitespace().count() as u32)
+                .sum();
+            assert!(prompt + max <= 1000, "turn {turn}: {prompt} + {max}");
+            conv = Some(res.conversation_id);
+            leaf = Some(res.assistant_message_id);
+        }
+        assert!(
+            !condensations_for(&r.store, conv.unwrap())
+                .unwrap()
+                .is_empty(),
+            "the page recovered by condensing"
+        );
+    }
+
     #[tokio::test]
     async fn condense_failure_warns_and_still_sends() {
         // Two long messages: nothing old enough to condense (KEEP_RECENT).

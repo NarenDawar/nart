@@ -30,6 +30,8 @@ interface LiveReply {
   end: "done" | "stopped" | "error" | null;
   error: string | null;
   warning: string | null;
+  /** The engine stopped the reply at its length limit. */
+  lengthLimited: boolean;
 }
 
 type StreamListener = (ev: ChatStream) => void;
@@ -73,14 +75,23 @@ class StreamStore {
       for (const fn of this.listeners) fn(ev);
       return;
     }
-    const l = this.live.get(id) ?? { text: "", end: null, error: null, warning: null };
+    const l = this.live.get(id) ?? {
+      text: "",
+      end: null,
+      error: null,
+      warning: null,
+      lengthLimited: false,
+    };
     switch (ev.kind) {
       case "token":
         l.text += ev.text ?? "";
         break;
       case "done":
+        l.end = "done";
+        l.lengthLimited = ev.lengthLimited;
+        break;
       case "stopped":
-        l.end = ev.kind;
+        l.end = "stopped";
         break;
       case "error":
         l.end = "error";
@@ -149,6 +160,8 @@ export interface ChatMessage {
   siblings: SiblingInfo;
   /** The plain error a failed reply came with, when the app heard it. */
   errorText: string | null;
+  /** The reply was stopped at its length limit (known for replies written this session). */
+  lengthLimited?: boolean;
 }
 
 export interface ChatView {
@@ -327,13 +340,15 @@ export function useChatStream(
           setStreaming(last.id);
         }
       }
-      // Finished replies are now saved in full; errors stay for their message.
+      // Finished replies are now saved in full; errors and the length-limit
+      // note stay for their message.
       for (const { message } of t.messages) {
         const heard = store.get(message.id);
         if (
           heard &&
           heard.end !== null &&
           heard.end !== "error" &&
+          !heard.lengthLimited &&
           message.status !== "streaming"
         ) {
           store.forget(message.id);
@@ -574,7 +589,7 @@ export function useChatStream(
             errorText: null,
           };
         }
-        return { message, siblings, errorText: l.error };
+        return { message, siblings, errorText: l.error, lengthLimited: l.lengthLimited };
       }),
     };
   }, [thread, live]);

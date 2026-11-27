@@ -85,6 +85,9 @@ pub struct ChatStream {
     pub assistant_message_id: MessageId,
     pub kind: StreamKind,
     pub text: Option<String>,
+    /// On `done` only: the engine stopped the reply at its length limit
+    /// (`max_tokens`) rather than because it was finished.
+    pub length_limited: bool,
 }
 
 impl ChatStream {
@@ -93,8 +96,19 @@ impl ChatStream {
             assistant_message_id: id,
             kind,
             text,
+            length_limited: false,
         }
     }
+}
+
+/// The longest reply allowed for a prompt of `prompt_tokens` in a context of
+/// `context` tokens: the room left, but never more than the reply reserve the
+/// memory check holds back (ruling R12), and at least 16.
+pub fn reply_max_tokens(context: u32, prompt_tokens: u32) -> u32 {
+    context
+        .saturating_sub(prompt_tokens)
+        .min(memory::reply_reserve(context))
+        .max(16)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
@@ -222,6 +236,13 @@ pub struct PreparedReply {
     guard: StreamGuard,
     /// The user's text, when the conversation still has the default title.
     title_source: Option<String>,
+}
+
+impl PreparedReply {
+    /// The longest reply the request allows (`reply_max_tokens`).
+    pub fn max_tokens(&self) -> u32 {
+        self.request.max_tokens
+    }
 }
 
 /// How a reply ended.
@@ -394,8 +415,9 @@ async fn prepare(
             Ok(n) => n,
             Err(_) => usage.used.saturating_add(new_tokens),
         };
-        // All the room left, so a reply is never cut short by a guess.
-        let max_tokens = engine.context_size().saturating_sub(prompt_tokens).max(16);
+        // R12: never longer than the reserve the memory check holds back, so
+        // one reply can never fill the page past what condensing can recover.
+        let max_tokens = reply_max_tokens(engine.context_size(), prompt_tokens);
         let title = conversations::get_conversation(store, c)?.title;
         let user_text = path.last().map(|m| m.content.clone()).unwrap_or_default();
         Ok::<_, AppError>((
@@ -559,7 +581,7 @@ pub async fn run_reply(
     let run = engine.stream(request, tx, cancel.clone());
     let consume = async {
         let mut content = String::new();
-        let mut done = false;
+        let mut done: Option<bool> = None;
         let mut failure: Option<String> = None;
         let mut last_save = Instant::now();
         while let Some(ev) = rx.recv().await {
@@ -577,7 +599,7 @@ pub async fn run_reply(
                         last_save = Instant::now();
                     }
                 }
-                StreamEvent::Done { .. } => done = true,
+                StreamEvent::Done { length_limited, .. } => done = Some(length_limited),
                 StreamEvent::Error(m) => failure = Some(m),
             }
         }
@@ -585,10 +607,13 @@ pub async fn run_reply(
     };
     let (res, (content, done, failure)) = tokio::join!(run, consume);
 
-    let (status, last) = if done {
+    let (status, last) = if let Some(length_limited) = done {
         (
             MessageStatus::Complete,
-            ChatStream::new(id, StreamKind::Done, None),
+            ChatStream {
+                length_limited,
+                ..ChatStream::new(id, StreamKind::Done, None)
+            },
         )
     } else if cancel.is_cancelled() {
         (

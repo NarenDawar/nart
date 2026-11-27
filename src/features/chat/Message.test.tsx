@@ -60,3 +60,9 @@ test("user messages render as a sans bubble with edit", () => {
   expect(text.closest(".bubble")).not.toBeNull();
   expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
 });
+
+test("a reply stopped at its length limit says so", () => {
+  const cut = { ...item("assistant", "A long answer"), lengthLimited: true };
+  render(<Message {...handlers} item={cut} />);
+  expect(screen.getByText("This reply stopped at its length limit.")).toBeInTheDocument();
+});

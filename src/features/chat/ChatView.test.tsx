@@ -29,9 +29,9 @@ import { commands } from "../../ipc/bindings";
 import { ChatView } from "./ChatView";
 import { resetStreamStore } from "./useChatStream";
 
-const emit = (p: ChatStream) => {
+const emit = (p: Omit<ChatStream, "lengthLimited"> & { lengthLimited?: boolean }) => {
   act(() => {
-    bus.handler?.({ payload: p });
+    bus.handler?.({ payload: { lengthLimited: false, ...p } });
   });
 };
 
@@ -199,4 +199,25 @@ test("after a stop on a new page, writing again can be stopped too", async () =>
   emit({ assistantMessageId: 3, kind: "token", text: "In a forest" });
   expect(await screen.findByText("In a forest")).toBeInTheDocument();
   expect(await screen.findByRole("button", { name: "Stop writing" })).toBeInTheDocument();
+});
+
+test("the length-limit flag on done shows a note under that reply", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(thread([]));
+  vi.mocked(commands.sendMessage).mockResolvedValue({
+    conversationId: 1,
+    userMessageId: 1,
+    assistantMessageId: 2,
+  });
+  render(<ChatView conversationId={1} />);
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Go on", null), { ...msg(2, "assistant", "", 1), status: "streaming" }]),
+  );
+  await user.type(await screen.findByRole("textbox", { name: "Message" }), "Go on{Enter}");
+  emit({ assistantMessageId: 2, kind: "token", text: "On and on" });
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Go on", null), msg(2, "assistant", "On and on", 1)]),
+  );
+  emit({ assistantMessageId: 2, kind: "done", text: null, lengthLimited: true });
+  expect(await screen.findByText("This reply stopped at its length limit.")).toBeInTheDocument();
 });

@@ -72,6 +72,7 @@ impl FakeEngine {
             .collect();
         events.push(StreamEvent::Done {
             completion_tokens: words(text),
+            length_limited: false,
         });
         self.push_script(events)
     }
@@ -140,6 +141,7 @@ impl Engine for FakeEngine {
                 StreamEvent::Token("ok".into()),
                 StreamEvent::Done {
                     completion_tokens: 1,
+                    length_limited: false,
                 },
             ]
         });
@@ -216,7 +218,8 @@ mod tests {
                 StreamEvent::Token(" big".into()),
                 StreamEvent::Token(" world".into()),
                 StreamEvent::Done {
-                    completion_tokens: 3
+                    completion_tokens: 3,
+                    length_limited: false
                 },
             ]
         );
@@ -224,7 +227,8 @@ mod tests {
         assert_eq!(
             ev.last(),
             Some(&StreamEvent::Done {
-                completion_tokens: 1
+                completion_tokens: 1,
+                length_limited: false
             })
         );
         assert_eq!(e.requests().len(), 2);

@@ -160,7 +160,8 @@ function tm(message: Message, siblings?: ThreadMessage["siblings"]): ThreadMessa
 const threads = new Map<number, Thread>();
 threads.set(1, chatThread());
 
-function emit(payload: ChatStream) {
+function emit(event: Omit<ChatStream, "lengthLimited"> & { lengthLimited?: boolean }) {
+  const payload: ChatStream = { lengthLimited: false, ...event };
   for (const h of handlers.get("chat://stream") ?? [])
     h({ event: "chat://stream", id: 0, payload });
 }

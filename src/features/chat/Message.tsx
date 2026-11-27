@@ -5,6 +5,9 @@ import { BranchSwitcher } from "./BranchSwitcher";
 import { CopyButton, Markdown } from "./markdown";
 import type { ChatMessage } from "./useChatStream";
 
+/** Under a reply the engine stopped at its length limit (ruling R12). */
+export const MSG_LENGTH_LIMIT = "This reply stopped at its length limit.";
+
 /** Shown for a reply cut off by the engine when no specific reason came with it. */
 export const MSG_INTERRUPTED = "The model stopped while writing this reply.";
 
@@ -129,7 +132,7 @@ function UserMessage({ item, busy, onEdit, onSwitch }: MessageProps) {
 }
 
 function AssistantMessage({ item, busy, condensing, onRegenerate, onSwitch }: MessageProps) {
-  const { message, siblings, errorText } = item;
+  const { message, siblings, errorText, lengthLimited } = item;
   const streaming = message.status === "streaming";
   const failed = message.status === "interrupted" || message.status === "error";
   const empty = message.content.trim() === "";
@@ -146,6 +149,9 @@ function AssistantMessage({ item, busy, condensing, onRegenerate, onSwitch }: Me
           </p>
         )}
       </div>
+      {lengthLimited && message.status === "complete" && (
+        <p className="reply__note">{MSG_LENGTH_LIMIT}</p>
+      )}
       {failed && (
         <div className="reply__problem">
           <p>{errorText ?? MSG_INTERRUPTED}</p>

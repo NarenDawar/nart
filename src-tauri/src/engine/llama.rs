@@ -446,6 +446,8 @@ pub(crate) struct ReplyState {
     tokens_seen: u32,
     usage: Option<u32>,
     finish_seen: bool,
+    /// The last chunk said `finish_reason: "length"`.
+    length_limited: bool,
 }
 
 impl ReplyState {
@@ -453,6 +455,7 @@ impl ReplyState {
         if data == "[DONE]" {
             return vec![StreamEvent::Done {
                 completion_tokens: self.usage.unwrap_or(self.tokens_seen),
+                length_limited: self.length_limited,
             }];
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else {
@@ -475,8 +478,9 @@ impl ReplyState {
                 self.tokens_seen += 1;
                 out.push(StreamEvent::Token(text.to_string()));
             }
-            if choice["finish_reason"].is_string() {
+            if let Some(reason) = choice["finish_reason"].as_str() {
                 self.finish_seen = true;
+                self.length_limited = reason == "length";
             }
         }
         out
@@ -488,6 +492,7 @@ impl ReplyState {
         if self.finish_seen {
             StreamEvent::Done {
                 completion_tokens: self.usage.unwrap_or(self.tokens_seen),
+                length_limited: self.length_limited,
             }
         } else {
             StreamEvent::Error(MSG_INTERRUPTED.into())
@@ -584,7 +589,8 @@ mod tests {
                 StreamEvent::Token("Hel".into()),
                 StreamEvent::Token("lo".into()),
                 StreamEvent::Done {
-                    completion_tokens: 7
+                    completion_tokens: 7,
+                    length_limited: false
                 },
             ]
         );
@@ -619,7 +625,25 @@ mod tests {
         assert_eq!(
             ev[1],
             StreamEvent::Done {
-                completion_tokens: 4
+                completion_tokens: 4,
+                length_limited: false
+            }
+        );
+    }
+
+    #[test]
+    fn finish_reason_length_marks_the_reply_as_length_limited() {
+        let s = chunk("cut")
+            + &format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"finish_reason":"length","delta":{}}],"usage":{"completion_tokens":9}})
+            );
+        let ev = run(&[s.as_bytes()]);
+        assert_eq!(
+            ev[1],
+            StreamEvent::Done {
+                completion_tokens: 9,
+                length_limited: true
             }
         );
     }

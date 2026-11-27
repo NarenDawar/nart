@@ -51,7 +51,12 @@ pub struct ChatRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamEvent {
     Token(String),
-    Done { completion_tokens: u32 },
+    /// The reply ended. `length_limited`: the engine stopped it at
+    /// `max_tokens` (finish_reason "length"), not because it was finished.
+    Done {
+        completion_tokens: u32,
+        length_limited: bool,
+    },
     Error(String),
 }
 
