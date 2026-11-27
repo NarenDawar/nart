@@ -8,34 +8,35 @@ pub const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n";
 
 /// Whether a message is worth sending to the model.
 ///
-/// Rule: messages with status `Error` are dropped (they hold no real reply),
-/// and so is anything whose text is empty or only whitespace (an
-/// interrupted, stopped or still-streaming message with nothing written yet).
-/// An interrupted or stopped message with partial text is kept, because that
-/// is what the user saw.
+/// Rule: messages with status `Error` or `Streaming` are dropped (an error
+/// holds no real reply; a streaming message is the reply being written right
+/// now and must never be sent back), and so is anything whose text is empty or
+/// only whitespace. An interrupted or stopped message with partial text is
+/// kept, because that is what the user saw.
 fn is_sendable(m: &Message) -> bool {
-    m.status != MessageStatus::Error && !m.content.trim().is_empty()
+    !matches!(m.status, MessageStatus::Error | MessageStatus::Streaming)
+        && !m.content.trim().is_empty()
 }
 
 /// Build the model input for `path` (root to leaf).
 ///
-/// - The system prompt comes first (omitted when it is blank).
+/// Chat templates (Qwen3 and others) reject a system message that is not
+/// first, and strict ones require alternating roles, so:
+/// - There is at most ONE system message, first: the system prompt, then, if a
+///   condensation applies, a blank line and the summary. Blank parts are left
+///   out, and no system message is emitted when both are blank.
 /// - A condensation applies when its `last_message_id` is on the path; if
-///   several apply, the one that sits deepest wins (ties: newest id). Every
-///   message up to and including that one is replaced by a single system
-///   message holding the summary. Condensations ending off this path are
-///   ignored.
-/// - Error and empty messages are skipped (see `is_sendable`).
+///   several apply, the deepest wins (ties: newest id). Every message up to
+///   and including that one is replaced by the summary. Condensations ending
+///   off this path are ignored.
+/// - Error, streaming and empty messages are skipped (see `is_sendable`).
+/// - Adjacent messages with the same role are merged, joined by a blank line.
+///   The first non-system message may be an assistant turn.
 pub fn assemble(
     path: &[Message],
     condensations: &[Condensation],
     system_prompt: &str,
 ) -> Vec<ChatMessage> {
-    let mut out = Vec::with_capacity(path.len() + 2);
-    if !system_prompt.trim().is_empty() {
-        out.push(ChatMessage::new(Role::System, system_prompt));
-    }
-
     let best = condensations
         .iter()
         .filter_map(|c| {
@@ -45,23 +46,37 @@ pub fn assemble(
         })
         .max_by_key(|(pos, c)| (*pos, c.id));
 
-    let start = match best {
-        Some((pos, c)) => {
-            out.push(ChatMessage::new(
-                Role::System,
-                format!("{SUMMARY_PREFIX}{}", c.summary),
-            ));
-            pos + 1
+    let mut system = String::new();
+    if !system_prompt.trim().is_empty() {
+        system.push_str(system_prompt);
+    }
+    let mut start = 0;
+    if let Some((pos, c)) = best {
+        start = pos + 1;
+        if !c.summary.trim().is_empty() {
+            if !system.is_empty() {
+                system.push_str("\n\n");
+            }
+            system.push_str(SUMMARY_PREFIX);
+            system.push_str(&c.summary);
         }
-        None => 0,
-    };
+    }
 
-    out.extend(
-        path[start..]
-            .iter()
-            .filter(|m| is_sendable(m))
-            .map(|m| ChatMessage::new(m.role, m.content.clone())),
-    );
+    let mut out: Vec<ChatMessage> = Vec::with_capacity(path.len() + 1);
+    if !system.is_empty() {
+        out.push(ChatMessage::new(Role::System, system));
+    }
+    let first_turn = out.len();
+    for m in path[start..].iter().filter(|m| is_sendable(m)) {
+        let len = out.len();
+        match out.last_mut() {
+            Some(last) if len > first_turn && last.role == m.role => {
+                last.content.push_str("\n\n");
+                last.content.push_str(&m.content);
+            }
+            _ => out.push(ChatMessage::new(m.role, m.content.clone())),
+        }
+    }
     out
 }
 
@@ -113,11 +128,12 @@ mod tests {
     #[test]
     fn assemble_puts_system_prompt_first() {
         let out = assemble(&five(), &[], "Be kind.");
-        assert_eq!(out.len(), 6);
         assert_eq!(out[0], ChatMessage::new(Role::System, "Be kind."));
         assert_eq!(out[1].content, "u1");
-        // a blank system prompt adds nothing
-        assert_eq!(assemble(&five(), &[], "  ").len(), 5);
+        // a blank system prompt adds nothing; roles already alternate
+        let plain = assemble(&five(), &[], "  ");
+        assert_eq!(plain.len(), 5);
+        assert_eq!(plain[0].role, Role::User);
     }
 
     #[test]
@@ -126,12 +142,51 @@ mod tests {
         assert_eq!(
             texts(&out),
             vec![
-                (Role::System, "sys"),
                 (
                     Role::System,
-                    "Summary of the earlier conversation:\nthey said hi"
+                    "sys\n\nSummary of the earlier conversation:\nthey said hi"
                 ),
                 (Role::User, "u2"),
+                (Role::Assistant, "a2"),
+                (Role::User, "u3"),
+            ]
+        );
+    }
+
+    #[test]
+    fn summary_without_system_prompt_is_the_only_system_message() {
+        let out = assemble(&five(), &[cond(1, 2, "s")], "");
+        assert_eq!(
+            out[0],
+            ChatMessage::new(Role::System, "Summary of the earlier conversation:\ns")
+        );
+        assert_eq!(out.iter().filter(|m| m.role == Role::System).count(), 1);
+    }
+
+    #[test]
+    fn blank_summary_adds_no_prefix_message() {
+        let out = assemble(&five(), &[cond(1, 2, "  \n")], "sys");
+        assert_eq!(
+            texts(&out),
+            vec![
+                (Role::System, "sys"),
+                (Role::User, "u2"),
+                (Role::Assistant, "a2"),
+                (Role::User, "u3"),
+            ]
+        );
+    }
+
+    #[test]
+    fn summary_followed_by_assistant_turn_is_allowed() {
+        let out = assemble(&five(), &[cond(1, 3, "s")], "sys");
+        assert_eq!(
+            texts(&out),
+            vec![
+                (
+                    Role::System,
+                    "sys\n\nSummary of the earlier conversation:\ns"
+                ),
                 (Role::Assistant, "a2"),
                 (Role::User, "u3"),
             ]
@@ -145,8 +200,10 @@ mod tests {
         assert_eq!(
             texts(&out),
             vec![
-                (Role::System, "sys"),
-                (Role::System, "Summary of the earlier conversation:\nnewer"),
+                (
+                    Role::System,
+                    "sys\n\nSummary of the earlier conversation:\nnewer"
+                ),
                 (Role::User, "u3"),
             ]
         );
@@ -170,15 +227,28 @@ mod tests {
         p[3].status = MessageStatus::Interrupted;
         p[3].content = String::new();
         let out = assemble(&p, &[], "sys");
+        // u1, u2, u3 are adjacent user turns once the replies are skipped
         assert_eq!(
             texts(&out),
-            vec![
-                (Role::System, "sys"),
-                (Role::User, "u1"),
-                (Role::User, "u2"),
-                (Role::User, "u3"),
-            ]
+            vec![(Role::System, "sys"), (Role::User, "u1\n\nu2\n\nu3")]
         );
+    }
+
+    #[test]
+    fn errored_assistant_between_users_merges_two_user_turns() {
+        let mut p = five();
+        p[1].status = MessageStatus::Error;
+        let out = assemble(&p[..3], &[], "");
+        assert_eq!(texts(&out), vec![(Role::User, "u1\n\nu2")]);
+    }
+
+    #[test]
+    fn streaming_message_is_never_sent_back() {
+        let mut p = five();
+        p[4] = msg(5, Role::Assistant, "partial so far");
+        p[4].status = MessageStatus::Streaming;
+        let out = assemble(&p, &[], "");
+        assert!(out.iter().all(|m| m.content != "partial so far"));
     }
 
     #[test]

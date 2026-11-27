@@ -235,7 +235,7 @@ pub fn get_message(store: &Store, id: MessageId) -> Result<Message> {
 pub fn children(store: &Store, id: MessageId) -> Result<Vec<Message>> {
     let conn = store.conn();
     let mut stmt = conn.prepare(&format!(
-        "SELECT {MESSAGE_COLS} FROM messages WHERE parent_id = ?1 ORDER BY id"
+        "SELECT {MESSAGE_COLS} FROM messages WHERE parent_id = ?1 ORDER BY created_at, id"
     ))?;
     let rows = stmt.query_map(params![id.0], message_from_row)?;
     rows.map(|r| r?).collect()
@@ -246,7 +246,7 @@ pub fn children(store: &Store, id: MessageId) -> Result<Vec<Message>> {
 pub fn root_messages(store: &Store, c: ConversationId) -> Result<Vec<Message>> {
     let conn = store.conn();
     let mut stmt = conn.prepare(&format!(
-        "SELECT {MESSAGE_COLS} FROM messages WHERE conversation_id = ?1 AND parent_id IS NULL ORDER BY id"
+        "SELECT {MESSAGE_COLS} FROM messages WHERE conversation_id = ?1 AND parent_id IS NULL ORDER BY created_at, id"
     ))?;
     let rows = stmt.query_map(params![c.0], message_from_row)?;
     rows.map(|r| r?).collect()
