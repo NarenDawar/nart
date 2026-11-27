@@ -1,5 +1,7 @@
 pub mod brand;
+pub mod catalog;
 pub mod error;
+pub mod hardware;
 pub mod net;
 pub mod store;
 
