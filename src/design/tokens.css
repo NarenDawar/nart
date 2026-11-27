@@ -1,0 +1,105 @@
+/*
+ * Moss design tokens. Colors come from spec §7.2; nothing else in the app
+ * may hard-code a color.
+ *
+ * Contrast rule: ink and ink-2 pass WCAG AA (4.5:1) on every ground in both
+ * themes. ink-3 does not (3.50:1 on light ground), so it is reserved for
+ * disabled text and non-text marks. Never use it for readable copy or
+ * placeholders.
+ */
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* §7.2 */
+  --ground: #f3f4ee;
+  --panel: #e7ebe1;
+  --panel-hi: #dce2d4;
+  --ink: #1e2520;
+  --ink-2: #56614f;
+  --ink-3: #7a8572;
+  --line: #d3d9cb;
+  --accent: #3f6b3b;
+  --margin-fill: #7fa277;
+
+  /* From the moss-v3 mockup */
+  --accent-soft: #dde6d6;
+  --field: #fbfcf8;
+  --on-accent: var(--ground);
+
+  /* State colors, earth tones that sit with the greens */
+  --danger: #9a3b2e;
+  --danger-soft: #f3e2dc;
+  --warning: #7a5a12;
+  --warning-soft: #f0e8d2;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ground: #191c18;
+  --panel: #20241f;
+  --panel-hi: #2a3029;
+  --ink: #e3e6dd;
+  --ink-2: #a7b09f;
+  --ink-3: #7f8978;
+  --line: #2f352e;
+  --accent: #9bbe91;
+  --margin-fill: #6f9566;
+
+  --accent-soft: #283326;
+  --field: #1f231e;
+  --on-accent: var(--ground);
+
+  --danger: #e39a88;
+  --danger-soft: #3a2723;
+  --warning: #d6b46c;
+  --warning-soft: #332d1d;
+}
+
+:root {
+  /* Type. Fixed rem scale, steps between 1.125 and 1.167. */
+  --font-ui: "Hanken Grotesk", system-ui, sans-serif;
+  --font-reply: "Literata", Georgia, serif;
+
+  --text-xs: 0.75rem; /* 12px: meta, counters */
+  --text-sm: 0.875rem; /* 14px: UI body */
+  --text-md: 1rem; /* 16px: replies, emphasis */
+  --text-lg: 1.125rem; /* 18px: section headings */
+  --text-xl: 1.3125rem; /* 21px: page headings */
+
+  --leading-ui: 1.45;
+  --leading-reply: 1.62;
+  --tracking-tight: -0.01em;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  --measure-reply: 68ch;
+
+  /* Spacing, 4px base */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+
+  /* Radii */
+  --radius-control: 8px;
+  --radius-bubble: 14px;
+  --radius-panel: 12px;
+
+  /* Layout */
+  --sidebar-width: 248px;
+
+  /* Motion: state changes only */
+  --duration-fast: 150ms;
+  --duration-base: 200ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}

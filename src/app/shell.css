@@ -1,0 +1,150 @@
+.shell {
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+  background: var(--ground);
+}
+
+.shell__sidebar {
+  flex: none;
+  width: var(--sidebar-width);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.shell__column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.shell__bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: 3.25rem;
+  padding: var(--space-3) var(--space-6);
+}
+
+/* With no left-hand content the status still sits on the right. */
+.shell__bar > :only-child {
+  margin-left: auto;
+}
+
+.shell__main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Sidebar */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  height: 100%;
+  padding: var(--space-4) var(--space-3);
+}
+
+.sidebar__wordmark {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+  padding: var(--space-1) var(--space-2) var(--space-4);
+}
+
+.sidebar__action {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 0.4375rem var(--space-2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.sidebar__action:hover {
+  background: var(--panel-hi);
+}
+
+.sidebar__action:active {
+  background: var(--accent-soft);
+}
+
+.sidebar__action:disabled {
+  background: transparent;
+  color: var(--ink-3);
+}
+
+.sidebar__action--quiet {
+  color: var(--ink-2);
+  font-weight: var(--weight-regular);
+}
+
+.sidebar__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin-top: var(--space-4);
+}
+
+/* Status bar */
+
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.status-bar__icon {
+  color: var(--accent);
+}
+
+.status-bar__dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  margin: 0 0.25rem;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+/* Placeholder empty state until the chat view lands */
+
+.shell-empty {
+  max-width: var(--measure-reply);
+  margin: 0 auto;
+  padding: var(--space-12) var(--space-6);
+}
+
+.shell-empty__title {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+  margin-bottom: var(--space-2);
+}
+
+.shell-empty__body {
+  font-family: var(--font-reply);
+  font-size: var(--text-md);
+  line-height: var(--leading-reply);
+  color: var(--ink-2);
+}
+
+.shell-empty__hint {
+  padding: 0 var(--space-2);
+  color: var(--ink-2);
+}
