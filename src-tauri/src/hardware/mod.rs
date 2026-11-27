@@ -195,7 +195,7 @@ fn max_vram(hw: &HardwareInfo) -> u64 {
 }
 
 /// Memory a model could use: free RAM plus the biggest discrete card's own memory.
-fn effective_memory(hw: &HardwareInfo) -> u64 {
+pub(crate) fn effective_memory(hw: &HardwareInfo) -> u64 {
     hw.available_ram_bytes + max_vram(hw)
 }
 

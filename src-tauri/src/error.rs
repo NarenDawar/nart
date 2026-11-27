@@ -31,6 +31,13 @@ pub enum AppError {
     /// The requested row does not exist.
     #[error("That item no longer exists.")]
     NotFound,
+    /// The model engine is not running: it could not start, or it stopped
+    /// and could not be restarted. The message names the recovery.
+    #[error("{0}")]
+    EngineUnavailable(String),
+    /// A request to the running model engine failed.
+    #[error("{0}")]
+    Engine(String),
 }
 
 impl AppError {
@@ -45,6 +52,8 @@ impl AppError {
             AppError::DiskFull(_) => "disk_full",
             AppError::Cancelled => "cancelled",
             AppError::NotFound => "not_found",
+            AppError::EngineUnavailable(_) => "engine_unavailable",
+            AppError::Engine(_) => "engine",
         }
     }
 }

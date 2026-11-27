@@ -1,0 +1,6 @@
+# Pinned llama.cpp build for the llama-server sidecar. Read by scripts/fetch-engine.ps1.
+# b12329 (published 2026-11-12) is the newest release at least two weeks old on
+# 2026-11-27. It supports the qwen35 architecture used by the default Qwen3.5-4B model.
+build = "b12329"
+asset = "llama-b12329-bin-win-vulkan-x64.zip"
+sha256 = "fcd69bb85edc63a5bd5a111e096bce1456fd1287acdd8ecf5ec1dfab4f641c8b"

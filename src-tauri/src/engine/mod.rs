@@ -1,0 +1,92 @@
+//! The model engine: a llama.cpp server run as a sidecar, behind the `Engine` trait.
+//!
+//! - `context` picks the context size for this PC.
+//! - `sidecar` starts llama-server on 127.0.0.1 and restarts it if it dies.
+//! - `llama` talks to the running server (localhost only).
+//! - `FakeEngine` is a scripted stand-in for tests.
+
+pub mod context;
+pub mod llama;
+pub mod sidecar;
+
+pub use crate::store::conversations::Role;
+pub use llama::LlamaEngine;
+
+use crate::error::Result;
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+/// One message sent to the model. `Role` is the store's role type; it
+/// serializes as "system" / "user" / "assistant", which is what the
+/// OpenAI-style chat API expects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: Role,
+    pub content: String,
+}
+
+impl ChatMessage {
+    pub fn new(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatRequest {
+    pub messages: Vec<ChatMessage>,
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub top_p: f32,
+}
+
+/// What `Engine::stream` sends while a reply is written.
+///
+/// Every stream that is not cancelled ends with exactly one `Done` or one
+/// `Error`. `Error` carries a plain message fit to show the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamEvent {
+    Token(String),
+    Done { completion_tokens: u32 },
+    Error(String),
+}
+
+/// Shown when the engine connection drops or the server exits mid-reply.
+pub const MSG_INTERRUPTED: &str = "The model stopped while writing this reply. Try again.";
+
+#[async_trait]
+pub trait Engine: Send + Sync {
+    /// Context window the engine was started with, in tokens.
+    fn context_size(&self) -> u32;
+
+    async fn count_tokens(&self, text: &str) -> Result<u32>;
+
+    /// Tokens the messages take once the model's chat template is applied.
+    async fn count_chat_tokens(&self, msgs: &[ChatMessage]) -> Result<u32>;
+
+    /// Streams a reply into `tx`.
+    ///
+    /// - Success: `Token`s then `Done`; returns `Ok(())`.
+    /// - Failure (engine down, bad response, connection dropped or the server
+    ///   exited mid-reply): sends `StreamEvent::Error(plain message)` as the
+    ///   last event *and* returns `Err`. Callers may rely on the events alone.
+    /// - Cancelled through `cancel` (or `tx`'s receiver dropped): the request
+    ///   is dropped, nothing more is sent, and it returns `Err(AppError::Cancelled)`.
+    ///
+    /// Never hangs on a dead server and never panics.
+    async fn stream(
+        &self,
+        req: ChatRequest,
+        tx: mpsc::Sender<StreamEvent>,
+        cancel: CancellationToken,
+    ) -> Result<()>;
+}
+
+#[cfg(any(test, feature = "test-util"))]
+mod fake;
+#[cfg(any(test, feature = "test-util"))]
+pub use fake::FakeEngine;
