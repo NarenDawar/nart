@@ -221,3 +221,148 @@ test("the length-limit flag on done shows a note under that reply", async () => 
   emit({ assistantMessageId: 2, kind: "done", text: null, lengthLimited: true });
   expect(await screen.findByText("This reply stopped at its length limit.")).toBeInTheDocument();
 });
+
+function Switcher() {
+  const [id, setId] = useState<number | null>(null);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          setId(1);
+        }}
+      >
+        open P
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setId(2);
+        }}
+      >
+        open Q
+      </button>
+      <ChatView conversationId={id} onCreated={setId} />
+    </>
+  );
+}
+
+function pageThread(id: number, messages: Message[]): Thread {
+  return {
+    ...thread(messages.map((m) => ({ ...m, conversationId: id }))),
+    conversationId: id,
+  };
+}
+
+test("a page made earlier this session starts clean when visited mid-stream elsewhere", async () => {
+  const user = userEvent.setup();
+  const p = [msg(1, "user", "First", null), msg(2, "assistant", "P answer", 1)];
+  vi.mocked(commands.getThread).mockImplementation((c) =>
+    Promise.resolve(
+      c === 1
+        ? pageThread(1, p)
+        : pageThread(2, [
+            msg(10, "user", "Q question", null),
+            msg(11, "assistant", "Q answer", 10),
+          ]),
+    ),
+  );
+  // Create page P from a blank page and let its reply finish.
+  vi.mocked(commands.sendMessage).mockResolvedValueOnce({
+    conversationId: 1,
+    userMessageId: 1,
+    assistantMessageId: 2,
+  });
+  render(<Switcher />);
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "First{Enter}");
+  emit({ assistantMessageId: 2, kind: "token", text: "P answer" });
+  emit({ assistantMessageId: 2, kind: "done", text: null });
+  expect(await screen.findByRole("button", { name: "Send" })).toBeInTheDocument();
+
+  // Page Q: start a reply and leave it streaming, with a warning showing.
+  await user.click(screen.getByRole("button", { name: "open Q" }));
+  expect(await screen.findByText("Q answer")).toBeInTheDocument();
+  vi.mocked(commands.sendMessage).mockImplementationOnce(() => {
+    emit({ assistantMessageId: 13, kind: "warning", text: "Memory is almost full on Q." });
+    return Promise.resolve({ conversationId: 2, userMessageId: 12, assistantMessageId: 13 });
+  });
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "More{Enter}");
+  emit({ assistantMessageId: 13, kind: "token", text: "Streaming on Q" });
+  expect(await screen.findByRole("button", { name: "Stop writing" })).toBeInTheDocument();
+  expect(screen.getByText("Memory is almost full on Q.")).toBeInTheDocument();
+
+  // Back to P: nothing from Q comes along, and P can be written on.
+  await user.click(screen.getByRole("button", { name: "open P" }));
+  expect(await screen.findByText("P answer")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Stop writing" })).not.toBeInTheDocument();
+  expect(screen.queryByText("Memory is almost full on Q.")).not.toBeInTheDocument();
+  expect(screen.queryByText("Streaming on Q")).not.toBeInTheDocument();
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Back on P");
+  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+});
+
+test("leaving a page while its send is pending does not lock the next page", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockImplementation((c) =>
+    Promise.resolve(
+      c === 1
+        ? pageThread(1, [msg(1, "user", "First", null), msg(2, "assistant", "P answer", 1)])
+        : pageThread(2, [
+            msg(10, "user", "Q question", null),
+            msg(11, "assistant", "Q answer", 10),
+          ]),
+    ),
+  );
+  vi.mocked(commands.sendMessage).mockResolvedValueOnce({
+    conversationId: 1,
+    userMessageId: 1,
+    assistantMessageId: 2,
+  });
+  render(<Switcher />);
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "First{Enter}");
+  emit({ assistantMessageId: 2, kind: "done", text: null });
+  expect(await screen.findByRole("button", { name: "Send" })).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "open Q" }));
+  expect(await screen.findByText("Q answer")).toBeInTheDocument();
+  let finish: (r: {
+    conversationId: number;
+    userMessageId: number;
+    assistantMessageId: number;
+  }) => void = () => undefined;
+  vi.mocked(commands.sendMessage).mockImplementationOnce(
+    () =>
+      new Promise((r) => {
+        finish = r;
+      }),
+  );
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Condense first{Enter}");
+  expect(screen.getByRole("button", { name: "Send" })).toHaveAttribute("aria-busy", "true");
+
+  await user.click(screen.getByRole("button", { name: "open P" }));
+  expect(await screen.findByText("P answer")).toBeInTheDocument();
+  act(() => {
+    finish({ conversationId: 2, userMessageId: 12, assistantMessageId: 13 });
+  });
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Still free");
+  const send = screen.getByRole("button", { name: "Send" });
+  expect(send).toHaveAttribute("aria-busy", "false");
+  expect(send).toBeEnabled();
+});
+
+test("nothing is sent while a page is loading or failed to open", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockReturnValue(new Promise(() => undefined));
+  const { unmount } = render(<ChatView conversationId={1} />);
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Too early{Enter}");
+  expect(commands.sendMessage).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  unmount();
+
+  vi.mocked(commands.getThread).mockRejectedValue({ kind: "database", message: "It broke." });
+  render(<ChatView conversationId={1} />);
+  expect(await screen.findByText(/could not be opened/)).toBeInTheDocument();
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Still no{Enter}");
+  expect(commands.sendMessage).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+});

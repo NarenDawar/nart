@@ -99,8 +99,13 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
 
   // Another page: start at the bottom with an empty composer. A new page
   // starts with the cursor in the composer.
+  const prevId = useRef(conversationId);
   useEffect(() => {
-    if (conversationId !== null && conversationId === createdHere.current) return;
+    const prev = prevId.current;
+    prevId.current = conversationId;
+    const own = prev === null && conversationId !== null && conversationId === createdHere.current;
+    createdHere.current = null;
+    if (own) return;
     stick.current = true;
     setDraft("");
     if (conversationId === null) input.current?.focus();
@@ -233,6 +238,7 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
           streaming={streaming !== null}
           pending={pending}
           memory={memory}
+          blocked={conversationId !== null && (chat.loading || chat.loadError !== null)}
           explainFull={chat.notice === null}
           inputRef={input}
         />

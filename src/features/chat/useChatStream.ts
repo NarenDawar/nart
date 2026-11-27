@@ -292,7 +292,10 @@ export function useChatStream(
   // Another page: reset during render, so nothing from the old page shows.
   if (shownId !== conversationId) {
     setShownId(conversationId);
-    const own = conversationId !== null && conversationId === createdId;
+    // Only the step from a blank page to the page its first send created
+    // keeps state; any later visit to that page starts clean.
+    const own = shownId === null && conversationId !== null && conversationId === createdId;
+    if (createdId !== null) setCreatedId(null);
     if (!own) {
       setThread(null);
       setStreaming(null);
@@ -363,13 +366,14 @@ export function useChatStream(
   }, []);
 
   // Page changes: load the new page (its state was reset during render).
+  const prevIdRef = useRef(conversationId);
   useEffect(() => {
+    const prev = prevIdRef.current;
+    prevIdRef.current = conversationId;
     convRef.current = conversationId;
-    if (conversationId !== null && conversationId === createdRef.current) {
-      // Our own first send made this page: keep the streaming state.
-      createdRef.current = null;
-      return;
-    }
+    const own = prev === null && conversationId !== null && conversationId === createdRef.current;
+    createdRef.current = null;
+    if (own) return; // our own first send made this page: keep the streaming state
     genRef.current++;
     if (conversationId !== null) void refresh();
   }, [conversationId, refresh]);
@@ -468,6 +472,9 @@ export function useChatStream(
     (text: string) => {
       if (busyRef.current || text.trim() === "") return Promise.resolve(false);
       const c = convRef.current;
+      // An existing page that has not loaded (or failed to): sending now
+      // would start a second first message and fork the page.
+      if (c !== null && threadRef.current === null) return Promise.resolve(false);
       const base = threadRef.current ?? emptyThread(c ?? 0);
       const parent = base.leafId;
       const optimistic: Thread = {

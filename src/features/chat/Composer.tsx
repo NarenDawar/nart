@@ -12,6 +12,8 @@ interface ComposerProps {
   /** A send is waiting for its result (it cannot be stopped yet). */
   pending: boolean;
   memory: MemoryView | null;
+  /** The page is not ready (loading or failed to open): nothing can be sent. */
+  blocked?: boolean;
   /** Show the one-line memory explanation (off while a more specific notice shows). */
   explainFull?: boolean;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
@@ -37,12 +39,13 @@ export function Composer({
   streaming,
   pending,
   memory,
+  blocked = false,
   explainFull = true,
   inputRef,
 }: ComposerProps) {
   const own = useRef<HTMLTextAreaElement | null>(null);
   const box = inputRef ?? own;
-  const canSend = value.trim() !== "" && !streaming && !pending;
+  const canSend = value.trim() !== "" && !streaming && !pending && !blocked;
 
   // Grow with the text up to a limit, then scroll.
   useLayoutEffect(() => {

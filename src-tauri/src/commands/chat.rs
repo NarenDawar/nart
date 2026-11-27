@@ -607,6 +607,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_second_first_message_is_refused_but_editing_the_first_works() {
+        let r = rig(4096);
+        r.engine.push_reply("one").push_reply("Title");
+        let first = r.send(None, None, "hello").await.unwrap();
+        let c = first.conversation_id;
+        // a send with no parent on a page that has messages would fork it
+        let err = r.send(Some(c), None, "stray").await.unwrap_err();
+        assert!(matches!(err, AppError::Invalid(m) if m == MSG_STALE_PAGE));
+        assert_eq!(root_messages(&r.store, c).unwrap().len(), 1);
+        assert_eq!(
+            get_conversation(&r.store, c).unwrap().active_leaf_id,
+            Some(first.assistant_message_id)
+        );
+        // editing the first message still makes a new first version
+        r.engine.push_reply("two");
+        let p = edit_message(&r.store, &r.engine, &r.streams, first.user_message_id, "hi")
+            .await
+            .unwrap();
+        r.run(p).await;
+        assert_eq!(root_messages(&r.store, c).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn condense_failure_warns_and_still_sends() {
         // Two long messages: nothing old enough to condense (KEEP_RECENT).
         let r = rig(1000);

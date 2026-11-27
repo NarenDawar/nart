@@ -113,6 +113,10 @@
 
   --measure-reply: 68ch;
 
+  /* Scrollbar thumb, from the ink tone of the active theme */
+  --scrollbar-thumb: color-mix(in srgb, var(--ink-3) 45%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--ink-3) 75%, transparent);
+
   /* Spacing, 4px base */
   --space-1: 0.25rem;
   --space-2: 0.5rem;

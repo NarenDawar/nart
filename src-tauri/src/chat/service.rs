@@ -44,6 +44,9 @@ pub const REPLY_TOP_P: f32 = 0.9;
 pub const MSG_NO_ATTACHMENTS: &str =
     "Attaching files is not supported yet. Remove the file and send the message again.";
 pub const MSG_EMPTY: &str = "Write a message first.";
+/// A first message sent to a page that already has one (the view was out of date).
+pub const MSG_STALE_PAGE: &str =
+    "This page changed since it was opened. Open it again, then send your message.";
 
 /// Ids of the messages a send created (or, for `regenerate`, reused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
@@ -478,6 +481,10 @@ pub async fn send_message(
     match conversation_id {
         Some(c) => {
             conversations::get_conversation(store, c)?;
+            // A second first message would silently fork the page.
+            if parent_id.is_none() && !conversations::root_messages(store, c)?.is_empty() {
+                return Err(AppError::Invalid(MSG_STALE_PAGE.into()));
+            }
             if let Some(p) = parent_id
                 && conversations::get_message(store, p)?.conversation_id != c
             {
@@ -544,14 +551,20 @@ pub async fn edit_message(
             "Only your own messages can be edited.".into(),
         ));
     }
-    send_message(
+    if text.trim().is_empty() {
+        return Err(AppError::Invalid(MSG_EMPTY.into()));
+    }
+    // Editing the first message makes a new first message on purpose, so it
+    // skips `send_message`'s one-root check.
+    prepare(
         store,
         engine,
         streams,
-        Some(original.conversation_id),
-        original.parent_id,
-        text,
-        &[],
+        Ask::New {
+            conversation: Some(original.conversation_id),
+            parent: original.parent_id,
+            text: text.to_string(),
+        },
     )
     .await
 }
