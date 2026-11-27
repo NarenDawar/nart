@@ -54,7 +54,7 @@ impl Store {
     /// exists and the key store has no key, returns `KeyMissing` and touches nothing.
     pub fn open_or_create(dir: &Path, keys: &dyn KeySource) -> Result<OpenOutcome> {
         let path = db_path(dir);
-        let key = if path.exists() {
+        let key = if path.try_exists()? {
             match keys.load()? {
                 Some(k) => k,
                 None => return Ok(OpenOutcome::KeyMissing),
@@ -111,7 +111,7 @@ impl Store {
     /// Delete the database files and the stored key.
     pub fn wipe(dir: &Path, keys: &dyn KeySource) -> Result<()> {
         let base = db_path(dir);
-        for suffix in ["", "-wal", "-shm", "-journal"] {
+        for suffix in ["-wal", "-shm", "-journal", ""] {
             let mut p = base.clone().into_os_string();
             p.push(suffix);
             match std::fs::remove_file(PathBuf::from(p)) {
