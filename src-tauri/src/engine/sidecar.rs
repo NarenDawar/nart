@@ -1,15 +1,23 @@
 //! Starts the llama-server sidecar and restarts it if it dies.
 //!
 //! The server binds `127.0.0.1` on a random free port and requires a
-//! per-session random API key. A watcher checks the child every 250 ms; after
-//! an unexpected exit it restarts the server on a new port (same key) and
-//! points the shared `LlamaEngine` at it. More than 3 unexpected exits within
-//! 60 s and it gives up: the engine turns `Unavailable` and requests fail with
-//! `AppError::EngineUnavailable`.
+//! per-session random API key, passed in the `LLAMA_API_KEY` environment
+//! variable so it never shows in the process command line.
+//!
+//! A watcher checks the child every 250 ms. After an unexpected exit it
+//! restarts the server on a new port (same key) and points the shared
+//! `LlamaEngine` at it. A launch is "bad" if it never reaches Ready or dies
+//! within 60 s of becoming Ready; after 3 bad launches in a row it gives up:
+//! the engine turns `Unavailable` and requests fail with
+//! `AppError::EngineUnavailable`. Every launch is bounded by the 120 s health
+//! timeout, so giving up always happens in bounded time.
+//!
+//! `stop()` and the watcher share one lock, so a restart that finishes after
+//! `stop()` kills its new child and never marks the engine Ready.
 
-use super::llama::{ENGINE_HOST, EngineState, LlamaEngine};
+use super::llama::{DiagLog, ENGINE_HOST, EngineState, LlamaEngine, MSG_GAVE_UP, push_log};
 use crate::error::{AppError, Result};
-use std::collections::VecDeque;
+use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -24,15 +32,19 @@ use tokio_util::sync::CancellationToken;
 pub const DEFAULT_GPU_LAYERS: i32 = 99;
 /// How long a (re)start may take for the model to load.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_RESTARTS: usize = 3;
-const RESTART_WINDOW: Duration = Duration::from_secs(60);
+/// Bad launches in a row before giving up.
+const MAX_BAD_LAUNCHES: u32 = 3;
+/// A server that stays up this long after Ready counts as a good launch.
+const HEALTHY_RUN: Duration = Duration::from_secs(60);
 const WATCH_EVERY: Duration = Duration::from_millis(250);
-const LOG_LINES: usize = 80;
 
 /// Sidecar name as listed in `bundle.externalBin` (without the target triple).
 pub const SIDECAR_NAME: &str = "llama-server";
+/// llama-server reads `--api-key` from this variable (common/arg.cpp, b12329).
+pub const API_KEY_ENV: &str = "LLAMA_API_KEY";
 
-pub fn server_args(model: &Path, ctx: u32, gpu_layers: i32, port: u16, key: &str) -> Vec<String> {
+/// Command-line arguments. The API key is not among them; see `server_command`.
+pub fn server_args(model: &Path, ctx: u32, gpu_layers: i32, port: u16) -> Vec<String> {
     vec![
         "-m".into(),
         model.to_string_lossy().into_owned(),
@@ -44,11 +56,37 @@ pub fn server_args(model: &Path, ctx: u32, gpu_layers: i32, port: u16, key: &str
         ENGINE_HOST.into(),
         "--port".into(),
         port.to_string(),
-        "--api-key".into(),
-        key.into(),
         "--jinja".into(),
         "--no-webui".into(),
     ]
+}
+
+/// The full server command: arguments, the key in `LLAMA_API_KEY`, no window.
+pub fn server_command(
+    binary: &Path,
+    model: &Path,
+    ctx: u32,
+    gpu_layers: i32,
+    port: u16,
+    key: &str,
+) -> Command {
+    let mut cmd = Command::new(binary);
+    cmd.args(server_args(model, ctx, gpu_layers, port))
+        .env(API_KEY_ENV, key)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(dir) = binary.parent().filter(|d| !d.as_os_str().is_empty()) {
+        // The server's DLLs sit next to it.
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 /// Binds `127.0.0.1:0`, reads the port the OS picked, and releases it.
@@ -64,7 +102,39 @@ fn random_key() -> Result<String> {
     Ok(hex::encode(b))
 }
 
-struct Launch {
+/// A running server process.
+pub(crate) trait Proc: Send {
+    fn pid(&self) -> Option<u32>;
+    /// `Some(description)` once the process has exited.
+    fn exit_status(&mut self) -> Option<String>;
+    fn kill(&mut self);
+}
+
+impl Proc for Child {
+    fn pid(&self) -> Option<u32> {
+        self.id()
+    }
+    fn exit_status(&mut self) -> Option<String> {
+        match self.try_wait() {
+            Ok(Some(s)) => Some(s.to_string()),
+            Ok(None) => None,
+            Err(e) => Some(e.to_string()),
+        }
+    }
+    fn kill(&mut self) {
+        let _ = self.start_kill();
+    }
+}
+
+/// Spawns servers and checks their health. The real one runs llama-server;
+/// tests use a fake.
+#[async_trait]
+pub(crate) trait Launcher: Send + Sync {
+    fn spawn(&self, port: u16, log: &DiagLog) -> Result<Box<dyn Proc>>;
+    async fn healthy(&self, engine: &LlamaEngine) -> bool;
+}
+
+struct ServerLauncher {
     binary: PathBuf,
     model: PathBuf,
     ctx: u32,
@@ -72,11 +142,197 @@ struct Launch {
     key: String,
 }
 
+#[async_trait]
+impl Launcher for ServerLauncher {
+    fn spawn(&self, port: u16, log: &DiagLog) -> Result<Box<dyn Proc>> {
+        let mut child = server_command(
+            &self.binary,
+            &self.model,
+            self.ctx,
+            self.gpu_layers,
+            port,
+            &self.key,
+        )
+        .spawn()
+        .map_err(|e| {
+            push_log(log, format!("engine spawn failed: {e}"));
+            AppError::EngineUnavailable(
+                "The program that runs models could not start. Reinstall the app, or check whether antivirus software blocked it.".into(),
+            )
+        })?;
+        let pipes: [Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>; 2] = [
+            child.stdout.take().map(|s| Box::new(s) as _),
+            child.stderr.take().map(|s| Box::new(s) as _),
+        ];
+        for pipe in pipes.into_iter().flatten() {
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(pipe).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    push_log(&log, line);
+                }
+            });
+        }
+        Ok(Box::new(child))
+    }
+
+    async fn healthy(&self, engine: &LlamaEngine) -> bool {
+        engine.health_ok().await
+    }
+}
+
+/// Decides when to stop restarting (see the module docs).
+#[derive(Default)]
+pub(crate) struct RestartPolicy {
+    bad_in_a_row: u32,
+    last_ready: Option<Instant>,
+}
+
+impl RestartPolicy {
+    pub(crate) fn ready(&mut self, now: Instant) {
+        self.last_ready = Some(now);
+    }
+
+    /// The server died after reaching Ready. Returns true to give up.
+    pub(crate) fn died(&mut self, now: Instant) -> bool {
+        match self.last_ready.take() {
+            Some(t) if now.duration_since(t) >= HEALTHY_RUN => self.bad_in_a_row = 0,
+            _ => self.bad_in_a_row += 1,
+        }
+        self.bad_in_a_row >= MAX_BAD_LAUNCHES
+    }
+
+    /// A launch never reached Ready. Returns true to give up.
+    pub(crate) fn launch_failed(&mut self) -> bool {
+        self.bad_in_a_row += 1;
+        self.bad_in_a_row >= MAX_BAD_LAUNCHES
+    }
+}
+
+struct Inner {
+    child: Option<Box<dyn Proc>>,
+    stopped: bool,
+}
+
 struct Shared {
     engine: Arc<LlamaEngine>,
-    child: Mutex<Option<Child>>,
-    log: Arc<Mutex<VecDeque<String>>>,
+    launcher: Arc<dyn Launcher>,
+    inner: Mutex<Inner>,
     stop: CancellationToken,
+}
+
+impl Shared {
+    /// Stores a new child unless stopped; a child spawned after `stop()` is killed.
+    fn install(&self, mut proc: Box<dyn Proc>) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        if g.stopped {
+            proc.kill();
+            return false;
+        }
+        if let Some(mut old) = g.child.replace(proc) {
+            old.kill();
+        }
+        true
+    }
+
+    /// Sets the engine state unless stopped.
+    fn set_state_live(&self, s: EngineState) -> bool {
+        let g = self.inner.lock().unwrap();
+        if g.stopped {
+            return false;
+        }
+        self.engine.set_state(s);
+        true
+    }
+
+    fn kill_child(&self) {
+        if let Some(mut c) = self.inner.lock().unwrap().child.take() {
+            c.kill();
+        }
+    }
+
+    /// `Some(status)` if the current child has exited (or there is none).
+    /// `None` while it runs or once stopped.
+    fn child_exited(&self) -> Option<String> {
+        let mut g = self.inner.lock().unwrap();
+        if g.stopped {
+            return None;
+        }
+        match g.child.as_mut() {
+            None => Some("no process".into()),
+            Some(c) => c.exit_status(),
+        }
+    }
+
+    fn stop(&self) {
+        let mut g = self.inner.lock().unwrap();
+        g.stopped = true;
+        self.stop.cancel();
+        self.engine.set_state(EngineState::Unavailable);
+        if let Some(mut c) = g.child.take() {
+            c.kill();
+        }
+    }
+
+    fn give_up(&self) {
+        let mut g = self.inner.lock().unwrap();
+        self.engine.set_state(EngineState::Unavailable);
+        if let Some(mut c) = g.child.take() {
+            c.kill();
+        }
+    }
+}
+
+enum LaunchFail {
+    Stopped,
+    /// The child exited before it was ready.
+    Exited(AppError),
+    /// Could not spawn, or the model took too long to load.
+    Other(AppError),
+}
+
+/// Spawns the server on a fresh port and waits until it is healthy. Any
+/// failure kills the child it started.
+async fn launch_once(shared: &Shared) -> std::result::Result<(), LaunchFail> {
+    let port = free_port().map_err(LaunchFail::Other)?;
+    let proc = shared
+        .launcher
+        .spawn(port, shared.engine.log())
+        .map_err(LaunchFail::Other)?;
+    shared.engine.set_port(port);
+    if !shared.install(proc) {
+        return Err(LaunchFail::Stopped);
+    }
+    let deadline = Instant::now() + HEALTH_TIMEOUT;
+    loop {
+        if shared.stop.is_cancelled() {
+            shared.kill_child();
+            return Err(LaunchFail::Stopped);
+        }
+        if let Some(code) = shared.child_exited() {
+            shared.kill_child();
+            push_log(
+                shared.engine.log(),
+                format!("engine exited while loading: {code}"),
+            );
+            return Err(LaunchFail::Exited(AppError::EngineUnavailable(
+                "The model closed while loading. The model file may be damaged or too big for this PC. Try downloading it again or pick a smaller model.".into(),
+            )));
+        }
+        if shared.launcher.healthy(&shared.engine).await {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            shared.kill_child();
+            return Err(LaunchFail::Other(AppError::EngineUnavailable(
+                "The model took too long to load. Try a smaller model.".into(),
+            )));
+        }
+        tokio::select! {
+            _ = shared.stop.cancelled() => {}
+            _ = tokio::time::sleep(WATCH_EVERY) => {}
+        }
+    }
 }
 
 pub struct Supervisor {
@@ -93,10 +349,10 @@ impl Supervisor {
         gpu_layers: i32,
     ) -> Result<Supervisor> {
         use tauri_plugin_shell::ShellExt;
-        let cmd = app.shell().sidecar(SIDECAR_NAME).map_err(|e| {
-            AppError::EngineUnavailable(format!(
-                "The program that runs models is missing ({e}). Reinstall the app."
-            ))
+        let cmd = app.shell().sidecar(SIDECAR_NAME).map_err(|_| {
+            AppError::EngineUnavailable(
+                "The program that runs models is missing. Reinstall the app.".into(),
+            )
         })?;
         let binary = PathBuf::from(std::process::Command::from(cmd).get_program());
         Self::start_with_binary(&binary, model_path, ctx, gpu_layers).await
@@ -110,29 +366,55 @@ impl Supervisor {
         ctx: u32,
         gpu_layers: i32,
     ) -> Result<Supervisor> {
-        let launch = Arc::new(Launch {
+        let key = random_key()?;
+        let launcher = Arc::new(ServerLauncher {
             binary: binary.to_path_buf(),
             // Absolute, because the server runs with its own folder as the working directory.
             model: std::path::absolute(model_path)?,
             ctx,
             gpu_layers,
-            key: random_key()?,
+            key: key.clone(),
         });
-        let engine = Arc::new(LlamaEngine::new(0, launch.key.clone(), ctx));
+        Self::start_with_launcher(launcher, LlamaEngine::new(0, key, ctx)).await
+    }
+
+    /// Initial start: one retry on a fresh port if the child exits before it
+    /// is ready (a port grabbed in between, a transient crash).
+    pub(crate) async fn start_with_launcher(
+        launcher: Arc<dyn Launcher>,
+        engine: LlamaEngine,
+    ) -> Result<Supervisor> {
+        let engine = Arc::new(engine);
         engine.set_state(EngineState::Starting);
         let shared = Arc::new(Shared {
             engine,
-            child: Mutex::new(None),
-            log: Arc::new(Mutex::new(VecDeque::new())),
+            launcher,
+            inner: Mutex::new(Inner {
+                child: None,
+                stopped: false,
+            }),
             stop: CancellationToken::new(),
         });
-        if let Err(e) = launch_and_wait(&shared, &launch).await {
-            shared.engine.set_state(EngineState::Unavailable);
-            kill_child(&shared);
-            return Err(e);
+        let mut retried = false;
+        loop {
+            match launch_once(&shared).await {
+                Ok(()) => break,
+                Err(LaunchFail::Exited(_)) if !retried => {
+                    retried = true;
+                    push_log(shared.engine.log(), "engine start failed; retrying once");
+                }
+                Err(LaunchFail::Exited(e)) | Err(LaunchFail::Other(e)) => {
+                    shared.give_up();
+                    return Err(e);
+                }
+                Err(LaunchFail::Stopped) => {
+                    shared.give_up();
+                    return Err(AppError::EngineUnavailable(MSG_GAVE_UP.into()));
+                }
+            }
         }
         shared.engine.set_state(EngineState::Ready);
-        tokio::spawn(watch(shared.clone(), launch));
+        tokio::spawn(watch(shared.clone()));
         Ok(Supervisor { shared })
     }
 
@@ -143,24 +425,23 @@ impl Supervisor {
 
     /// Stops the server and the watcher. Requests then fail with `EngineUnavailable`.
     pub fn stop(&self) {
-        self.shared.stop.cancel();
-        self.shared.engine.set_state(EngineState::Unavailable);
-        kill_child(&self.shared);
+        self.shared.stop();
     }
 
     /// Process id of the running server, if any.
     pub fn child_pid(&self) -> Option<u32> {
         self.shared
-            .child
+            .inner
             .lock()
             .unwrap()
+            .child
             .as_ref()
-            .and_then(Child::id)
+            .and_then(|c| c.pid())
     }
 
-    /// The server's most recent output lines, for diagnostics.
+    /// The server's most recent output lines and raw errors, for diagnostics.
     pub fn recent_log(&self) -> Vec<String> {
-        self.shared.log.lock().unwrap().iter().cloned().collect()
+        self.shared.engine.recent_log()
     }
 }
 
@@ -170,138 +451,47 @@ impl Drop for Supervisor {
     }
 }
 
-fn kill_child(shared: &Shared) {
-    if let Some(mut c) = shared.child.lock().unwrap().take() {
-        let _ = c.start_kill();
-    }
-}
-
-/// Spawns the server on a fresh port and waits for `/health`. On success the
-/// child is stored in `shared.child` and the engine points at the new port.
-async fn launch_and_wait(shared: &Shared, launch: &Launch) -> Result<()> {
-    let port = free_port()?;
-    let mut cmd = Command::new(&launch.binary);
-    cmd.args(server_args(
-        &launch.model,
-        launch.ctx,
-        launch.gpu_layers,
-        port,
-        &launch.key,
-    ))
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
-    if let Some(dir) = launch.binary.parent() {
-        // The server's DLLs sit next to it.
-        cmd.current_dir(dir);
-    }
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = cmd.spawn().map_err(|e| {
-        AppError::EngineUnavailable(format!("The program that runs models could not start ({e}). Reinstall the app, or check whether antivirus software blocked it."))
-    })?;
-    for pipe in [
-        child
-            .stdout
-            .take()
-            .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
-        child
-            .stderr
-            .take()
-            .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let log = shared.log.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(pipe).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let mut l = log.lock().unwrap();
-                if l.len() == LOG_LINES {
-                    l.pop_front();
-                }
-                l.push_back(line);
-            }
-        });
-    }
-    shared.engine.set_port(port);
-    *shared.child.lock().unwrap() = Some(child);
-
-    let deadline = Instant::now() + HEALTH_TIMEOUT;
-    loop {
-        if shared.stop.is_cancelled() {
-            return Err(AppError::Cancelled);
-        }
-        if let Some(code) = exited(shared) {
-            return Err(AppError::EngineUnavailable(format!(
-                "The model closed while loading ({code}). The model file may be damaged or too big for this PC. Try downloading it again or pick a smaller model."
-            )));
-        }
-        if shared.engine.health_ok().await {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(AppError::EngineUnavailable(
-                "The model took too long to load. Try a smaller model.".into(),
-            ));
-        }
-        tokio::time::sleep(WATCH_EVERY).await;
-    }
-}
-
-/// `Some(description)` if the stored child has exited (or there is none).
-fn exited(shared: &Shared) -> Option<String> {
-    let mut guard = shared.child.lock().unwrap();
-    match guard.as_mut() {
-        None => Some("no process".into()),
-        Some(c) => match c.try_wait() {
-            Ok(Some(status)) => Some(status.to_string()),
-            Ok(None) => None,
-            Err(e) => Some(e.to_string()),
-        },
-    }
-}
-
 /// Watches the child and restarts it after unexpected exits.
-async fn watch(shared: Arc<Shared>, launch: Arc<Launch>) {
-    let mut exits: VecDeque<Instant> = VecDeque::new();
+async fn watch(shared: Arc<Shared>) {
+    let mut policy = RestartPolicy::default();
+    policy.ready(Instant::now());
     loop {
         tokio::select! {
             _ = shared.stop.cancelled() => return,
             _ = tokio::time::sleep(WATCH_EVERY) => {}
         }
-        if exited(&shared).is_none() {
+        let Some(status) = shared.child_exited() else {
             continue;
+        };
+        push_log(shared.engine.log(), format!("engine exited: {status}"));
+        if !shared.set_state_live(EngineState::Starting) {
+            return;
         }
-        shared.engine.set_state(EngineState::Starting);
-        // Restart, retrying failed starts, until it runs or the cap is hit.
-        loop {
-            let now = Instant::now();
-            exits.push_back(now);
-            while exits
-                .front()
-                .is_some_and(|t| now.duration_since(*t) > RESTART_WINDOW)
-            {
-                exits.pop_front();
-            }
-            if exits.len() > MAX_RESTARTS {
-                shared.engine.set_state(EngineState::Unavailable);
-                kill_child(&shared);
-                return;
-            }
-            match launch_and_wait(&shared, &launch).await {
+        let mut give_up = policy.died(Instant::now());
+        while !give_up {
+            match launch_once(&shared).await {
                 Ok(()) => {
-                    shared.engine.set_state(EngineState::Ready);
+                    // Re-checks the stop flag under the lock.
+                    if !shared.set_state_live(EngineState::Ready) {
+                        shared.kill_child();
+                        return;
+                    }
+                    policy.ready(Instant::now());
                     break;
                 }
-                Err(AppError::Cancelled) => return,
-                Err(_) => kill_child(&shared),
+                Err(LaunchFail::Stopped) => {
+                    shared.kill_child();
+                    return;
+                }
+                Err(LaunchFail::Exited(_)) | Err(LaunchFail::Other(_)) => {
+                    give_up = policy.launch_failed();
+                }
             }
+        }
+        if give_up {
+            push_log(shared.engine.log(), "engine kept failing; giving up");
+            shared.give_up();
+            return;
         }
     }
 }
@@ -309,18 +499,39 @@ async fn watch(shared: Arc<Shared>, launch: Arc<Launch>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Engine;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
-    fn server_args_bind_localhost_with_key() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, "k");
+    fn server_args_bind_localhost_and_keep_key_out_of_argv() {
+        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234);
         assert!(a.windows(2).any(|w| w == ["--host", "127.0.0.1"]));
-        assert!(a.windows(2).any(|w| w == ["--api-key", "k"]));
         assert!(a.contains(&"--jinja".to_string()));
+        assert!(!a.iter().any(|s| s.contains("api-key")));
+
+        let cmd = server_command(
+            Path::new("srv.exe"),
+            Path::new("m.gguf"),
+            8192,
+            99,
+            51234,
+            "sekrit",
+        );
+        let std = cmd.as_std();
+        assert!(
+            !std.get_args()
+                .any(|s| s.to_string_lossy().contains("sekrit"))
+        );
+        assert!(
+            std.get_envs()
+                .any(|(k, v)| k == API_KEY_ENV && v.is_some_and(|v| v == "sekrit"))
+        );
     }
 
     #[test]
     fn server_args_carry_model_ctx_layers_port() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, "k");
+        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234);
         for pair in [
             ["-m", "m.gguf"],
             ["-c", "8192"],
@@ -345,6 +556,32 @@ mod tests {
         assert_ne!(free_port().unwrap(), 0);
     }
 
+    #[test]
+    fn policy_gives_up_after_three_bad_launches_in_a_row() {
+        let t0 = Instant::now();
+        let mut p = RestartPolicy::default();
+        p.ready(t0);
+        assert!(!p.died(t0 + Duration::from_secs(5))); // 1: died soon after Ready
+        assert!(!p.launch_failed()); // 2
+        assert!(p.launch_failed()); // 3
+    }
+
+    #[test]
+    fn policy_long_run_resets_the_count() {
+        let t0 = Instant::now();
+        let mut p = RestartPolicy::default();
+        p.ready(t0);
+        assert!(!p.died(t0 + Duration::from_secs(1))); // 1
+        assert!(!p.launch_failed()); // 2
+        p.ready(t0 + Duration::from_secs(2));
+        // Ran 10 minutes: a good launch, so the count starts over at 0 and
+        // three more failed launches are allowed before giving up.
+        assert!(!p.died(t0 + Duration::from_secs(600)));
+        assert!(!p.launch_failed()); // 1
+        assert!(!p.launch_failed()); // 2
+        assert!(p.launch_failed()); // 3
+    }
+
     #[tokio::test]
     async fn missing_binary_is_engine_unavailable() {
         let r = Supervisor::start_with_binary(
@@ -355,5 +592,196 @@ mod tests {
         )
         .await;
         assert!(matches!(r, Err(AppError::EngineUnavailable(_))));
+    }
+
+    // ---- fake launcher ----
+
+    #[derive(Clone, Copy)]
+    enum Plan {
+        Healthy,
+        ExitBeforeReady,
+        /// Healthy only once the test opens the gate.
+        Gated,
+    }
+
+    #[derive(Default)]
+    struct ProcState {
+        exited: AtomicBool,
+        killed: AtomicBool,
+    }
+
+    struct FakeProc(Arc<ProcState>);
+
+    impl Proc for FakeProc {
+        fn pid(&self) -> Option<u32> {
+            Some(1)
+        }
+        fn exit_status(&mut self) -> Option<String> {
+            self.0
+                .exited
+                .load(Ordering::SeqCst)
+                .then(|| "exit code: 1".into())
+        }
+        fn kill(&mut self) {
+            self.0.killed.store(true, Ordering::SeqCst);
+            self.0.exited.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct FakeLauncher {
+        plans: Mutex<VecDeque<Plan>>,
+        spawned: Mutex<Vec<(Plan, Arc<ProcState>)>>,
+        gate: AtomicBool,
+    }
+
+    impl FakeLauncher {
+        fn new(plans: &[Plan]) -> Arc<Self> {
+            Arc::new(Self {
+                plans: Mutex::new(plans.iter().copied().collect()),
+                spawned: Mutex::new(vec![]),
+                gate: AtomicBool::new(false),
+            })
+        }
+        fn count(&self) -> usize {
+            self.spawned.lock().unwrap().len()
+        }
+        fn proc(&self, i: usize) -> Arc<ProcState> {
+            self.spawned.lock().unwrap()[i].1.clone()
+        }
+        /// Simulates the newest server crashing.
+        fn crash_latest(&self) {
+            let s = self.spawned.lock().unwrap();
+            s.last().unwrap().1.exited.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl Launcher for FakeLauncher {
+        fn spawn(&self, _port: u16, _log: &DiagLog) -> Result<Box<dyn Proc>> {
+            let plan = self
+                .plans
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Plan::Healthy);
+            let st = Arc::new(ProcState::default());
+            self.spawned.lock().unwrap().push((plan, st.clone()));
+            Ok(Box::new(FakeProc(st)))
+        }
+        async fn healthy(&self, _engine: &LlamaEngine) -> bool {
+            let s = self.spawned.lock().unwrap();
+            let (plan, st) = s.last().unwrap();
+            match plan {
+                Plan::Healthy => true,
+                Plan::ExitBeforeReady => {
+                    st.exited.store(true, Ordering::SeqCst);
+                    false
+                }
+                Plan::Gated => self.gate.load(Ordering::SeqCst),
+            }
+        }
+    }
+
+    fn engine() -> LlamaEngine {
+        LlamaEngine::new(0, "k".into(), 2048)
+    }
+
+    async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !f() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn restarts_after_a_crash() {
+        let l = FakeLauncher::new(&[Plan::Healthy, Plan::Healthy]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        l.crash_latest();
+        wait_for("restart", || {
+            l.count() == 2 && sup.engine().state() == EngineState::Ready
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn crash_loop_gives_up_after_three_quick_deaths() {
+        let l = FakeLauncher::new(&[]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        for n in 2..=3 {
+            l.crash_latest();
+            wait_for("restart", || {
+                l.count() == n && sup.engine().state() == EngineState::Ready
+            })
+            .await;
+        }
+        l.crash_latest();
+        wait_for("give up", || {
+            sup.engine().state() == EngineState::Unavailable
+        })
+        .await;
+        assert_eq!(l.count(), 3);
+    }
+
+    #[tokio::test]
+    async fn failed_relaunches_give_up() {
+        let l = FakeLauncher::new(&[
+            Plan::Healthy,
+            Plan::ExitBeforeReady,
+            Plan::ExitBeforeReady,
+            Plan::ExitBeforeReady,
+            Plan::ExitBeforeReady,
+        ]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        l.crash_latest();
+        wait_for("give up", || {
+            sup.engine().state() == EngineState::Unavailable
+        })
+        .await;
+        // Quick death (1) + two failed launches (2, 3) = give up; never a 4th spawn.
+        assert_eq!(l.count(), 3);
+        assert!(matches!(
+            sup.engine().count_tokens("hi").await,
+            Err(AppError::EngineUnavailable(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn initial_start_retries_once_on_early_exit() {
+        let l = FakeLauncher::new(&[Plan::ExitBeforeReady, Plan::Healthy]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        assert_eq!(l.count(), 2);
+        assert_eq!(sup.engine().state(), EngineState::Ready);
+
+        let l = FakeLauncher::new(&[Plan::ExitBeforeReady, Plan::ExitBeforeReady, Plan::Healthy]);
+        let r = Supervisor::start_with_launcher(l.clone(), engine()).await;
+        assert!(matches!(r, Err(AppError::EngineUnavailable(_))));
+        assert_eq!(l.count(), 2);
+    }
+
+    #[tokio::test]
+    async fn stop_during_restart_kills_new_child_and_stays_unavailable() {
+        let l = FakeLauncher::new(&[Plan::Healthy, Plan::Gated]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        l.crash_latest();
+        wait_for("restart spawn", || l.count() == 2).await;
+        sup.stop();
+        l.gate.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(sup.engine().state(), EngineState::Unavailable);
+        assert!(l.proc(1).killed.load(Ordering::SeqCst));
+        assert_eq!(l.count(), 2);
+        assert!(sup.child_pid().is_none());
     }
 }

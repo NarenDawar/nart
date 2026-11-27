@@ -4,14 +4,19 @@
 //! outside `net::NetDoor` (see `scripts/check-no-direct-http.ps1`) because it
 //! can only reach `127.0.0.1`: the host is a constant, `new` asserts it, the
 //! client ignores system proxies and follows no redirects.
+//!
+//! User-facing messages are always plain sentences; the server's own error
+//! text goes to the diagnostics log (`recent_log`), never into user copy.
 
 use super::{ChatMessage, ChatRequest, Engine, MSG_INTERRUPTED, StreamEvent};
 use crate::error::{AppError, Result};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -23,10 +28,34 @@ pub const ENGINE_HOST: &str = "127.0.0.1";
 const READY_WAIT: Duration = Duration::from_secs(120);
 /// Per-request limit for the small tokenize / template calls.
 const SHORT_TIMEOUT: Duration = Duration::from_secs(30);
+/// A reply stream that sends nothing for this long is treated as dead. Long
+/// prompts stay alive because the request asks for prompt-progress events.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Lines kept in the diagnostics log.
+const LOG_LINES: usize = 80;
+/// Longest piece of raw server text copied into one log line.
+const LOG_SNIPPET: usize = 500;
 
-const MSG_GAVE_UP: &str =
+pub(crate) const MSG_GAVE_UP: &str =
     "The model stopped working and could not be restarted. Try again, or restart the app.";
 const MSG_NOT_RESPONDING: &str = "The model is not responding right now. Try again in a moment.";
+const MSG_UNREADABLE: &str = "The model sent an answer this app could not read. Try again.";
+const MSG_REPLY_FAILED: &str = "The model could not finish this reply. Try again.";
+
+/// Shared ring buffer of diagnostic lines (server output, raw server errors).
+pub(crate) type DiagLog = Arc<Mutex<VecDeque<String>>>;
+
+pub(crate) fn push_log(log: &DiagLog, line: impl Into<String>) {
+    let mut l = log.lock().unwrap();
+    if l.len() == LOG_LINES {
+        l.pop_front();
+    }
+    l.push_back(line.into());
+}
+
+fn snippet(s: &str) -> String {
+    s.chars().take(LOG_SNIPPET).collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineState {
@@ -43,6 +72,8 @@ pub struct LlamaEngine {
     api_key: String,
     context_size: u32,
     state: watch::Sender<EngineState>,
+    log: DiagLog,
+    idle_timeout: Duration,
 }
 
 impl LlamaEngine {
@@ -66,6 +97,8 @@ impl LlamaEngine {
             api_key,
             context_size,
             state,
+            log: Arc::new(Mutex::new(VecDeque::new())),
+            idle_timeout: IDLE_TIMEOUT,
         }
     }
 
@@ -77,6 +110,15 @@ impl LlamaEngine {
         *self.state.borrow()
     }
 
+    /// The most recent diagnostic lines: server output and raw server errors.
+    pub fn recent_log(&self) -> Vec<String> {
+        self.log.lock().unwrap().iter().cloned().collect()
+    }
+
+    pub(crate) fn log(&self) -> &DiagLog {
+        &self.log
+    }
+
     /// Used by the supervisor when it restarts the server on a new port.
     pub(crate) fn set_port(&self, port: u16) {
         self.port.store(port, Ordering::SeqCst);
@@ -84,6 +126,12 @@ impl LlamaEngine {
 
     pub(crate) fn set_state(&self, s: EngineState) {
         self.state.send_replace(s);
+    }
+
+    #[cfg(test)]
+    fn with_idle_timeout(mut self, d: Duration) -> Self {
+        self.idle_timeout = d;
+        self
     }
 
     fn url(&self, path: &str) -> String {
@@ -116,6 +164,15 @@ impl LlamaEngine {
         }
     }
 
+    /// Logs the raw error and returns the plain message for an error status.
+    fn status_error(&self, path: &str, status: u16, body: &str) -> AppError {
+        push_log(
+            &self.log,
+            format!("engine {path} answered {status}: {}", snippet(body)),
+        );
+        AppError::Engine(status_message(status, body).into())
+    }
+
     async fn post_json(&self, path: &str, body: &Value) -> Result<Value> {
         self.ready().await?;
         let resp = self
@@ -134,34 +191,78 @@ impl LlamaEngine {
             .await
             .map_err(|_| AppError::Engine(MSG_NOT_RESPONDING.into()))?;
         if !status.is_success() {
-            return Err(AppError::Engine(server_error_message(
-                status.as_u16(),
-                &text,
-            )));
+            return Err(self.status_error(path, status.as_u16(), &text));
         }
-        Ok(serde_json::from_str(&text)?)
+        serde_json::from_str(&text).map_err(|e| {
+            push_log(
+                &self.log,
+                format!(
+                    "engine {path} sent unreadable JSON ({e}): {}",
+                    snippet(&text)
+                ),
+            );
+            AppError::Engine(MSG_UNREADABLE.into())
+        })
     }
 
     async fn start_stream(&self, req: &ChatRequest) -> Result<reqwest::Response> {
         self.ready().await?;
-        let resp = self
+        let send = self
             .client
             .post(self.url("/v1/chat/completions"))
             .bearer_auth(&self.api_key)
             .header("Content-Type", "application/json")
             .body(chat_body(req).to_string())
-            .send()
-            .await
-            .map_err(|_| AppError::Engine(MSG_NOT_RESPONDING.into()))?;
+            .send();
+        let resp = match tokio::time::timeout(self.idle_timeout, send).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => return Err(AppError::Engine(MSG_NOT_RESPONDING.into())),
+            Err(_) => {
+                push_log(&self.log, "engine sent no response headers in time");
+                return Err(AppError::Engine(MSG_INTERRUPTED.into()));
+            }
+        };
         let status = resp.status();
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(AppError::Engine(server_error_message(
-                status.as_u16(),
-                &text,
-            )));
+            let text = tokio::time::timeout(SHORT_TIMEOUT, resp.text())
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default();
+            return Err(self.status_error("/v1/chat/completions", status.as_u16(), &text));
         }
         Ok(resp)
+    }
+
+    /// Sends the closing `Error` (unless cancelled) and returns `Err(e)`.
+    async fn fail(
+        &self,
+        tx: &mpsc::Sender<StreamEvent>,
+        cancel: &CancellationToken,
+        e: AppError,
+    ) -> Result<()> {
+        if send(tx, StreamEvent::Error(e.to_string()), cancel)
+            .await
+            .is_err()
+            && cancel.is_cancelled()
+        {
+            return Err(AppError::Cancelled);
+        }
+        Err(e)
+    }
+}
+
+/// `tx.send` that gives up as soon as `cancel` fires (a full channel must not
+/// make cancellation wait). `Err` means cancelled or the receiver is gone.
+async fn send(
+    tx: &mpsc::Sender<StreamEvent>,
+    ev: StreamEvent,
+    cancel: &CancellationToken,
+) -> std::result::Result<(), ()> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(()),
+        r = tx.send(ev) => r.map_err(|_| ()),
     }
 }
 
@@ -180,6 +281,9 @@ pub(crate) fn chat_body(req: &ChatRequest) -> Value {
         "messages": messages_json(&req.messages),
         "stream": true,
         "stream_options": { "include_usage": true },
+        // Progress events during prompt processing keep the idle timer from
+        // firing on long prompts.
+        "return_progress": true,
         "max_tokens": req.max_tokens,
         "temperature": req.temperature,
         "top_p": req.top_p,
@@ -187,17 +291,20 @@ pub(crate) fn chat_body(req: &ChatRequest) -> Value {
     })
 }
 
-/// A plain message for an error status from the server.
-fn server_error_message(status: u16, body: &str) -> String {
+/// A plain message for an error status from the server. The raw body is
+/// only used to recognise a context overflow.
+fn status_message(status: u16, body: &str) -> &'static str {
     let detail = serde_json::from_str::<Value>(body)
         .ok()
-        .and_then(|v| v["error"]["message"].as_str().map(str::to_string));
-    match (status, detail) {
-        (400, Some(d)) if d.contains("context") => format!(
-            "The conversation is longer than the model can read at once ({d}). Start a new page or remove some text."
-        ),
-        (_, Some(d)) => format!("The model could not answer: {d}"),
-        (_, None) => format!("The model could not answer (error {status}). Try again."),
+        .and_then(|v| v["error"]["message"].as_str().map(str::to_lowercase))
+        .unwrap_or_default();
+    match status {
+        400 if detail.contains("context") => {
+            "This conversation is longer than the model can read at once. Start a new page or remove some text."
+        }
+        401 | 403 => "The model refused the request. Restart the app.",
+        503 => "The model is still loading. Try again in a moment.",
+        _ => "The model could not answer. Try again.",
     }
 }
 
@@ -211,11 +318,11 @@ impl Engine for LlamaEngine {
         let v = self
             .post_json("/tokenize", &json!({ "content": text }))
             .await?;
-        let n = v["tokens"]
-            .as_array()
-            .ok_or_else(|| AppError::Data("tokenize answer had no tokens".into()))?
-            .len();
-        Ok(n as u32)
+        let Some(tokens) = v["tokens"].as_array() else {
+            push_log(&self.log, "engine /tokenize answer had no tokens");
+            return Err(AppError::Engine(MSG_UNREADABLE.into()));
+        };
+        Ok(tokens.len() as u32)
     }
 
     async fn count_chat_tokens(&self, msgs: &[ChatMessage]) -> Result<u32> {
@@ -225,9 +332,10 @@ impl Engine for LlamaEngine {
                 &json!({ "messages": messages_json(msgs), "chat_template_kwargs": template_kwargs() }),
             )
             .await?;
-        let prompt = v["prompt"]
-            .as_str()
-            .ok_or_else(|| AppError::Data("apply-template answer had no prompt".into()))?;
+        let Some(prompt) = v["prompt"].as_str() else {
+            push_log(&self.log, "engine /apply-template answer had no prompt");
+            return Err(AppError::Engine(MSG_UNREADABLE.into()));
+        };
         self.count_tokens(prompt).await
     }
 
@@ -238,71 +346,73 @@ impl Engine for LlamaEngine {
         cancel: CancellationToken,
     ) -> Result<()> {
         let started = tokio::select! {
+            biased;
             _ = cancel.cancelled() => return Err(AppError::Cancelled),
             r = self.start_stream(&req) => r,
         };
         let resp = match started {
             Ok(r) => r,
-            Err(e) => {
-                let _ = tx.send(StreamEvent::Error(e.to_string())).await;
-                return Err(e);
-            }
+            Err(e) => return self.fail(&tx, &cancel, e).await,
         };
         let mut body = resp.bytes_stream();
         let mut parser = SseParser::default();
         let mut reply = ReplyState::default();
         loop {
-            let chunk = tokio::select! {
-                // Dropping `body` here closes the connection, which stops generation.
+            // Dropping `body` on return closes the connection, which stops generation.
+            let next = tokio::select! {
+                biased;
                 _ = cancel.cancelled() => return Err(AppError::Cancelled),
-                c = body.next() => c,
+                c = tokio::time::timeout(self.idle_timeout, body.next()) => c,
             };
-            let outcome = match chunk {
-                Some(Ok(bytes)) => {
-                    let mut out = Step::Continue;
-                    for data in parser.feed(&bytes) {
-                        for ev in reply.handle(&data) {
-                            let terminal = !matches!(ev, StreamEvent::Token(_));
-                            let is_err = matches!(ev, StreamEvent::Error(_));
-                            if tx.send(ev.clone()).await.is_err() {
+            let bytes = match next {
+                Ok(Some(Ok(b))) => b,
+                // Connection dropped or the server exited mid-reply.
+                Ok(Some(Err(_))) | Ok(None) => {
+                    return match reply.finish_truncated() {
+                        StreamEvent::Error(m) => {
+                            push_log(&self.log, "engine reply stream ended early");
+                            self.fail(&tx, &cancel, AppError::Engine(m)).await
+                        }
+                        done => {
+                            if send(&tx, done, &cancel).await.is_err() {
                                 return Err(AppError::Cancelled);
                             }
-                            if terminal {
-                                out = if is_err {
-                                    Step::Failed(ev)
-                                } else {
-                                    Step::Finished
-                                };
-                                break;
-                            }
+                            Ok(())
                         }
-                        if !matches!(out, Step::Continue) {
-                            break;
-                        }
-                    }
-                    out
+                    };
                 }
-                // Connection dropped or the server exited mid-reply.
-                Some(Err(_)) | None => {
-                    let ev = reply.finish_truncated();
-                    let _ = tx.send(ev.clone()).await;
-                    Step::Failed(ev)
+                Err(_) => {
+                    push_log(&self.log, "engine reply stream went silent; giving up");
+                    return self
+                        .fail(&tx, &cancel, AppError::Engine(MSG_INTERRUPTED.into()))
+                        .await;
                 }
             };
-            match outcome {
-                Step::Continue => continue,
-                Step::Finished => return Ok(()),
-                Step::Failed(StreamEvent::Error(m)) => return Err(AppError::Engine(m)),
-                Step::Failed(_) => return Err(AppError::Engine(MSG_INTERRUPTED.into())),
+            for data in parser.feed(&bytes) {
+                for ev in reply.handle(&data) {
+                    match ev {
+                        StreamEvent::Error(raw) => {
+                            push_log(&self.log, format!("engine reply error: {}", snippet(&raw)));
+                            return self
+                                .fail(&tx, &cancel, AppError::Engine(MSG_REPLY_FAILED.into()))
+                                .await;
+                        }
+                        StreamEvent::Done { .. } => {
+                            if send(&tx, ev, &cancel).await.is_err() {
+                                return Err(AppError::Cancelled);
+                            }
+                            return Ok(());
+                        }
+                        StreamEvent::Token(_) => {
+                            if send(&tx, ev, &cancel).await.is_err() {
+                                return Err(AppError::Cancelled);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-}
-
-enum Step {
-    Continue,
-    Finished,
-    Failed(StreamEvent),
 }
 
 /// Splits a server-sent-events byte stream into the payloads of `data:` lines.
@@ -329,6 +439,8 @@ impl SseParser {
 }
 
 /// Turns `data:` payloads into `StreamEvent`s and remembers what it saw.
+/// An `Error` it returns carries the server's raw text; `stream` logs that
+/// and shows the user a plain message instead.
 #[derive(Default)]
 pub(crate) struct ReplyState {
     tokens_seen: u32,
@@ -347,9 +459,7 @@ impl ReplyState {
             return vec![];
         };
         if let Some(msg) = v["error"]["message"].as_str() {
-            return vec![StreamEvent::Error(format!(
-                "The model could not answer: {msg}"
-            ))];
+            return vec![StreamEvent::Error(msg.to_string())];
         }
         if let Some(n) = v["usage"]["completion_tokens"].as_u64() {
             self.usage = Some(n as u32);
@@ -389,6 +499,7 @@ impl ReplyState {
 mod tests {
     use super::*;
     use crate::engine::Role;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn chunk(content: &str) -> String {
         format!(
@@ -410,6 +521,52 @@ mod tests {
             out.push(r.finish_truncated());
         }
         out
+    }
+
+    fn req() -> ChatRequest {
+        ChatRequest {
+            messages: vec![ChatMessage::new(Role::User, "hi")],
+            max_tokens: 5,
+            temperature: 0.5,
+            top_p: 0.9,
+        }
+    }
+
+    /// A one-connection HTTP server on 127.0.0.1 that reads the request,
+    /// writes `response` (possibly nothing), then holds the connection open.
+    async fn mock(response: Vec<u8>) -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 8192];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(&response).await;
+            let _ = s.flush().await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        port
+    }
+
+    fn sse_head() -> String {
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .into()
+    }
+
+    fn http_chunk(s: &str) -> String {
+        format!("{:x}\r\n{s}\r\n", s.len())
+    }
+
+    async fn collect(e: &LlamaEngine, cancel: CancellationToken) -> (Vec<StreamEvent>, Result<()>) {
+        let (tx, mut rx) = mpsc::channel(64);
+        let r = tokio::time::timeout(Duration::from_secs(20), e.stream(req(), tx, cancel))
+            .await
+            .expect("stream must not hang");
+        let mut out = vec![];
+        while let Some(ev) = rx.recv().await {
+            out.push(ev);
+        }
+        (out, r)
     }
 
     #[test]
@@ -468,10 +625,11 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_content_is_ignored() {
+    fn reasoning_and_progress_chunks_are_ignored() {
         let s = format!(
-            "data: {}\n\n{}data: [DONE]\n\n",
+            "data: {}\n\ndata: {}\n\n{}data: [DONE]\n\n",
             json!({"choices":[{"delta":{"reasoning_content":"thinking..."}}]}),
+            json!({"choices":[],"prompt_progress":{"total":10,"processed":5}}),
             chunk("answer")
         );
         let ev = run(&[s.as_bytes()]);
@@ -480,32 +638,20 @@ mod tests {
     }
 
     #[test]
-    fn error_chunk_becomes_error_event() {
-        let s = format!(
-            "data: {}\n\n",
-            json!({"error":{"message":"boom","code":500}})
-        );
-        let ev = run(&[s.as_bytes()]);
-        assert_eq!(
-            ev,
-            vec![StreamEvent::Error(
-                "The model could not answer: boom".into()
-            )]
-        );
-    }
-
-    #[test]
     fn chat_body_disables_thinking_and_streams() {
-        let b = chat_body(&ChatRequest {
-            messages: vec![ChatMessage::new(Role::User, "hi")],
-            max_tokens: 5,
-            temperature: 0.5,
-            top_p: 0.9,
-        });
+        let b = chat_body(&req());
         assert_eq!(b["stream"], true);
+        assert_eq!(b["return_progress"], true);
         assert_eq!(b["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(b["messages"][0]["role"], "user");
         assert_eq!(b["messages"][0]["content"], "hi");
+    }
+
+    #[test]
+    fn status_messages_are_plain() {
+        let raw = r#"{"error":{"message":"the request exceeds the available context size"}}"#;
+        assert!(status_message(400, raw).contains("longer than the model can read"));
+        assert!(!status_message(500, r#"{"error":{"message":"secret"}}"#).contains("secret"));
     }
 
     #[test]
@@ -523,21 +669,9 @@ mod tests {
             .unwrap()
             .port();
         let e = LlamaEngine::new(port, "k".into(), 4096);
-        let (tx, mut rx) = mpsc::channel(8);
-        let req = ChatRequest {
-            messages: vec![ChatMessage::new(Role::User, "hi")],
-            max_tokens: 5,
-            temperature: 0.5,
-            top_p: 0.9,
-        };
-        let r = tokio::time::timeout(
-            Duration::from_secs(20),
-            e.stream(req, tx, CancellationToken::new()),
-        )
-        .await
-        .expect("stream must not hang");
+        let (ev, r) = collect(&e, CancellationToken::new()).await;
         assert!(matches!(r, Err(AppError::Engine(_))));
-        assert!(matches!(rx.recv().await, Some(StreamEvent::Error(_))));
+        assert!(matches!(ev.as_slice(), [StreamEvent::Error(_)]));
     }
 
     #[tokio::test]
@@ -548,5 +682,91 @@ mod tests {
             e.count_tokens("hi").await,
             Err(AppError::EngineUnavailable(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn stalled_stream_times_out_with_interrupted() {
+        let port = mock((sse_head() + &http_chunk(&chunk("partial"))).into_bytes()).await;
+        let e =
+            LlamaEngine::new(port, "k".into(), 4096).with_idle_timeout(Duration::from_millis(300));
+        let (ev, r) = collect(&e, CancellationToken::new()).await;
+        assert_eq!(
+            ev,
+            vec![
+                StreamEvent::Token("partial".into()),
+                StreamEvent::Error(MSG_INTERRUPTED.into())
+            ]
+        );
+        assert!(matches!(r, Err(AppError::Engine(_))));
+    }
+
+    #[tokio::test]
+    async fn no_response_times_out_with_interrupted() {
+        let port = mock(vec![]).await;
+        let e =
+            LlamaEngine::new(port, "k".into(), 4096).with_idle_timeout(Duration::from_millis(300));
+        let (ev, r) = collect(&e, CancellationToken::new()).await;
+        assert_eq!(ev, vec![StreamEvent::Error(MSG_INTERRUPTED.into())]);
+        assert!(r.is_err());
+    }
+
+    #[tokio::test]
+    async fn cancel_works_while_channel_is_full() {
+        let mut body = sse_head();
+        for i in 0..10 {
+            body += &http_chunk(&chunk(&format!("t{i}")));
+        }
+        let port = mock(body.into_bytes()).await;
+        let e = LlamaEngine::new(port, "k".into(), 4096);
+        // Capacity 1 and nobody reading: the second token blocks in send.
+        let (tx, _rx) = mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let c2 = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            c2.cancel();
+        });
+        let r = tokio::time::timeout(Duration::from_secs(5), e.stream(req(), tx, cancel))
+            .await
+            .expect("cancel must not wait on a full channel");
+        assert!(matches!(r, Err(AppError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn error_chunk_is_logged_but_user_sees_plain_text() {
+        let err = format!("data: {}\n\n", json!({"error":{"message":"raw boom 123"}}));
+        let port = mock((sse_head() + &http_chunk(&err)).into_bytes()).await;
+        let e = LlamaEngine::new(port, "k".into(), 4096);
+        let (ev, _) = collect(&e, CancellationToken::new()).await;
+        assert_eq!(ev, vec![StreamEvent::Error(MSG_REPLY_FAILED.into())]);
+        assert!(e.recent_log().iter().any(|l| l.contains("raw boom 123")));
+    }
+
+    #[tokio::test]
+    async fn error_status_is_logged_but_user_sees_plain_text() {
+        let body = r#"{"error":{"message":"raw secret detail"}}"#;
+        let resp = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let port = mock(resp.into_bytes()).await;
+        let e = LlamaEngine::new(port, "k".into(), 4096);
+        let err = e.count_tokens("hi").await.unwrap_err();
+        assert!(matches!(&err, AppError::Engine(m) if !m.contains("raw secret")));
+        assert!(
+            e.recent_log()
+                .iter()
+                .any(|l| l.contains("raw secret detail"))
+        );
+    }
+
+    #[tokio::test]
+    async fn unreadable_json_is_a_plain_error() {
+        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\nnot json";
+        let port = mock(resp.as_bytes().to_vec()).await;
+        let e = LlamaEngine::new(port, "k".into(), 4096);
+        let err = e.count_tokens("hi").await.unwrap_err();
+        assert!(matches!(&err, AppError::Engine(m) if m == MSG_UNREADABLE));
+        assert!(e.recent_log().iter().any(|l| l.contains("not json")));
     }
 }
