@@ -55,6 +55,8 @@ strip = true
 [dev-dependencies]
 httpmock = "0.9.0"
 tempfile = "3.27.0"
+# Paused clock for timeout tests (`#[tokio::test(start_paused = true)]`).
+tokio = { version = "1.54.1", features = ["test-util"] }
 
 [target."cfg(windows)".dependencies]
 windows = { version = "0.62.2", features = [

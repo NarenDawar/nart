@@ -112,7 +112,7 @@ pub const API_KEY_ENV: &str = "LLAMA_API_KEY";
 
 /// Command-line arguments. The API key is not among them; see `server_command`.
 pub fn server_args(model: &Path, ctx: u32, gpu_layers: i32, port: u16) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "-m".into(),
         model.to_string_lossy().into_owned(),
         "-c".into(),
@@ -131,8 +131,18 @@ pub fn server_args(model: &Path, ctx: u32, gpu_layers: i32, port: u16) -> Vec<St
         "1".into(),
         "--jinja".into(),
         "--no-webui".into(),
-    ]
+    ];
+    if gpu_layers == CPU_ONLY_LAYERS {
+        // The server reports prompt progress once per batch. With the
+        // default `-b 2048` one batch can take minutes on a processor; small
+        // batches keep the events coming (see `engine::stall`).
+        args.extend(["-b", CPU_BATCH, "-ub", CPU_BATCH].map(String::from));
+    }
+    args
 }
+
+/// Prompt batch size (`-b` and `-ub`) on the processor-only path.
+const CPU_BATCH: &str = "256";
 
 /// The full server command: arguments, the key in `LLAMA_API_KEY`, no window.
 pub fn server_command(
@@ -752,6 +762,19 @@ pub(crate) mod tests {
             assert!(a.windows(2).any(|w| w == pair), "missing {pair:?}");
         }
         assert!(a.contains(&"--no-webui".to_string()));
+    }
+
+    /// On the processor, small batches make prompt progress arrive often.
+    #[test]
+    fn cpu_path_uses_small_batches() {
+        let a = server_args(Path::new("m.gguf"), 8192, CPU_ONLY_LAYERS, 51234);
+        assert!(a.windows(2).any(|w| w == ["-ngl", "0"]));
+        assert!(a.windows(2).any(|w| w == ["-b", "256"]), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["-ub", "256"]), "{a:?}");
+
+        // The graphics-card path keeps the server's own batch sizes.
+        let g = server_args(Path::new("m.gguf"), 8192, DEFAULT_GPU_LAYERS, 51234);
+        assert!(!g.iter().any(|s| s == "-b" || s == "-ub"), "{g:?}");
     }
 
     #[test]

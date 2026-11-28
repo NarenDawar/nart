@@ -8,6 +8,7 @@
 //! User-facing messages are always plain sentences; the server's own error
 //! text goes to the diagnostics log (`recent_log`), never into user copy.
 
+use super::stall::{StallPolicy, StallWatch, estimate_prompt_tokens};
 use super::{ChatMessage, ChatRequest, Engine, MSG_INTERRUPTED, StreamEvent};
 use crate::error::{AppError, Result};
 use async_trait::async_trait;
@@ -28,9 +29,6 @@ pub const ENGINE_HOST: &str = "127.0.0.1";
 const READY_WAIT: Duration = Duration::from_secs(120);
 /// Per-request limit for the small tokenize / template calls.
 const SHORT_TIMEOUT: Duration = Duration::from_secs(30);
-/// A reply stream that sends nothing for this long is treated as dead. Long
-/// prompts stay alive because the request asks for prompt-progress events.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Lines kept in the diagnostics log.
 const LOG_LINES: usize = 80;
 /// Longest piece of raw server text copied into one log line.
@@ -73,7 +71,8 @@ pub struct LlamaEngine {
     context_size: u32,
     state: watch::Sender<EngineState>,
     log: DiagLog,
-    idle_timeout: Duration,
+    /// How long a reply may stay silent (see `engine::stall`).
+    stall: StallPolicy,
     /// One generation at a time: the server has a single slot (`-np 1`), and
     /// a request queued behind another must not count its wait as silence.
     generation: tokio::sync::Semaphore,
@@ -104,7 +103,7 @@ impl LlamaEngine {
             context_size,
             state,
             log: Arc::new(Mutex::new(VecDeque::new())),
-            idle_timeout: IDLE_TIMEOUT,
+            stall: StallPolicy::DEFAULT,
             generation: tokio::sync::Semaphore::new(1),
             hung: std::sync::atomic::AtomicBool::new(false),
         }
@@ -151,9 +150,14 @@ impl LlamaEngine {
         self.state.send_replace(s);
     }
 
+    /// Every silence, prompt or reply, limited to `d`.
     #[cfg(test)]
     fn with_idle_timeout(mut self, d: Duration) -> Self {
-        self.idle_timeout = d;
+        self.stall = StallPolicy {
+            idle: d,
+            per_token: Duration::ZERO,
+            cap: d,
+        };
         self
     }
 
@@ -228,7 +232,14 @@ impl LlamaEngine {
         })
     }
 
-    async fn start_stream(&self, req: &ChatRequest) -> Result<reqwest::Response> {
+    /// Sends the chat request and waits up to `header_wait` for the answer's
+    /// headers. b12329 may send them only with its first progress event, so
+    /// this wait is a prompt-phase silence, sized by `StallWatch`.
+    async fn start_stream(
+        &self,
+        req: &ChatRequest,
+        header_wait: Duration,
+    ) -> Result<reqwest::Response> {
         self.ready().await?;
         let send = self
             .client
@@ -237,7 +248,7 @@ impl LlamaEngine {
             .header("Content-Type", "application/json")
             .body(chat_body(req).to_string())
             .send();
-        let resp = match tokio::time::timeout(self.idle_timeout, send).await {
+        let resp = match tokio::time::timeout(header_wait, send).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => return Err(AppError::Engine(MSG_NOT_RESPONDING.into())),
             Err(_) => {
@@ -305,8 +316,8 @@ pub(crate) fn chat_body(req: &ChatRequest) -> Value {
         "messages": messages_json(&req.messages),
         "stream": true,
         "stream_options": { "include_usage": true },
-        // Progress events during prompt processing keep the idle timer from
-        // firing on long prompts.
+        // One progress event per prompt batch: `StallWatch` uses them to tell
+        // a slow prompt from a stuck server.
         "return_progress": true,
         "max_tokens": req.max_tokens,
         "temperature": req.temperature,
@@ -376,10 +387,11 @@ impl Engine for LlamaEngine {
             _ = cancel.cancelled() => return Err(AppError::Cancelled),
             p = self.generation.acquire() => p.expect("the generation semaphore is never closed"),
         };
+        let mut watch = StallWatch::new(self.stall, estimate_prompt_tokens(&req.messages));
         let started = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(AppError::Cancelled),
-            r = self.start_stream(&req) => r,
+            r = self.start_stream(&req, watch.limit()) => r,
         };
         let resp = match started {
             Ok(r) => r,
@@ -393,7 +405,7 @@ impl Engine for LlamaEngine {
             let next = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(AppError::Cancelled),
-                c = tokio::time::timeout(self.idle_timeout, body.next()) => c,
+                c = tokio::time::timeout(watch.limit(), body.next()) => c,
             };
             let bytes = match next {
                 Ok(Some(Ok(b))) => b,
@@ -413,7 +425,17 @@ impl Engine for LlamaEngine {
                     };
                 }
                 Err(_) => {
-                    push_log(&self.log, "engine reply stream went silent; giving up");
+                    // Past the limit `watch` set: idle while writing, or far
+                    // longer than one prompt batch needs. Either way the
+                    // server is stuck, not slow.
+                    push_log(
+                        &self.log,
+                        if watch.writing() {
+                            "engine reply stream went silent; giving up"
+                        } else {
+                            "engine went silent while reading the prompt; giving up"
+                        },
+                    );
                     self.report_hang();
                     return self
                         .fail(&tx, &cancel, AppError::Engine(MSG_INTERRUPTED.into()))
@@ -421,6 +443,7 @@ impl Engine for LlamaEngine {
                 }
             };
             for data in parser.feed(&bytes) {
+                watch.observe(&data);
                 for ev in reply.handle(&data) {
                     match ev {
                         StreamEvent::Error(raw) => {
@@ -830,6 +853,250 @@ mod tests {
         assert!(matches!(r, Err(AppError::Cancelled)));
         first.1.cancel();
         let _ = first.0.await;
+    }
+
+    // ---- Slow prompts versus hung servers (paused time) ----
+    //
+    // These run on tokio's paused clock, so a 90 s gap costs a fraction of a
+    // second, while the fake still speaks real HTTP over a loopback socket.
+    // Tokio's own auto-advance is not used: it can jump to the next timer
+    // while bytes are still in flight on the socket (seen on Windows), which
+    // fires timeouts the real server would never hit. `on_virtual_clock`
+    // moves the clock itself in small steps instead.
+
+    /// Virtual time moved per step by `on_virtual_clock`.
+    const STEP: Duration = Duration::from_millis(500);
+
+    /// Runs `fut` with the clock paused, moving it forward `STEP` at a time
+    /// and giving the sockets a real moment (3 ms) to deliver between steps.
+    /// Delivery can still lag a step or two under load, which only makes a
+    /// timeout fire later, so timing checks are exact below and loose above.
+    async fn on_virtual_clock<F: std::future::Future>(fut: F) -> F::Output {
+        // While a blocking task is in flight tokio never auto-advances.
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let hold = tokio::task::spawn_blocking(move || {
+            let _ = held.recv();
+        });
+        tokio::pin!(fut);
+        let out = loop {
+            tokio::select! {
+                biased;
+                out = &mut fut => break out,
+                _ = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_micros(3000))) => {
+                    tokio::time::advance(STEP).await;
+                }
+            }
+        };
+        drop(release);
+        let _ = hold.await;
+        out
+    }
+
+    /// A one-connection server that reads the request, then plays `steps`:
+    /// wait the given time, write the bytes. Then it holds the connection
+    /// open, silent, for an hour.
+    async fn scripted(steps: Vec<(Duration, String)>) -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 65536];
+            let _ = s.read(&mut buf).await;
+            for (wait, bytes) in steps {
+                tokio::time::sleep(wait).await;
+                let _ = s.write_all(bytes.as_bytes()).await;
+                let _ = s.flush().await;
+            }
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        });
+        port
+    }
+
+    fn progress(total: u64, cache: u64, processed: u64) -> String {
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[],"prompt_progress":{"total":total,"cache":cache,"processed":processed,"time_ms":1}})
+        )
+    }
+
+    fn done_chunk() -> String {
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"finish_reason":"stop","delta":{}}]})
+        )
+    }
+
+    /// A request whose prompt is about `chars` characters long.
+    fn long_req(chars: usize) -> ChatRequest {
+        ChatRequest {
+            messages: vec![ChatMessage::new(Role::User, "a".repeat(chars))],
+            ..req()
+        }
+    }
+
+    /// Streams `r` on the paused clock; returns the events, the result and
+    /// how much (virtual) time the stream took.
+    async fn collect_paused(
+        e: &LlamaEngine,
+        r: ChatRequest,
+    ) -> (Vec<StreamEvent>, Result<()>, Duration) {
+        let (tx, mut rx) = mpsc::channel(64);
+        let t0 = tokio::time::Instant::now();
+        let res = on_virtual_clock(tokio::time::timeout(
+            Duration::from_secs(3600),
+            e.stream(r, tx, CancellationToken::new()),
+        ))
+        .await
+        .expect("stream must end");
+        let took = t0.elapsed();
+        let mut out = vec![];
+        while let Some(ev) = rx.recv().await {
+            out.push(ev);
+        }
+        (out, res, took)
+    }
+
+    /// A long prompt on a slow processor: b12329 holds back even the headers
+    /// until the first batch is done, then reports each batch 90 s apart.
+    /// None of that is a hang.
+    #[tokio::test(start_paused = true)]
+    async fn slow_prompt_without_tokens_is_not_a_hang() {
+        let gap = Duration::from_secs(90);
+        let total = 1024;
+        let port = scripted(vec![
+            (gap, sse_head() + &http_chunk(&progress(total, 0, 256))),
+            (gap, http_chunk(&progress(total, 0, 512))),
+            (gap, http_chunk(&progress(total, 0, 768))),
+            (gap, http_chunk(&progress(total, 0, 1024))),
+            (gap, http_chunk(&chunk("Hel"))),
+            (Duration::from_secs(1), http_chunk(&chunk("lo"))),
+            (Duration::from_secs(1), http_chunk(&done_chunk())),
+        ])
+        .await;
+        let e = LlamaEngine::new(port, "k".into(), 8192);
+        let (ev, r, _) = collect_paused(&e, long_req(3000)).await;
+        assert!(r.is_ok(), "{ev:?}");
+        assert_eq!(
+            ev,
+            vec![
+                StreamEvent::Token("Hel".into()),
+                StreamEvent::Token("lo".into()),
+                StreamEvent::Done {
+                    completion_tokens: 2,
+                    length_limited: false
+                },
+            ]
+        );
+        assert!(!e.take_hang(), "a slow prompt must not restart the server");
+    }
+
+    /// Once the reply is being written, 61 s of silence is a hang, exactly
+    /// as before: the reply is interrupted and the supervisor is told.
+    #[tokio::test(start_paused = true)]
+    async fn silence_after_tokens_is_a_hang() {
+        let port = scripted(vec![
+            (
+                Duration::from_secs(1),
+                sse_head() + &http_chunk(&progress(1024, 0, 1024)),
+            ),
+            (Duration::from_secs(1), http_chunk(&chunk("partial"))),
+        ])
+        .await;
+        let e = LlamaEngine::new(port, "k".into(), 8192);
+        let (ev, r, took) = collect_paused(&e, long_req(3000)).await;
+        assert_eq!(
+            ev,
+            vec![
+                StreamEvent::Token("partial".into()),
+                StreamEvent::Error(MSG_INTERRUPTED.into())
+            ]
+        );
+        assert!(matches!(r, Err(AppError::Engine(_))));
+        assert!(e.take_hang());
+        assert!(!e.take_hang());
+        // Caught by the 60 s idle limit, not a longer prompt-phase limit.
+        let after_token = took - Duration::from_secs(2);
+        assert!(
+            after_token >= Duration::from_secs(60) && after_token < Duration::from_secs(65),
+            "{took:?}"
+        );
+    }
+
+    /// A server that accepts a short prompt and never answers is still
+    /// caught: a little past the idle limit, well short of the 10-minute cap.
+    /// "hi" is estimated at 48 tokens: 60 s + 48 x 0.5 s = 84 s.
+    #[tokio::test(start_paused = true)]
+    async fn silent_server_on_a_short_prompt_is_caught_quickly() {
+        let port = scripted(vec![]).await;
+        let e = LlamaEngine::new(port, "k".into(), 8192);
+        let (ev, r, took) = collect_paused(&e, req()).await;
+        assert_eq!(ev, vec![StreamEvent::Error(MSG_INTERRUPTED.into())]);
+        assert!(r.is_err());
+        assert!(e.take_hang(), "a server that never answers is hung");
+        assert!(
+            took >= Duration::from_secs(84) && took < Duration::from_secs(89),
+            "{took:?}"
+        );
+    }
+
+    /// A very long prompt gets the full header wait, and no more: a server
+    /// that never answers is caught at the 10-minute cap.
+    #[tokio::test(start_paused = true)]
+    async fn silent_server_on_a_long_prompt_is_caught_at_the_cap() {
+        let port = scripted(vec![]).await;
+        let e = LlamaEngine::new(port, "k".into(), 32768);
+        let (ev, r, took) = collect_paused(&e, long_req(60_000)).await;
+        assert_eq!(ev, vec![StreamEvent::Error(MSG_INTERRUPTED.into())]);
+        assert!(r.is_err());
+        assert!(e.take_hang());
+        assert!(
+            took >= Duration::from_secs(600) && took < Duration::from_secs(605),
+            "{took:?}"
+        );
+    }
+
+    /// Prompt progress that stops mid-prompt (alive socket, no more
+    /// batches) is a hang once one batch has had far longer than it needs.
+    #[tokio::test(start_paused = true)]
+    async fn progress_that_stops_mid_prompt_is_a_hang() {
+        let port = scripted(vec![(
+            Duration::from_secs(1),
+            sse_head() + &http_chunk(&progress(4096, 0, 256)),
+        )])
+        .await;
+        let e = LlamaEngine::new(port, "k".into(), 8192);
+        let (ev, r, took) = collect_paused(&e, long_req(12_000)).await;
+        assert_eq!(ev, vec![StreamEvent::Error(MSG_INTERRUPTED.into())]);
+        assert!(r.is_err());
+        assert!(e.take_hang());
+        // One 256-token batch is allowed 60 s + 256 x 0.5 s.
+        let after = took - Duration::from_secs(1);
+        assert!(
+            after >= Duration::from_secs(188) && after < Duration::from_secs(193),
+            "{took:?}"
+        );
+    }
+
+    /// After progress says the prompt is fully processed, the wait for the
+    /// first token covers the last batch only, then counts as a hang.
+    #[tokio::test(start_paused = true)]
+    async fn no_first_token_after_full_prompt_is_a_hang() {
+        let port = scripted(vec![(
+            Duration::from_secs(1),
+            sse_head() + &http_chunk(&progress(300, 0, 256)) + &http_chunk(&progress(300, 0, 300)),
+        )])
+        .await;
+        let e = LlamaEngine::new(port, "k".into(), 8192);
+        let (ev, r, took) = collect_paused(&e, long_req(900)).await;
+        assert_eq!(ev, vec![StreamEvent::Error(MSG_INTERRUPTED.into())]);
+        assert!(r.is_err());
+        assert!(e.take_hang());
+        // The last batch held 44 tokens: 60 s + 44 x 0.5 s = 82 s.
+        let after = took - Duration::from_secs(1);
+        assert!(
+            after >= Duration::from_secs(82) && after < Duration::from_secs(87),
+            "{took:?}"
+        );
     }
 
     #[tokio::test]

@@ -5,6 +5,7 @@
 //! - `sidecar` starts llama-server on 127.0.0.1 and restarts it if it dies.
 //! - `job` (Windows) ties the server to the app's lifetime.
 //! - `llama` talks to the running server (localhost only).
+//! - `stall` decides when a silent reply stream means a stuck server.
 //! - `FakeEngine` is a scripted stand-in for tests.
 
 pub mod calibrate;
@@ -13,6 +14,7 @@ pub mod context;
 pub mod job;
 pub mod llama;
 pub mod sidecar;
+pub(crate) mod stall;
 
 pub use crate::store::conversations::Role;
 pub use llama::LlamaEngine;
