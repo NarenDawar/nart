@@ -17,9 +17,11 @@ interface DownloadProps {
   /** True while bytes are coming in, for the status line. */
   onOnline: (online: boolean) => void;
   onBack: () => void;
+  /** Text for the page's polite live region (progress in 10% steps, phases). */
+  onAnnounce: (text: string) => void;
 }
 
-export function Download({ model, onDone, onOnline, onBack }: DownloadProps) {
+export function Download({ model, onDone, onOnline, onBack, onAnnounce }: DownloadProps) {
   const [phase, setPhase] = useState<Phase>("starting");
   const [progress, setProgress] = useState<Progress>({
     downloaded: 0,
@@ -96,9 +98,23 @@ export function Download({ model, onDone, onOnline, onBack }: DownloadProps) {
   const checking = phase === "running" && total > 0 && downloaded >= total;
   const timeLeft = formatTimeLeft(Math.max(0, total - downloaded), bytesPerSec);
 
+  // Said aloud: phase changes, and progress only every 10 percent.
+  let announcement = "";
+  if (phase === "pausing") announcement = "Pausing the download.";
+  else if (phase === "paused")
+    announcement = "Download paused. Resume to pick up where it stopped.";
+  else if (checking) announcement = "Download complete. Checking the file.";
+  else if (phase === "running" && bytesPerSec <= 0)
+    announcement = "Connecting to the download server.";
+  else if (phase === "running")
+    announcement = `${String(Math.floor(percent / 10) * 10)} percent downloaded.`;
+  useEffect(() => {
+    onAnnounce(announcement);
+  }, [announcement, onAnnounce]);
+
   return (
     <section className="setup-step" aria-labelledby="dl-title">
-      <h1 id="dl-title" className="setup-step__title">
+      <h1 id="dl-title" className="setup-step__title" tabIndex={-1}>
         Downloading {model.name}
       </h1>
       <p className="setup-step__lead">
@@ -165,7 +181,14 @@ export function Download({ model, onDone, onOnline, onBack }: DownloadProps) {
           </button>
         )}
         {(phase === "paused" || phase === "error") && (
-          <button type="button" className="quiet-button" onClick={onBack}>
+          <button
+            type="button"
+            className="quiet-button"
+            onClick={() => {
+              // Leave no large unfinished file behind for a model not chosen.
+              commands.discardPartialDownload(model.id).then(onBack, onBack);
+            }}
+          >
             Choose another model
           </button>
         )}

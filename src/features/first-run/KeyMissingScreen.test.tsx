@@ -40,7 +40,7 @@ test("KeyMissingScreen explains and requires typing RESET before wiping", async 
   expect(onReset).toHaveBeenCalled();
 });
 
-test("a failed reset says why and keeps the screen", async () => {
+test("a failed reset says so in plain words and keeps the screen", async () => {
   const user = userEvent.setup();
   const onReset = vi.fn();
   vi.mocked(commands.resetAfterKeyLoss).mockRejectedValue({
@@ -50,6 +50,9 @@ test("a failed reset says why and keeps the screen", async () => {
   render(<KeyMissingScreen onReset={onReset} />);
   await user.type(screen.getByRole("textbox", { name: /Type RESET/ }), "RESET");
   await user.click(screen.getByRole("button", { name: "Start fresh" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(/file is in use/);
+  const alert = await screen.findByRole("alert");
+  // Plain words, never the raw error text.
+  expect(alert).toHaveTextContent(/could not be deleted/);
+  expect(alert).not.toHaveTextContent(/file operation|in use/);
   expect(onReset).not.toHaveBeenCalled();
 });

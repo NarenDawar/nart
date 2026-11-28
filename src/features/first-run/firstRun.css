@@ -70,6 +70,17 @@
   letter-spacing: var(--tracking-tight);
 }
 
+/* Headings take focus when a step opens; a ring only for keyboard users. */
+.setup-step__title:focus {
+  outline: none;
+}
+
+.setup-step__title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
 .setup-step__lead {
   color: var(--ink-2);
   font-family: var(--font-reply);

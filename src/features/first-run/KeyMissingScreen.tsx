@@ -2,6 +2,10 @@ import { useState } from "react";
 import { APP_NAME } from "../../brand";
 import { commands } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
+
+/** Shown for any failure other than a refused confirmation. */
+const RESET_FAILED =
+  "The locked notebook could not be deleted. Close every other window of the app, then try again.";
 import { SetupFrame } from "./FirstRun";
 import "../conversations/conversations.css";
 
@@ -22,7 +26,9 @@ export function KeyMissingScreen({ onReset }: { onReset: () => void }) {
     setBusy(true);
     setError(null);
     commands.resetAfterKeyLoss(WORD).then(onReset, (e: unknown) => {
-      setError(errorText(e));
+      const invalid =
+        typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === "invalid";
+      setError(invalid ? errorText(e) : RESET_FAILED);
       setBusy(false);
     });
   };
@@ -30,7 +36,7 @@ export function KeyMissingScreen({ onReset }: { onReset: () => void }) {
   return (
     <SetupFrame>
       <section className="setup-step" aria-labelledby="key-title">
-        <h1 id="key-title" className="setup-step__title">
+        <h1 id="key-title" className="setup-step__title" tabIndex={-1}>
           {APP_NAME} can&rsquo;t unlock your notebook
         </h1>
         <p className="setup-step__lead">

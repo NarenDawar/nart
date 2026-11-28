@@ -95,8 +95,14 @@ export default function App() {
               {APP_NAME} could not open your notebook
             </h1>
             <p className="setup-step__lead">
-              {status.message ?? "Close the app and open it again."}
+              {status.message ??
+                "Your notebook could not be opened just now. Try again in a moment."}
             </p>
+            <div className="setup-step__actions">
+              <button type="button" className="primary-button" onClick={check}>
+                Try again
+              </button>
+            </div>
           </section>
         </SetupFrame>
       );

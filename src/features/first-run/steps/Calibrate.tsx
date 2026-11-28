@@ -74,7 +74,7 @@ export function Calibrate({ onDone }: { onDone: () => void }) {
 
   return (
     <section className="setup-step" aria-labelledby="cal-title">
-      <h1 id="cal-title" className="setup-step__title">
+      <h1 id="cal-title" className="setup-step__title" tabIndex={-1}>
         A quick speed check
       </h1>
       <p className="setup-step__lead">

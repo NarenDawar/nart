@@ -19,7 +19,7 @@ export function Updates({ onNext }: { onNext: () => void }) {
 
   return (
     <section className="setup-step" aria-labelledby="updates-title">
-      <h1 id="updates-title" className="setup-step__title">
+      <h1 id="updates-title" className="setup-step__title" tabIndex={-1}>
         Check for updates automatically?
       </h1>
       <p className="setup-step__lead">

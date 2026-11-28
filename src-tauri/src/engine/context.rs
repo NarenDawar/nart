@@ -1,6 +1,6 @@
 //! Picks how many tokens of context to give the model on this PC.
 
-use crate::hardware::{HardwareInfo, effective_memory};
+use crate::hardware::{HardwareInfo, free_memory};
 
 const GIB: u64 = 1 << 30;
 /// Memory left alone for the app, Windows and the model's working buffers.
@@ -10,8 +10,8 @@ const TOKENS_PER_GIB: u64 = 8192;
 const FLOOR: u32 = 2048;
 const CEILING: u32 = 32768;
 
-/// Memory budget = free RAM + discrete video memory (the same figure the model
-/// recommendation uses, so an integrated chip's carve-out is not counted twice)
+/// Memory budget = free RAM right now + discrete video memory (an integrated
+/// chip's carve-out is not counted twice)
 /// minus the model file minus 1.5 GiB headroom. Each full GiB of budget allows
 /// 8192 tokens. The result is clamped to `[2048, min(model_max, 32768)]` and
 /// rounded down to a multiple of 1024. If the model itself allows fewer than
@@ -21,7 +21,7 @@ pub fn choose_context_size(model_max: u32, model_file_bytes: u64, hw: &HardwareI
     if upper < FLOOR {
         return upper;
     }
-    let budget = effective_memory(hw)
+    let budget = free_memory(hw)
         .saturating_sub(model_file_bytes)
         .saturating_sub(HEADROOM);
     let tokens = (budget / GIB).saturating_mul(TOKENS_PER_GIB);

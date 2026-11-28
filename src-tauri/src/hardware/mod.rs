@@ -195,15 +195,32 @@ fn max_vram(hw: &HardwareInfo) -> u64 {
         .unwrap_or(0)
 }
 
-/// Memory a model could use: free RAM plus the biggest discrete card's own memory.
-pub(crate) fn effective_memory(hw: &HardwareInfo) -> u64 {
+/// System RAM set aside for Windows, the app and everything else that
+/// normally runs, when judging what a PC can run.
+pub(crate) const OS_RESERVE: u64 = 4 * GIB;
+/// Model memory below this gets the small fallback model.
+const DEFAULT_MODEL_MIN: u64 = 8 * GIB;
+
+/// What this PC can give a model when nothing unusual is running: total RAM
+/// minus `OS_RESERVE`, plus the biggest discrete card's own memory. Free RAM
+/// at this moment is never used here (a busy build would decide the model);
+/// it only sizes the context, see `free_memory`.
+pub(crate) fn model_memory(hw: &HardwareInfo) -> u64 {
+    hw.total_ram_bytes.saturating_sub(OS_RESERVE) + max_vram(hw)
+}
+
+/// Memory free right now: free RAM plus discrete video memory. Only for
+/// choosing the context size when a model starts.
+pub(crate) fn free_memory(hw: &HardwareInfo) -> u64 {
     hw.available_ram_bytes + max_vram(hw)
 }
 
-fn size_words(effective: u64) -> &'static str {
-    if effective < 10 * GIB {
+/// The size words share the recommendation's threshold, so "small models"
+/// appears exactly when the small model is suggested.
+fn size_words(memory: u64) -> &'static str {
+    if memory < DEFAULT_MODEL_MIN {
         "small models"
-    } else if effective <= 24 * GIB {
+    } else if memory <= 24 * GIB {
         "small and medium models"
     } else {
         "medium and large models"
@@ -225,7 +242,7 @@ fn with_article(name: &str) -> String {
 /// One plain sentence describing the PC.
 pub fn summary(hw: &HardwareInfo) -> String {
     let ram = round_total_ram_gb(hw.total_ram_bytes);
-    let words = size_words(effective_memory(hw));
+    let words = size_words(model_memory(hw));
     // A discrete card with the most video memory leads; otherwise the integrated chip.
     let discrete = hw
         .gpus
@@ -264,17 +281,17 @@ fn clean_gpu_name(name: &str) -> String {
 pub fn recommend(hw: &HardwareInfo, catalog: &Catalog) -> Recommendation {
     let default = catalog.default_model();
     let fallback = catalog.fallback_model();
-    let effective = effective_memory(hw);
+    let memory = model_memory(hw);
     let short_on_disk = |m: &crate::catalog::CatalogModel| {
         hw.free_disk_bytes.is_some_and(|d| d < m.size_bytes + GIB)
     };
-    let (model, reason) = if effective < 8 * GIB {
-        // Rounded down so the figure never reaches the 8 GB threshold.
+    let (model, reason) = if memory < DEFAULT_MODEL_MIN {
+        // The same rounded figure the summary sentence uses.
         (
             fallback,
             format!(
-                "This PC has about {} GB of memory to use, so the smaller {} will run more smoothly.",
-                effective / GIB,
+                "This PC has {} GB of memory, so the smaller {} will run more smoothly.",
+                round_total_ram_gb(hw.total_ram_bytes),
                 fallback.name
             ),
         )
@@ -321,11 +338,12 @@ mod tests {
         (n * GIB as f64) as u64
     }
 
-    fn base(avail_gib: f64) -> HardwareInfo {
+    /// A PC with `total_gib` of RAM, of which only a quarter is free right now.
+    fn base(total_gib: f64) -> HardwareInfo {
         HardwareInfo {
             gpus: vec![],
-            total_ram_bytes: gib(15.3),
-            available_ram_bytes: gib(avail_gib),
+            total_ram_bytes: gib(total_gib),
+            available_ram_bytes: gib(total_gib / 4.0),
             free_disk_bytes: Some(200 * GIB),
             cpu_name: "Test CPU".into(),
             cpu_threads: 16,
@@ -341,7 +359,7 @@ mod tests {
                 shared_bytes: 7 * GIB,
                 integrated: true,
             }],
-            ..base(9.0)
+            ..base(15.3)
         }
     }
 
@@ -354,8 +372,7 @@ mod tests {
                 shared_bytes: 8 * GIB,
                 integrated: false,
             }],
-            total_ram_bytes: gib(15.9),
-            ..base(8.0)
+            ..base(15.9)
         }
     }
 
@@ -363,7 +380,7 @@ mod tests {
     fn summary_for_integrated_amd_laptop() {
         assert_eq!(
             summary(&fixture_7730u()),
-            "Your PC has AMD Radeon Graphics built into the processor and 16 GB of memory, which is good for small models."
+            "Your PC has AMD Radeon Graphics built into the processor and 16 GB of memory, which is good for small and medium models."
         );
     }
 
@@ -378,14 +395,18 @@ mod tests {
     #[test]
     fn summary_without_a_graphics_card() {
         assert_eq!(
-            summary(&base(9.0)),
-            "Your PC has 16 GB of memory and no dedicated graphics card, which is good for small models."
+            summary(&base(15.3)),
+            "Your PC has 16 GB of memory and no dedicated graphics card, which is good for small and medium models."
+        );
+        assert_eq!(
+            summary(&base(7.4)),
+            "Your PC has 8 GB of memory and no dedicated graphics card, which is good for small models."
         );
     }
 
     #[test]
-    fn summary_size_words_follow_effective_memory() {
-        assert!(summary(&base(30.0)).ends_with("medium and large models."));
+    fn summary_size_words_follow_model_memory() {
+        assert!(summary(&base(31.4)).ends_with("medium and large models."));
     }
 
     #[test]
@@ -401,32 +422,73 @@ mod tests {
     }
 
     #[test]
-    fn recommends_default_with_8gb_available() {
+    fn recommends_the_default_on_a_busy_16gb_pc() {
+        // The live case: Windows reports 15.3 GiB total and only about 2 GiB
+        // free while builds run. Free RAM must not decide the model.
         let c = catalog::load();
-        let r = recommend(&base(9.0), &c);
+        let mut hw = fixture_7730u();
+        hw.available_ram_bytes = gib(2.0);
+        let r = recommend(&hw, &c);
         assert_eq!(r.model_id, c.default_model().id);
+        assert!(!r.reason.contains("2 GB"), "{}", r.reason);
+        assert!(summary(&hw).contains("16 GB of memory"));
+    }
+
+    #[test]
+    fn free_ram_never_changes_the_recommendation_or_summary() {
+        let c = catalog::load();
+        for total in [7.4, 11.9, 15.3, 31.4] {
+            let mut a = base(total);
+            let mut b = base(total);
+            a.available_ram_bytes = gib(0.5);
+            b.available_ram_bytes = gib(total);
+            assert_eq!(recommend(&a, &c), recommend(&b, &c), "{total}");
+            assert_eq!(summary(&a), summary(&b), "{total}");
+        }
+    }
+
+    #[test]
+    fn summary_and_recommendation_never_contradict() {
+        // "small models" (only) exactly when the small fallback is suggested.
+        let c = catalog::load();
+        let mut total = 2.0;
+        while total <= 64.0 {
+            for vram in [0.0, 4.0, 12.0] {
+                let mut hw = base(total);
+                if vram > 0.0 {
+                    hw.gpus = vec![gpu("NVIDIA GeForce RTX 3060", GpuVendor::Nvidia, vram, 8.0)];
+                }
+                let small_only = summary(&hw).ends_with("good for small models.");
+                let fallback = recommend(&hw, &c).model_id == c.fallback_model().id;
+                assert_eq!(small_only, fallback, "total {total} GiB, vram {vram} GiB");
+            }
+            total += 0.5;
+        }
     }
 
     #[test]
     fn vram_counts_toward_the_threshold() {
         let c = catalog::load();
+        // An 8 GB laptop alone gets the small model; a 12 GB card lifts it.
         let mut hw = fixture_3060();
-        hw.available_ram_bytes = gib(3.0);
+        hw.total_ram_bytes = gib(7.4);
         assert_eq!(recommend(&hw, &c).model_id, c.default_model().id);
+        hw.gpus.clear();
+        assert_eq!(recommend(&hw, &c).model_id, c.fallback_model().id);
     }
 
     #[test]
     fn recommends_fallback_on_low_memory() {
         let c = catalog::load();
-        let r = recommend(&base(5.0), &c);
+        let r = recommend(&base(7.4), &c);
         assert_eq!(r.model_id, c.fallback_model().id);
-        assert!(r.reason.contains("memory"), "{}", r.reason);
+        assert!(r.reason.contains("8 GB of memory"), "{}", r.reason);
     }
 
     #[test]
     fn recommends_fallback_when_disk_too_small() {
         let c = catalog::load();
-        let mut hw = base(9.0);
+        let mut hw = base(15.3);
         hw.free_disk_bytes = Some(c.default_model().size_bytes + GIB - 1);
         let r = recommend(&hw, &c);
         assert_eq!(r.model_id, c.fallback_model().id);
@@ -521,9 +583,9 @@ mod tests {
     }
 
     #[test]
-    fn igpu_carve_out_does_not_add_to_effective_memory() {
+    fn igpu_carve_out_does_not_add_to_model_memory() {
         let c = catalog::load();
-        let mut hw = base(5.0);
+        let mut hw = base(7.4);
         hw.gpus = vec![gpu("AMD Radeon(TM) Graphics", GpuVendor::Amd, 4.0, 8.0)];
         assert!(hw.gpus[0].integrated);
         assert_eq!(recommend(&hw, &c).model_id, c.fallback_model().id);
@@ -533,12 +595,12 @@ mod tests {
     #[test]
     fn multi_gpu_uses_the_discrete_card() {
         let c = catalog::load();
-        let mut hw = base(3.0);
+        let mut hw = base(7.4);
         hw.gpus = vec![
             gpu("AMD Radeon(TM) Graphics", GpuVendor::Amd, 4.0, 8.0),
             gpu("NVIDIA GeForce RTX 3060", GpuVendor::Nvidia, 12.0, 8.0),
         ];
-        assert_eq!(effective_memory(&hw), gib(15.0));
+        assert_eq!(model_memory(&hw), gib(7.4) - OS_RESERVE + gib(12.0));
         assert_eq!(recommend(&hw, &c).model_id, c.default_model().id);
         let expected = "Your PC has an NVIDIA GeForce RTX 3060 with 12 GB of graphics memory, which is good for small and medium models.";
         assert_eq!(summary(&hw), expected);
@@ -547,21 +609,23 @@ mod tests {
     }
 
     #[test]
-    fn reason_never_quotes_a_figure_at_or_above_the_threshold() {
+    fn fallback_reason_quotes_the_same_memory_as_the_summary() {
         let c = catalog::load();
-        let r = recommend(&base(7.9), &c);
+        let hw = base(11.9);
+        let r = recommend(&hw, &c);
         assert_eq!(r.model_id, c.fallback_model().id);
-        assert!(r.reason.contains("about 7 GB"), "{}", r.reason);
-        assert!(!r.reason.contains("free memory"));
+        assert!(r.reason.contains("12 GB of memory"), "{}", r.reason);
+        assert!(summary(&hw).contains("12 GB of memory"));
+        assert!(!r.reason.contains("free memory") && !r.reason.contains("to use"));
     }
 
     #[test]
     fn unknown_disk_recommends_by_memory_only() {
         let c = catalog::load();
-        let mut hw = base(9.0);
+        let mut hw = base(15.3);
         hw.free_disk_bytes = None;
         assert_eq!(recommend(&hw, &c).model_id, c.default_model().id);
-        hw.available_ram_bytes = gib(5.0);
+        hw.total_ram_bytes = gib(7.4);
         let r = recommend(&hw, &c);
         assert_eq!(r.model_id, c.fallback_model().id);
         assert!(!r.reason.contains("space"), "{}", r.reason);
@@ -570,7 +634,7 @@ mod tests {
     #[test]
     fn fallback_size_is_checked_against_disk_too() {
         let c = catalog::load();
-        let mut hw = base(5.0);
+        let mut hw = base(7.4);
         hw.free_disk_bytes = Some(GIB / 2);
         let r = recommend(&hw, &c);
         assert_eq!(r.model_id, c.fallback_model().id);

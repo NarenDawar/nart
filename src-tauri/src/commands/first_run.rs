@@ -85,12 +85,10 @@ pub fn status(state: &AppState) -> AppStatus {
     };
     match state.open_state() {
         OpenState::KeyMissing => plain(AppStatusKind::KeyMissing),
-        OpenState::Failed(m) => AppStatus {
+        // The raw reason is in the log (see `AppState::try_open`), not here.
+        OpenState::Failed(_) => AppStatus {
             kind: AppStatusKind::CannotOpen,
-            message: Some(format!(
-                "{} could not open your notebook. Close it and open it again. If this keeps happening, restart the computer. ({m})",
-                crate::brand::APP_NAME
-            )),
+            message: Some(MSG_CANNOT_OPEN.into()),
         },
         OpenState::NotOpened => AppStatus {
             kind: AppStatusKind::CannotOpen,
@@ -113,11 +111,25 @@ pub fn status(state: &AppState) -> AppStatus {
     }
 }
 
+/// Shown when the notebook could not be opened for a reason other than a
+/// missing key (another program holds the file, a disk error, damage).
+pub const MSG_CANNOT_OPEN: &str = "Your notebook could not be opened just now. Another program may be using its file. Try again in a moment. If it still won't open, close every window of the app and open it again.";
+
+/// `status`, but a failed open is tried again first, so "Try again" on the
+/// screen really retries.
+pub fn refresh_status(state: &AppState) -> AppStatus {
+    if matches!(state.open_state(), OpenState::Failed(_)) {
+        state.try_open();
+    }
+    status(state)
+}
+
 /// What to show at launch: the recovery screen, first run, or the chat.
+/// After a failed open it tries to open the notebook again.
 #[tauri::command]
 #[specta::specta]
 pub fn app_status(state: State<'_, AppState>) -> AppStatus {
-    status(&state)
+    refresh_status(&state)
 }
 
 // -------------------------------------------------------------- hardware
@@ -403,6 +415,38 @@ pub async fn start_model_download(
     Ok(())
 }
 
+/// Deletes the unfinished `.part` file of `model`, if any.
+pub fn discard_partial(model: &CatalogModel, models_dir: &Path) -> Result<()> {
+    match std::fs::remove_file(models_dir.join(&model.file).with_extension("part")) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Throws away a paused or failed download (the user chose another model),
+/// so no large unfinished file is left behind. Refused while it runs.
+#[tauri::command]
+#[specta::specta]
+pub fn discard_partial_download(state: State<'_, AppState>, model_id: String) -> Result<()> {
+    let catalog = catalog::load();
+    let model = catalog
+        .get(&model_id)
+        .ok_or_else(|| AppError::Invalid("That model is not in the list.".into()))?;
+    let running = state
+        .download
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|t| !t.is_cancelled());
+    if running {
+        return Err(AppError::Invalid(
+            "The download is still running. Pause it first.".into(),
+        ));
+    }
+    discard_partial(model, &state.models_dir()?)
+}
+
 /// Pauses the download. The part already on disk is kept; starting the
 /// download again picks up from there.
 #[tauri::command]
@@ -617,34 +661,81 @@ pub fn retry_engine(app: AppHandle) {
 
 // ----------------------------------------------------------- calibration
 
+/// One cancellable job at a time. Starting a new one cancels the old one
+/// (React StrictMode runs effects twice in development), and a job clears
+/// only its own token when it ends.
+#[derive(Default)]
+pub struct TokenSlot {
+    next: std::sync::atomic::AtomicU64,
+    current: std::sync::Mutex<Option<(u64, CancellationToken)>>,
+}
+
+impl TokenSlot {
+    pub fn begin(&self) -> (u64, CancellationToken) {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let token = CancellationToken::new();
+        let old = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace((id, token.clone()));
+        if let Some((_, t)) = old {
+            t.cancel();
+        }
+        (id, token)
+    }
+
+    pub fn end(&self, id: u64) {
+        let mut g = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if g.as_ref().is_some_and(|(cur, _)| *cur == id) {
+            *g = None;
+        }
+    }
+
+    pub fn cancel(&self) {
+        if let Some((_, t)) = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            t.cancel();
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+}
+
 /// Loads the default model if needed, then times a short reply (about
 /// 10 s). `cancel_calibration` skips it; the model keeps loading.
 #[tauri::command]
 #[specta::specta]
 pub async fn run_calibration(app: AppHandle, state: State<'_, AppState>) -> Result<Calibration> {
-    let cancel = CancellationToken::new();
-    *state.calibration.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+    let (id, cancel) = state.calibration.begin();
     start_engine(app.clone());
-    let cpu_only = state.engine_slot.wait_ready(&cancel).await?;
-    let engine = state.engine()?;
-    let mut c = calibrate::run(&*engine, cancel).await?;
-    c.cpu_only = cpu_only;
-    settings::set(&*state.store()?, CALIBRATION, &c)?;
-    Ok(c)
+    let r = async {
+        let cpu_only = state.engine_slot.wait_ready(&cancel).await?;
+        let engine = state.engine()?;
+        let mut c = calibrate::run(&*engine, cancel).await?;
+        c.cpu_only = cpu_only;
+        settings::set(&*state.store()?, CALIBRATION, &c)?;
+        Ok(c)
+    }
+    .await;
+    state.calibration.end(id);
+    r
 }
 
 /// Skips the speed check.
 #[tauri::command]
 #[specta::specta]
 pub fn cancel_calibration(state: State<'_, AppState>) {
-    if let Some(t) = state
-        .calibration
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
-    {
-        t.cancel();
-    }
+    state.calibration.cancel();
 }
 
 // ------------------------------------------------------------ key loss
@@ -684,6 +775,9 @@ pub fn start_fresh(dir: &Path, keys: &dyn KeySource, catalog: &Catalog) -> Resul
     }
 }
 
+/// Shown when the locked notebook could not be replaced.
+pub const MSG_RESET_FAILED: &str = "The locked notebook could not be deleted. Close every other window of the app, then try again.";
+
 /// "Start fresh" on the key-missing screen. `confirmation` must be RESET.
 /// Downloaded models are kept.
 #[tauri::command]
@@ -705,7 +799,11 @@ pub fn reset_after_key_loss(
     }
     let dir: PathBuf = state.data_dir()?.to_path_buf();
     let keys = state.keys()?;
-    let store = start_fresh(&dir, &*keys, &catalog::load())?;
+    let store = start_fresh(&dir, &*keys, &catalog::load()).map_err(|e| {
+        // The detail is for the log; the screen gets plain words.
+        eprintln!("start fresh failed: {e}");
+        AppError::Io(MSG_RESET_FAILED.into())
+    })?;
     state.set_store(Arc::new(store))?;
     if status(&state).kind == AppStatusKind::Ready {
         start_engine(app);
@@ -848,10 +946,58 @@ mod tests {
         assert_eq!(status(&s).kind, AppStatusKind::NeedsSetup);
 
         let s = AppState::default();
-        s.set_open_state(OpenState::Failed("disk error".into()));
+        s.set_open_state(OpenState::Failed(
+            "Error code 26: file is not a database".into(),
+        ));
         let st = status(&s);
         assert_eq!(st.kind, AppStatusKind::CannotOpen);
-        assert!(st.message.unwrap().contains("open it again"));
+        let m = st.message.unwrap();
+        assert!(m.contains("Try again"), "{m}");
+        assert!(!m.contains("Error code") && !m.contains("database") && !m.contains('('));
+        assert!(!m.contains("restart the computer"), "{m}");
+    }
+
+    #[test]
+    fn try_again_after_a_failed_open_really_opens() {
+        let d = tempfile::tempdir().unwrap();
+        let s = AppState::default();
+        s.set_location(d.path().to_path_buf(), Arc::new(MemoryKeySource::default()));
+        s.set_open_state(OpenState::Failed("the file was in use".into()));
+        assert_eq!(status(&s).kind, AppStatusKind::CannotOpen);
+        assert_eq!(refresh_status(&s).kind, AppStatusKind::NeedsSetup);
+        assert!(s.store().is_ok());
+    }
+
+    #[test]
+    fn a_new_calibration_cancels_the_old_one_and_clears_its_own_token() {
+        let slot = TokenSlot::default();
+        let (a, ta) = slot.begin();
+        let (b, tb) = slot.begin();
+        assert!(
+            ta.is_cancelled(),
+            "the first run is cancelled by the second"
+        );
+        assert!(!tb.is_cancelled());
+        slot.end(a); // the old run ending must not clear the new one
+        assert!(slot.is_active());
+        slot.end(b);
+        assert!(!slot.is_active());
+        let (_, tc) = slot.begin();
+        slot.cancel();
+        assert!(tc.is_cancelled());
+        assert!(!slot.is_active());
+    }
+
+    #[test]
+    fn choosing_another_model_deletes_the_partial_file() {
+        let d = tempfile::tempdir().unwrap();
+        let m = catalog::load().default_model().clone();
+        let part = d.path().join(&m.file).with_extension("part");
+        std::fs::write(&part, [1u8; 100]).unwrap();
+        discard_partial(&m, d.path()).unwrap();
+        assert!(!part.exists());
+        // Nothing there is fine too.
+        discard_partial(&m, d.path()).unwrap();
     }
 
     #[test]

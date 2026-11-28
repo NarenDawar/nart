@@ -4,7 +4,7 @@ import { Icon } from "../../../icons";
 export function Welcome({ onNext }: { onNext: () => void }) {
   return (
     <section className="setup-step" aria-labelledby="welcome-title">
-      <h1 id="welcome-title" className="setup-step__title">
+      <h1 id="welcome-title" className="setup-step__title" tabIndex={-1}>
         Welcome to {APP_NAME}
       </h1>
       <p className="setup-step__lead">

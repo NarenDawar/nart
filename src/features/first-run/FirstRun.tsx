@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { APP_NAME } from "../../brand";
 import { StatusBar } from "../../app/StatusBar";
 import type { ModelCard } from "../../ipc/bindings";
@@ -24,10 +24,13 @@ const STEPS: { id: Step; label: string }[] = [
 export function SetupFrame({
   steps,
   online = false,
+  announce = "",
   children,
 }: {
   steps?: ReactNode;
   online?: boolean;
+  /** Read out politely by screen readers; not shown. */
+  announce?: string;
   children: ReactNode;
 }) {
   return (
@@ -40,6 +43,9 @@ export function SetupFrame({
       <main className="setup__main">
         <div className="setup__page">{children}</div>
       </main>
+      <p id="setup-announce" className="visually-hidden" aria-live="polite">
+        {announce}
+      </p>
     </div>
   );
 }
@@ -59,7 +65,20 @@ export function FirstRun({ onDone, initialStep = "welcome" }: FirstRunProps) {
   const [step, setStep] = useState<Step>(initialStep);
   const [model, setModel] = useState<ModelCard | null>(null);
   const [online, setOnline] = useState(false);
+  const [announce, setAnnounce] = useState("");
+  const page = useRef<HTMLDivElement>(null);
+  const first = useRef(true);
   const current = STEPS.findIndex((s) => s.id === step);
+
+  // Each step's button unmounts when clicked, so move focus to the new
+  // step's heading (not on the very first screen).
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    page.current?.querySelector<HTMLElement>("h1")?.focus();
+  }, [step]);
 
   const steps = (
     <ol className="setup__steps" aria-label="Setup">
@@ -101,8 +120,10 @@ export function FirstRun({ onDone, initialStep = "welcome" }: FirstRunProps) {
         <Download
           model={model}
           onOnline={setOnline}
+          onAnnounce={setAnnounce}
           onDone={() => {
             setOnline(false);
+            setAnnounce("Download finished.");
             setStep("updates");
           }}
           onBack={() => {
@@ -127,8 +148,8 @@ export function FirstRun({ onDone, initialStep = "welcome" }: FirstRunProps) {
   }
 
   return (
-    <SetupFrame steps={steps} online={online}>
-      {body}
+    <SetupFrame steps={steps} online={online} announce={announce}>
+      <div ref={page}>{body}</div>
     </SetupFrame>
   );
 }

@@ -38,7 +38,7 @@ export function Hardware({ onPick }: { onPick: (m: ModelCard) => void }) {
 
   return (
     <section className="setup-step" aria-labelledby="hw-title">
-      <h1 id="hw-title" className="setup-step__title">
+      <h1 id="hw-title" className="setup-step__title" tabIndex={-1}>
         What this PC can run
       </h1>
       {error !== null ? (

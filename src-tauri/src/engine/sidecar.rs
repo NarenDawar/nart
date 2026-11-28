@@ -62,6 +62,19 @@ pub(crate) fn spawn_error(e: &std::io::Error) -> AppError {
     }
 }
 
+/// Every launch closed before printing a single line. Something stopped the
+/// program from outside; antivirus software is by far the likeliest cause.
+pub fn msg_engine_silent() -> String {
+    let app = crate::brand::APP_NAME;
+    format!(
+        "The part of {app} that runs models closed as soon as it started, before it could say why. Antivirus software is the most likely cause. Open your antivirus, allow the file named llama-server from the {app} folder, then try again."
+    )
+}
+
+fn is_silent_exit(e: &AppError) -> bool {
+    matches!(e, AppError::EngineUnavailable(m) if *m == msg_engine_silent())
+}
+
 /// Starts with every layer on the graphics chip and, if that start fails,
 /// tries once more on the processor only. Returns the started value and
 /// whether it is running on the processor. A blocked or missing engine is
@@ -74,7 +87,14 @@ where
     match start(DEFAULT_GPU_LAYERS).await {
         Ok(v) => Ok((v, false)),
         Err(e @ (AppError::EngineBlocked(_) | AppError::Cancelled)) => Err(e),
-        Err(_) => start(CPU_ONLY_LAYERS).await.map(|v| (v, true)),
+        Err(first) => match start(CPU_ONLY_LAYERS).await {
+            Ok(v) => Ok((v, true)),
+            // Both starts were stopped from outside before printing anything.
+            Err(e) if is_silent_exit(&first) && is_silent_exit(&e) => {
+                Err(AppError::EngineBlocked(msg_engine_silent()))
+            }
+            Err(e) => Err(e),
+        },
     }
 }
 /// How long a (re)start may take for the model to load.
@@ -155,6 +175,31 @@ pub(crate) trait Proc: Send {
     /// `Some(description)` once the process has exited.
     fn exit_status(&mut self) -> Option<String>;
     fn kill(&mut self);
+    /// Whether the process printed anything since it was spawned.
+    fn had_output(&self) -> bool {
+        true
+    }
+}
+
+/// The real server process and whether any line came out of it.
+struct ServerProc {
+    child: Child,
+    output: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Proc for ServerProc {
+    fn pid(&self) -> Option<u32> {
+        self.child.pid()
+    }
+    fn exit_status(&mut self) -> Option<String> {
+        self.child.exit_status()
+    }
+    fn kill(&mut self) {
+        Proc::kill(&mut self.child);
+    }
+    fn had_output(&self) -> bool {
+        self.output.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl Proc for Child {
@@ -209,16 +254,19 @@ impl Launcher for ServerLauncher {
             child.stdout.take().map(|s| Box::new(s) as _),
             child.stderr.take().map(|s| Box::new(s) as _),
         ];
+        let output = Arc::new(std::sync::atomic::AtomicBool::new(false));
         for pipe in pipes.into_iter().flatten() {
             let log = log.clone();
+            let output = output.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(pipe).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    output.store(true, std::sync::atomic::Ordering::SeqCst);
                     push_log(&log, line);
                 }
             });
         }
-        Ok(Box::new(child))
+        Ok(Box::new(ServerProc { child, output }))
     }
 
     async fn healthy(&self, engine: &LlamaEngine) -> bool {
@@ -309,6 +357,11 @@ impl Shared {
         }
     }
 
+    fn child_had_output(&self) -> bool {
+        let g = self.inner.lock().unwrap();
+        g.child.as_ref().is_none_or(|c| c.had_output())
+    }
+
     fn stop(&self) {
         let mut g = self.inner.lock().unwrap();
         g.stopped = true;
@@ -332,6 +385,10 @@ enum LaunchFail {
     Stopped,
     /// The child exited before it was ready.
     Exited(AppError),
+    /// The child exited before it was ready without printing anything:
+    /// stopped from outside (antivirus). Launching again would only trigger
+    /// the same block, so this is never retried at the same setting.
+    Silent,
     /// Could not spawn, or the model took too long to load.
     Other(AppError),
 }
@@ -355,11 +412,17 @@ async fn launch_once(shared: &Shared) -> std::result::Result<(), LaunchFail> {
             return Err(LaunchFail::Stopped);
         }
         if let Some(code) = shared.child_exited() {
+            // Give the pipe readers a moment to pick up the last lines.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let spoke = shared.child_had_output();
             shared.kill_child();
             push_log(
                 shared.engine.log(),
                 format!("engine exited while loading: {code}"),
             );
+            if !spoke {
+                return Err(LaunchFail::Silent);
+            }
             return Err(LaunchFail::Exited(AppError::EngineUnavailable(
                 "The model closed while loading. The model file may be damaged or too big for this PC. Try downloading it again or pick a smaller model.".into(),
             )));
@@ -464,6 +527,10 @@ impl Supervisor {
                     shared.give_up();
                     return Err(e);
                 }
+                Err(LaunchFail::Silent) => {
+                    shared.give_up();
+                    return Err(AppError::EngineUnavailable(msg_engine_silent()));
+                }
                 Err(LaunchFail::Stopped) => {
                     shared.give_up();
                     return Err(AppError::EngineUnavailable(MSG_GAVE_UP.into()));
@@ -543,6 +610,8 @@ async fn watch(shared: Arc<Shared>) {
                 Err(LaunchFail::Exited(_)) | Err(LaunchFail::Other(_)) => {
                     give_up = policy.launch_failed();
                 }
+                // Stopped from outside: relaunching would trigger it again.
+                Err(LaunchFail::Silent) => give_up = true,
             }
         }
         if give_up {
@@ -733,6 +802,45 @@ mod tests {
         assert!(matches!(r, Err(AppError::EngineUnavailable(m)) if m == "failed at 0"));
     }
 
+    /// Antivirus kills every launch before it prints anything: one graphics
+    /// launch, one processor launch, then a plain message naming antivirus.
+    #[tokio::test]
+    async fn silent_exits_stop_after_the_processor_try_and_name_antivirus() {
+        let gpu = FakeLauncher::new(&[Plan::SilentExit, Plan::Healthy]);
+        let cpu = FakeLauncher::new(&[Plan::SilentExit, Plan::Healthy]);
+        let r = with_cpu_fallback(|layers| {
+            let l: Arc<dyn Launcher> = if layers == CPU_ONLY_LAYERS {
+                cpu.clone()
+            } else {
+                gpu.clone()
+            };
+            Supervisor::start_with_launcher(l, engine())
+        })
+        .await;
+        let Err(AppError::EngineBlocked(m)) = r else {
+            panic!("expected EngineBlocked");
+        };
+        assert!(m.contains("Antivirus"), "{m}");
+        assert!(m.contains("try again"), "{m}");
+        assert_eq!(gpu.count(), 1);
+        assert_eq!(cpu.count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_silent_death_after_ready_is_not_relaunched() {
+        let l = FakeLauncher::new(&[Plan::Healthy, Plan::SilentExit, Plan::Healthy]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        l.crash_latest();
+        wait_for("give up", || {
+            sup.engine().state() == EngineState::Unavailable
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(l.count(), 2);
+    }
+
     /// The supervisor path end to end: the graphics launches exit while
     /// loading (twice, with the built-in retry), the processor launch works.
     #[tokio::test]
@@ -761,6 +869,8 @@ mod tests {
     enum Plan {
         Healthy,
         ExitBeforeReady,
+        /// Exits before ready without printing anything (antivirus kill).
+        SilentExit,
         /// Healthy only once the test opens the gate.
         Gated,
     }
@@ -771,7 +881,7 @@ mod tests {
         killed: AtomicBool,
     }
 
-    struct FakeProc(Arc<ProcState>);
+    struct FakeProc(Arc<ProcState>, bool);
 
     impl Proc for FakeProc {
         fn pid(&self) -> Option<u32> {
@@ -786,6 +896,9 @@ mod tests {
         fn kill(&mut self) {
             self.0.killed.store(true, Ordering::SeqCst);
             self.0.exited.store(true, Ordering::SeqCst);
+        }
+        fn had_output(&self) -> bool {
+            self.1
         }
     }
 
@@ -827,14 +940,14 @@ mod tests {
                 .unwrap_or(Plan::Healthy);
             let st = Arc::new(ProcState::default());
             self.spawned.lock().unwrap().push((plan, st.clone()));
-            Ok(Box::new(FakeProc(st)))
+            Ok(Box::new(FakeProc(st, !matches!(plan, Plan::SilentExit))))
         }
         async fn healthy(&self, _engine: &LlamaEngine) -> bool {
             let s = self.spawned.lock().unwrap();
             let (plan, st) = s.last().unwrap();
             match plan {
                 Plan::Healthy => true,
-                Plan::ExitBeforeReady => {
+                Plan::ExitBeforeReady | Plan::SilentExit => {
                     st.exited.store(true, Ordering::SeqCst);
                     false
                 }

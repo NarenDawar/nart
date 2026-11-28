@@ -49,7 +49,10 @@ export const commands = {
 	renameConversation: (conversationId: ConversationId, title: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("rename_conversation", { conversationId, title }, options),
 	/**  Delete a page and everything on it. This cannot be undone. */
 	deleteConversation: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_conversation", { conversationId }, options),
-	/**  What to show at launch: the recovery screen, first run, or the chat. */
+	/**
+	 *  What to show at launch: the recovery screen, first run, or the chat.
+	 *  After a failed open it tries to open the notebook again.
+	 */
 	appStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AppStatus>("app_status", undefined, options),
 	/**  Reads this PC's hardware and suggests a model. */
 	hardwareReport: (options?: InvokeOptions) => __TAURI_INVOKE<HardwareView>("hardware_report", undefined, options),
@@ -86,6 +89,11 @@ export const commands = {
 	 *  Downloaded models are kept.
 	 */
 	resetAfterKeyLoss: (confirmation: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset_after_key_loss", { confirmation }, options),
+	/**
+	 *  Throws away a paused or failed download (the user chose another model),
+	 *  so no large unfinished file is left behind. Refused while it runs.
+	 */
+	discardPartialDownload: (modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_partial_download", { modelId }, options),
 };
 
 /** Events */

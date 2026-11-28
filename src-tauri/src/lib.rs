@@ -69,7 +69,7 @@ pub struct AppState {
     /// The model download in progress, if any (cancel = pause).
     pub download: Mutex<Option<CancellationToken>>,
     /// The speed check in progress, if any (cancel = skip).
-    pub calibration: Mutex<Option<CancellationToken>>,
+    pub calibration: commands::first_run::TokenSlot,
 }
 
 impl AppState {
@@ -129,6 +129,30 @@ impl AppState {
             .ok_or_else(|| AppError::KeyStore("not set up yet".into()))
     }
 
+    /// Opens the database at the recorded location, or tries again after a
+    /// failure. A missing key leads to `KeyMissing` and touches nothing. The
+    /// raw reason for a failure goes to the log; the screen gets plain words.
+    pub fn try_open(&self) {
+        let (Ok(dir), Ok(keys)) = (self.data_dir().map(Path::to_path_buf), self.keys()) else {
+            eprintln!("database could not be opened: the data folder is unknown");
+            self.set_open_state(OpenState::Failed("the data folder is unknown".into()));
+            return;
+        };
+        match Store::open_or_create(&dir, &*keys) {
+            Ok(store::OpenOutcome::Opened(s)) => {
+                if let Err(e) = self.set_store(Arc::new(s)) {
+                    eprintln!("network setup failed: {e}");
+                    self.set_open_state(OpenState::Failed(e.to_string()));
+                }
+            }
+            Ok(store::OpenOutcome::KeyMissing) => self.set_open_state(OpenState::KeyMissing),
+            Err(e) => {
+                eprintln!("database could not be opened: {e}");
+                self.set_open_state(OpenState::Failed(e.to_string()));
+            }
+        }
+    }
+
     /// Downloaded model files live here, next to the database.
     pub fn models_dir(&self) -> Result<PathBuf> {
         Ok(self.data_dir()?.join("models"))
@@ -184,6 +208,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             first_run::engine_status,
             first_run::retry_engine,
             first_run::reset_after_key_loss,
+            first_run::discard_partial_download,
         ])
         .events(tauri_specta::collect_events![ChatStream, SetupDownload])
         .dangerously_cast_bigints_to_number()
@@ -216,16 +241,8 @@ fn open_store(app: &tauri::App, state: &AppState) {
         ));
         return;
     };
-    state.set_location(dir.clone(), keys.clone());
-    match Store::open_or_create(&dir, &*keys) {
-        Ok(store::OpenOutcome::Opened(s)) => {
-            if let Err(e) = state.set_store(Arc::new(s)) {
-                state.set_open_state(OpenState::Failed(e.to_string()));
-            }
-        }
-        Ok(store::OpenOutcome::KeyMissing) => state.set_open_state(OpenState::KeyMissing),
-        Err(e) => state.set_open_state(OpenState::Failed(e.to_string())),
-    }
+    state.set_location(dir, keys);
+    state.try_open();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
