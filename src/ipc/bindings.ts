@@ -94,11 +94,29 @@ export const commands = {
 	 *  so no large unfinished file is left behind. Refused while it runs.
 	 */
 	discardPartialDownload: (modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_partial_download", { modelId }, options),
+	/**  Everything the Settings page shows. */
+	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<SettingsView>("get_settings", undefined, options),
+	/**  Saves the changed settings and returns all of them as saved. */
+	updateSettings: (patch: SettingsPatch, options?: InvokeOptions) => __TAURI_INVOKE<SettingsView>("update_settings", { patch }, options),
+	/**  Requests the app has made, newest first. */
+	networkLog: (limit: number, options?: InvokeOptions) => __TAURI_INVOKE<NetLogEntry[]>("network_log", { limit }, options),
+	/**  Saves one page to the file picked in the save dialog. */
+	exportConversation: (id: ConversationId, format: ExportFormat, dest: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_conversation", { id, format, dest }, options),
+	/**  Saves every page, one file each, in a new folder inside the folder picked. */
+	exportAll: (format: ExportFormat, destDir: string, options?: InvokeOptions) => __TAURI_INVOKE<ExportAllResult>("export_all", { format, destDir }, options),
+	/**
+	 *  Deletes every page and the encryption key, and the downloaded models too
+	 *  when `also_models`. This cannot be undone. Afterwards the app shows what
+	 *  it shows at launch: first run when no model is installed, or the empty
+	 *  notebook when the kept models were registered again.
+	 */
+	deleteAllData: (alsoModels: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_all_data", { alsoModels }, options),
 };
 
 /** Events */
 export const events = {
 	chatStream: makeEvent<ChatStream, ChatStream>("chat://stream"),
+	netActivity: makeEvent<NetActivityEvent, NetActivityEvent>("net://activity"),
 	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
 };
 
@@ -221,6 +239,14 @@ export type EngineStatus = {
 	blocked: boolean,
 };
 
+export type ExportAllResult = {
+	/**  The new folder the files were written to. */
+	folder: string,
+	count: number,
+};
+
+export type ExportFormat = "markdown" | "json";
+
 export type HardwareView = {
 	/**  One plain sentence about this PC. */
 	summary: string,
@@ -273,11 +299,41 @@ export type ModelCard = {
 	paramsB: number | null,
 };
 
+/**
+ *  The `net://activity` event: how many requests are in flight right now, and
+ *  which one just started or finished. `active` 0 means nothing is leaving
+ *  this computer.
+ */
+export type NetActivityEvent = {
+	active: number,
+	host: string | null,
+	/**  For a request that started: why, in plain words. */
+	purpose: string | null,
+};
+
+/**
+ *  One outbound request, recorded by `net::NetDoor`.
+ *  `status` is the HTTP status, or 0 when no response arrived. Only the host
+ *  is stored, never a full address, so no query string can end up here.
+ */
+export type NetLogEntry = {
+	/**  Milliseconds since the Unix epoch. */
+	at: number,
+	host: string,
+	purpose: string,
+	method: string,
+	bytesIn: number,
+	bytesOut: number,
+	status: number,
+};
+
 /**  Room on a page for the next message (see `AttachmentInfo`). */
 export type PageRoom = {
 	room: number,
 	limit: number,
 };
+
+export type ReadingWidth = "narrow" | "medium" | "wide";
 
 export type Recommendation = {
 	modelId: string,
@@ -291,6 +347,29 @@ export type SendResult = {
 	conversationId: ConversationId,
 	userMessageId: MessageId,
 	assistantMessageId: MessageId,
+};
+
+/**
+ *  What to change. A null field is left as it is.
+ *  `context_override`: 0 goes back to automatic; otherwise the size in tokens.
+ */
+export type SettingsPatch = {
+	theme: ThemeChoice | null,
+	textSize: TextSize | null,
+	readingWidth: ReadingWidth | null,
+	updateChecks: boolean | null,
+	showAdvanced: boolean | null,
+	contextOverride: number | null,
+};
+
+export type SettingsView = {
+	theme: ThemeChoice,
+	textSize: TextSize,
+	readingWidth: ReadingWidth,
+	updateChecks: boolean,
+	showAdvanced: boolean,
+	/**  The context size asked for in Settings, or null for automatic. */
+	contextOverride: number | null,
 };
 
 /**  The `setup://download` event. */
@@ -331,6 +410,12 @@ export type StreamKind =
 "warning" | 
 /**  The conversation got its title; `text` is the title. */
 "title";
+
+export type TextSize = "small" | "medium" | "large";
+
+export type ThemeChoice = "light" | "dark" | 
+/**  Follow the operating system. */
+"system";
 
 export type Thread = {
 	conversationId: ConversationId,

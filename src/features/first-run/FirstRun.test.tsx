@@ -5,6 +5,7 @@ import type { HardwareView, SetupDownload } from "../../ipc/bindings";
 // A fake event bus in place of Tauri's `setup://download`.
 const bus = vi.hoisted(() => ({
   download: null as null | ((e: { payload: unknown }) => void),
+  net: null as null | ((e: { payload: unknown }) => void),
 }));
 
 vi.mock("../../ipc/bindings", () => ({
@@ -24,8 +25,15 @@ vi.mock("../../ipc/bindings", () => ({
     listConversations: vi.fn(),
     getThread: vi.fn(),
     pageRoom: vi.fn(),
+    getSettings: vi.fn(),
   },
   events: {
+    netActivity: {
+      listen: vi.fn((cb: (e: { payload: unknown }) => void) => {
+        bus.net = cb;
+        return Promise.resolve(() => undefined);
+      }),
+    },
     setupDownload: {
       listen: vi.fn((cb: (e: { payload: unknown }) => void) => {
         bus.download = cb;
@@ -109,6 +117,14 @@ beforeEach(() => {
   vi.mocked(commands.listConversations).mockResolvedValue([]);
   vi.mocked(commands.discardPartialDownload).mockResolvedValue(null);
   vi.mocked(commands.pageRoom).mockResolvedValue({ room: 3000, limit: 3000 });
+  vi.mocked(commands.getSettings).mockResolvedValue({
+    theme: "system",
+    textSize: "medium",
+    readingWidth: "medium",
+    updateChecks: false,
+    showAdvanced: false,
+    contextOverride: null,
+  });
 });
 
 test("welcome says everything stays on this computer", async () => {

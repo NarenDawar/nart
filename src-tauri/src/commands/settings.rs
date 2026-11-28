@@ -1,0 +1,275 @@
+//! The Settings page's values: appearance, update checks, and the advanced
+//! context size. Each is one row in the settings table.
+//!
+//! Settings keys: `theme`, `text_size`, `reading_width`, `show_advanced`,
+//! `context_override` (a token count), and `update_checks` (owned by
+//! `first_run`, shared here). A stored value that can no longer be read is
+//! treated as unset, so a damaged row never locks the page.
+
+use crate::AppState;
+use crate::commands::first_run::{set_update_checks_enabled, update_checks_enabled};
+use crate::engine::context::{MAX_CONTEXT_OVERRIDE, MIN_CONTEXT_OVERRIDE};
+use crate::error::{AppError, Result};
+use crate::store::{Store, settings};
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+pub const THEME: &str = "theme";
+pub const TEXT_SIZE: &str = "text_size";
+pub const READING_WIDTH: &str = "reading_width";
+pub const SHOW_ADVANCED: &str = "show_advanced";
+pub const CONTEXT_OVERRIDE: &str = "context_override";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    Light,
+    Dark,
+    /// Follow the operating system.
+    #[default]
+    System,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingWidth {
+    Narrow,
+    #[default]
+    Medium,
+    Wide,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    pub theme: ThemeChoice,
+    pub text_size: TextSize,
+    pub reading_width: ReadingWidth,
+    pub update_checks: bool,
+    pub show_advanced: bool,
+    /// The context size asked for in Settings, or null for automatic.
+    pub context_override: Option<u32>,
+}
+
+/// What to change. A null field is left as it is.
+/// `context_override`: 0 goes back to automatic; otherwise the size in tokens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsPatch {
+    pub theme: Option<ThemeChoice>,
+    pub text_size: Option<TextSize>,
+    pub reading_width: Option<ReadingWidth>,
+    pub update_checks: Option<bool>,
+    pub show_advanced: Option<bool>,
+    pub context_override: Option<u32>,
+}
+
+pub fn msg_bad_context() -> String {
+    format!(
+        "Context size must be between {MIN_CONTEXT_OVERRIDE} and {MAX_CONTEXT_OVERRIDE} tokens. Enter a number in that range, or choose automatic."
+    )
+}
+
+/// The stored size for the engine to use at its next start, if one is set.
+pub fn context_override(store: &Store) -> Option<u32> {
+    settings::get::<u32>(store, CONTEXT_OVERRIDE)
+        .ok()
+        .flatten()
+        .filter(|n| (MIN_CONTEXT_OVERRIDE..=MAX_CONTEXT_OVERRIDE).contains(n))
+}
+
+fn read<T: serde::de::DeserializeOwned + Default>(store: &Store, key: &str) -> T {
+    settings::get::<T>(store, key)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+pub fn get_view(store: &Store) -> Result<SettingsView> {
+    Ok(SettingsView {
+        theme: read(store, THEME),
+        text_size: read(store, TEXT_SIZE),
+        reading_width: read(store, READING_WIDTH),
+        update_checks: update_checks_enabled(store).unwrap_or(false),
+        show_advanced: read(store, SHOW_ADVANCED),
+        context_override: context_override(store),
+    })
+}
+
+/// Saves the fields that are set. Nothing is saved if any value is refused.
+pub fn apply_patch(store: &Store, patch: &SettingsPatch) -> Result<SettingsView> {
+    if let Some(n) = patch.context_override
+        && n != 0
+        && !(MIN_CONTEXT_OVERRIDE..=MAX_CONTEXT_OVERRIDE).contains(&n)
+    {
+        return Err(AppError::Invalid(msg_bad_context()));
+    }
+    if let Some(v) = patch.theme {
+        settings::set(store, THEME, &v)?;
+    }
+    if let Some(v) = patch.text_size {
+        settings::set(store, TEXT_SIZE, &v)?;
+    }
+    if let Some(v) = patch.reading_width {
+        settings::set(store, READING_WIDTH, &v)?;
+    }
+    if let Some(v) = patch.update_checks {
+        set_update_checks_enabled(store, v)?;
+    }
+    if let Some(v) = patch.show_advanced {
+        settings::set(store, SHOW_ADVANCED, &v)?;
+    }
+    match patch.context_override {
+        Some(0) => {
+            store
+                .conn()
+                .execute("DELETE FROM settings WHERE key = ?1", [CONTEXT_OVERRIDE])?;
+        }
+        Some(n) => settings::set(store, CONTEXT_OVERRIDE, &n)?,
+        None => {}
+    }
+    get_view(store)
+}
+
+/// Everything the Settings page shows.
+#[tauri::command]
+#[specta::specta]
+pub fn get_settings(state: State<'_, AppState>) -> Result<SettingsView> {
+    get_view(&*state.store()?)
+}
+
+/// Saves the changed settings and returns all of them as saved.
+#[tauri::command]
+#[specta::specta]
+pub fn update_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Result<SettingsView> {
+    apply_patch(&*state.store()?, &patch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testutil::fresh;
+
+    #[test]
+    fn a_new_notebook_has_the_plain_defaults() {
+        let (_d, _k, s) = fresh();
+        let v = get_view(&s).unwrap();
+        assert_eq!(
+            v,
+            SettingsView {
+                theme: ThemeChoice::System,
+                text_size: TextSize::Medium,
+                reading_width: ReadingWidth::Medium,
+                update_checks: false,
+                show_advanced: false,
+                context_override: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_patch_changes_only_the_fields_it_sets() {
+        let (_d, _k, s) = fresh();
+        let v = apply_patch(
+            &s,
+            &SettingsPatch {
+                theme: Some(ThemeChoice::Dark),
+                show_advanced: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(v.theme, ThemeChoice::Dark);
+        assert!(v.show_advanced);
+        assert_eq!(v.text_size, TextSize::Medium);
+        let v = apply_patch(
+            &s,
+            &SettingsPatch {
+                text_size: Some(TextSize::Large),
+                reading_width: Some(ReadingWidth::Narrow),
+                update_checks: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Earlier values are kept, and update checks share first run's key.
+        assert_eq!(v.theme, ThemeChoice::Dark);
+        assert_eq!(v.text_size, TextSize::Large);
+        assert_eq!(v.reading_width, ReadingWidth::Narrow);
+        assert!(v.update_checks);
+        assert!(update_checks_enabled(&s).unwrap());
+        // And it all comes back from a fresh read.
+        assert_eq!(get_view(&s).unwrap(), v);
+    }
+
+    #[test]
+    fn context_override_is_validated_stored_and_cleared() {
+        let (_d, _k, s) = fresh();
+        let set = |n| {
+            apply_patch(
+                &s,
+                &SettingsPatch {
+                    context_override: Some(n),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(set(16384).unwrap().context_override, Some(16384));
+        assert_eq!(context_override(&s), Some(16384));
+        for bad in [1, 2047, MAX_CONTEXT_OVERRIDE + 1] {
+            let e = set(bad).unwrap_err();
+            assert!(matches!(e, AppError::Invalid(m) if m == msg_bad_context()));
+        }
+        // A refused value changes nothing.
+        assert_eq!(context_override(&s), Some(16384));
+        assert_eq!(set(0).unwrap().context_override, None);
+        assert_eq!(context_override(&s), None);
+    }
+
+    #[test]
+    fn nothing_is_saved_when_a_value_is_refused() {
+        let (_d, _k, s) = fresh();
+        let r = apply_patch(
+            &s,
+            &SettingsPatch {
+                theme: Some(ThemeChoice::Dark),
+                context_override: Some(5),
+                ..Default::default()
+            },
+        );
+        assert!(r.is_err());
+        assert_eq!(get_view(&s).unwrap().theme, ThemeChoice::System);
+    }
+
+    #[test]
+    fn a_damaged_row_reads_as_unset() {
+        let (_d, _k, s) = fresh();
+        settings::set(&s, THEME, &"purple").unwrap();
+        settings::set(&s, CONTEXT_OVERRIDE, &12u32).unwrap();
+        let v = get_view(&s).unwrap();
+        assert_eq!(v.theme, ThemeChoice::System);
+        assert_eq!(v.context_override, None);
+    }
+
+    #[test]
+    fn the_patch_reads_the_names_the_interface_sends() {
+        let p: SettingsPatch = serde_json::from_str(
+            r#"{"theme":"dark","textSize":null,"readingWidth":"wide","updateChecks":null,"showAdvanced":true,"contextOverride":4096}"#,
+        )
+        .unwrap();
+        assert_eq!(p.theme, Some(ThemeChoice::Dark));
+        assert_eq!(p.reading_width, Some(ReadingWidth::Wide));
+        assert_eq!(p.show_advanced, Some(true));
+        assert_eq!(p.context_override, Some(4096));
+        assert_eq!(p.text_size, None);
+    }
+}

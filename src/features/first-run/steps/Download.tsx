@@ -14,14 +14,12 @@ interface Progress {
 interface DownloadProps {
   model: ModelCard;
   onDone: () => void;
-  /** True while bytes are coming in, for the status line. */
-  onOnline: (online: boolean) => void;
   onBack: () => void;
   /** Text for the page's polite live region (progress in 10% steps, phases). */
   onAnnounce: (text: string) => void;
 }
 
-export function Download({ model, onDone, onOnline, onBack, onAnnounce }: DownloadProps) {
+export function Download({ model, onDone, onBack, onAnnounce }: DownloadProps) {
   const [phase, setPhase] = useState<Phase>("starting");
   const [progress, setProgress] = useState<Progress>({
     downloaded: 0,
@@ -29,19 +27,17 @@ export function Download({ model, onDone, onOnline, onBack, onAnnounce }: Downlo
     bytesPerSec: 0,
   });
   const [message, setMessage] = useState<string | null>(null);
-  const handlers = useRef({ onDone, onOnline });
+  const handlers = useRef({ onDone });
   useEffect(() => {
-    handlers.current = { onDone, onOnline };
+    handlers.current = { onDone };
   });
 
   const start = useCallback(() => {
     setMessage(null);
     setPhase("running");
-    handlers.current.onOnline(true);
     commands.startModelDownload(model.id).catch((e: unknown) => {
       setMessage(errorText(e));
       setPhase("error");
-      handlers.current.onOnline(false);
     });
   }, [model.id]);
 
@@ -61,15 +57,12 @@ export function Download({ model, onDone, onOnline, onBack, onAnnounce }: Downlo
           break;
         case "paused":
           setPhase("paused");
-          handlers.current.onOnline(false);
           break;
         case "error":
           setMessage(p.message ?? "The download stopped. Try again.");
           setPhase("error");
-          handlers.current.onOnline(false);
           break;
         case "done":
-          handlers.current.onOnline(false);
           handlers.current.onDone();
           break;
       }

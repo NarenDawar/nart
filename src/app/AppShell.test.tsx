@@ -1,25 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import { AppShell } from "./AppShell";
 import { Sidebar } from "./Sidebar";
-import { StatusBar } from "./StatusBar";
 import { Icon } from "../icons";
 import { APP_NAME } from "../brand";
-
-test("status bar says on this computer only when idle", () => {
-  render(<StatusBar state="idle" />);
-  expect(screen.getByText("On this computer only")).toBeInTheDocument();
-});
-
-test("status bar says when the internet is in use", () => {
-  render(<StatusBar state="network" />);
-  expect(screen.getByText("Using the internet")).toBeInTheDocument();
-  expect(screen.queryByText("On this computer only")).not.toBeInTheDocument();
-});
-
-test("status bar announces changes politely", () => {
-  render(<StatusBar state="idle" />);
-  expect(screen.getByRole("status")).toHaveAttribute("aria-live", "polite");
-});
 
 test("app shell places the sidebar and main slots", () => {
   render(<AppShell sidebar={<p>side slot</p>} main={<p>main slot</p>} />);

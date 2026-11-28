@@ -108,6 +108,26 @@ impl Store {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Delete everything this store holds and start over with an empty
+    /// database and a new key, without replacing the `Store` itself (the
+    /// network door and running tasks keep their handle to it).
+    ///
+    /// The connection lock is held throughout, so nobody sees the stand-in.
+    /// The open file is closed first because Windows will not delete a file
+    /// that is open. If the new database cannot be created, the store stays
+    /// unusable (every call fails) and the error says so; the next launch
+    /// creates a fresh database.
+    pub fn reset(&self, dir: &Path, keys: &dyn KeySource) -> Result<()> {
+        let mut conn = self.conn();
+        *conn = Connection::open_in_memory()?;
+        Self::wipe(dir, keys)?;
+        let key = DbKey::generate()?;
+        keys.store(&key)?;
+        std::fs::create_dir_all(dir)?;
+        *conn = Self::open_connection(&db_path(dir), &key)?;
+        Ok(())
+    }
+
     /// Delete the database files and the stored key.
     pub fn wipe(dir: &Path, keys: &dyn KeySource) -> Result<()> {
         let base = db_path(dir);
@@ -263,6 +283,29 @@ mod tests {
         let m = get_message(&s, id).unwrap();
         assert_eq!(m.status, MessageStatus::Interrupted);
         assert_eq!(m.content, "partial");
+    }
+
+    #[test]
+    fn reset_replaces_the_database_and_the_key_in_place() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        let s = open(d.path(), &k);
+        let c = create_conversation(&s, "secret title", None).unwrap();
+        insert_message(&s, NewMessage::user(c, None, "secret text")).unwrap();
+        let old_key = k.load().unwrap().unwrap();
+
+        s.reset(d.path(), &k).unwrap();
+
+        // The same handle works and is empty.
+        assert!(list_conversations(&s, None).unwrap().is_empty());
+        create_conversation(&s, "after", None).unwrap();
+        // A different key now guards a different file.
+        assert_ne!(k.load().unwrap().unwrap(), old_key);
+        drop(s);
+        let bytes = std::fs::read(d.path().join(DB_FILE)).unwrap();
+        assert!(!bytes.windows(11).any(|w| w == b"secret text"));
+        let reopened = open(d.path(), &k);
+        assert_eq!(list_conversations(&reopened, None).unwrap().len(), 1);
     }
 
     #[test]

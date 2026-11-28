@@ -64,6 +64,8 @@ pub struct AppState {
     /// Set by the debug-only dev hook (`MOSS_DEV_MODEL`).
     pub dev_model: std::sync::atomic::AtomicBool,
     pub active_streams: Arc<ActiveStreams>,
+    /// Set once the network door's activity is being sent to the webview.
+    pub net_forwarder: std::sync::atomic::AtomicBool,
     /// Files picked for a message that has not been sent yet (memory only).
     pub pending: PendingAttachments,
     /// The model download in progress, if any (cancel = pause).
@@ -163,6 +165,14 @@ impl AppState {
         *self.supervisor.write().unwrap_or_else(|e| e.into_inner()) = sup;
     }
 
+    /// Removes and returns the running engine's supervisor, if any.
+    pub fn take_supervisor(&self) -> Option<Arc<Supervisor>> {
+        self.supervisor
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
     /// The running engine, or `EngineUnavailable` saying why there is none.
     pub fn engine(&self) -> Result<Arc<dyn Engine>> {
         let guard = self.supervisor.read().unwrap_or_else(|e| e.into_inner());
@@ -182,7 +192,7 @@ impl AppState {
 /// Integer ids are exported as `number`: they are SQLite row ids, far below
 /// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    use commands::{chat, conversations, first_run};
+    use commands::{chat, conversations, first_run, privacy, settings};
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             chat::send_message,
@@ -209,8 +219,18 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             first_run::retry_engine,
             first_run::reset_after_key_loss,
             first_run::discard_partial_download,
+            settings::get_settings,
+            settings::update_settings,
+            privacy::network_log,
+            privacy::export_conversation,
+            privacy::export_all,
+            privacy::delete_all_data,
         ])
-        .events(tauri_specta::collect_events![ChatStream, SetupDownload])
+        .events(tauri_specta::collect_events![
+            ChatStream,
+            SetupDownload,
+            privacy::NetActivityEvent
+        ])
         .dangerously_cast_bigints_to_number()
         // Every exported type is only ever sent from Rust, so one shape each.
         .disable_serde_phases()
@@ -258,6 +278,7 @@ pub fn run() {
             builder.mount_events(app);
             let state = app.state::<AppState>();
             open_store(app, &state);
+            commands::privacy::ensure_net_forwarder(app.handle(), &state);
             #[cfg(debug_assertions)]
             dev::start_dev_model(app.handle());
             // A model is already installed: load it now, in the background.

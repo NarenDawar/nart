@@ -9,6 +9,7 @@ use crate::error::{AppError, Result};
 use crate::store::network_log::{self, NetLogEntry};
 use crate::store::{Store, now_ms};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::broadcast;
 use url::Url;
 
@@ -41,6 +42,9 @@ pub struct NetDoor {
     client: reqwest::Client,
     store: Arc<Store>,
     events: broadcast::Sender<NetActivity>,
+    /// Requests in flight right now (a long body download counts until its
+    /// last byte). The status line reads this, so it never drifts.
+    active: Arc<AtomicU32>,
 }
 
 /// Sends `NetActivity::Finished` when dropped, so a long body download
@@ -48,10 +52,12 @@ pub struct NetDoor {
 pub struct ActivityGuard {
     host: String,
     events: broadcast::Sender<NetActivity>,
+    active: Arc<AtomicU32>,
 }
 
 impl Drop for ActivityGuard {
     fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::SeqCst);
         let _ = self.events.send(NetActivity::Finished {
             host: self.host.clone(),
         });
@@ -72,7 +78,13 @@ impl NetDoor {
             client,
             store,
             events,
+            active: Arc::new(AtomicU32::new(0)),
         })
+    }
+
+    /// How many requests are in flight right now.
+    pub fn active(&self) -> u32 {
+        self.active.load(Ordering::SeqCst)
     }
 
     pub fn activity(&self) -> broadcast::Receiver<NetActivity> {
@@ -98,14 +110,18 @@ impl NetDoor {
         let mut current = url.clone();
         for _ in 0..=MAX_REDIRECTS {
             let host = current.host_str().unwrap_or("unknown").to_string();
+            // Counted before the event goes out, so a listener that reads the
+            // count on `Started` never sees zero.
+            self.active.fetch_add(1, Ordering::SeqCst);
+            let guard = ActivityGuard {
+                host: host.clone(),
+                events: self.events.clone(),
+                active: self.active.clone(),
+            };
             let _ = self.events.send(NetActivity::Started {
                 host: host.clone(),
                 purpose,
             });
-            let guard = ActivityGuard {
-                host: host.clone(),
-                events: self.events.clone(),
-            };
             let mut req = self.client.get(current.clone());
             if let Some(from) = range_from {
                 req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
@@ -230,6 +246,31 @@ pub(crate) mod tests {
                 host: "127.0.0.1".into()
             }
         );
+    }
+
+    #[tokio::test]
+    async fn active_counts_a_request_until_its_guard_drops() {
+        let (_d, _s, door) = door();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/z");
+                then.status(200).body("ok");
+            })
+            .await;
+        let url = Url::parse(&server.url("/z")).unwrap();
+        assert_eq!(door.active(), 0);
+        let (_resp, guard) = door
+            .get_ranged(&url, Purpose::ModelDownload, None)
+            .await
+            .unwrap();
+        assert_eq!(door.active(), 1);
+        drop(guard);
+        assert_eq!(door.active(), 0);
+        // A failed request does not leave the count raised.
+        let dead = Url::parse("http://127.0.0.1:1/").unwrap();
+        assert!(door.get(&dead, Purpose::UpdateCheck).await.is_err());
+        assert_eq!(door.active(), 0);
     }
 
     #[tokio::test]

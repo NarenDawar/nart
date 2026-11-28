@@ -4,21 +4,32 @@ import { EngineNote } from "./app/EngineNote";
 import { Sidebar } from "./app/Sidebar";
 import { StatusBar } from "./app/StatusBar";
 import { APP_NAME } from "./brand";
+import { setAppearance } from "./app/appearance";
 import { ChatView } from "./features/chat/ChatView";
 import { ConversationList, useConversations } from "./features/conversations/ConversationList";
 import { FirstRun, SetupFrame } from "./features/first-run/FirstRun";
 import { KeyMissingScreen } from "./features/first-run/KeyMissingScreen";
+import { Settings } from "./features/settings/Settings";
 import { commands, type AppStatus, type ConversationId } from "./ipc/bindings";
 import { errorText } from "./ipc/errors";
 
-/** The notebook itself: page list on the left, the page in the middle. */
-function Notebook() {
+/** The notebook itself: page list on the left, the page (or Settings) in the middle. */
+function Notebook({ onDeleted }: { onDeleted: () => void }) {
   const pages = useConversations();
   const [selected, setSelected] = useState<ConversationId | null>(null);
+  const [inSettings, setInSettings] = useState(false);
   const refresh = pages.refresh;
 
-  const title =
-    selected === null ? "New page" : (pages.items.find((p) => p.id === selected)?.title ?? "");
+  // The saved appearance, in case the remembered one is out of date.
+  useEffect(() => {
+    commands.getSettings().then(setAppearance, () => undefined);
+  }, []);
+
+  const title = inSettings
+    ? "Settings"
+    : selected === null
+      ? "New page"
+      : (pages.items.find((p) => p.id === selected)?.title ?? "");
 
   return (
     <AppShell
@@ -26,6 +37,10 @@ function Notebook() {
         <Sidebar
           onNewPage={() => {
             setSelected(null);
+            setInSettings(false);
+          }}
+          onOpenSettings={() => {
+            setInSettings(true);
           }}
         >
           <ConversationList
@@ -34,8 +49,11 @@ function Notebook() {
             error={pages.error}
             search={pages.search}
             onSearch={pages.setSearch}
-            selectedId={selected}
-            onSelect={setSelected}
+            selectedId={inSettings ? null : selected}
+            onSelect={(id) => {
+              setSelected(id);
+              setInSettings(false);
+            }}
             onRename={pages.rename}
             onDelete={async (id) => {
               await pages.remove(id);
@@ -50,18 +68,22 @@ function Notebook() {
             {title}
           </h1>
           <EngineNote />
-          <StatusBar state="idle" />
+          <StatusBar />
         </>
       }
       main={
-        <ChatView
-          conversationId={selected}
-          onCreated={(id) => {
-            setSelected(id);
-            void refresh();
-          }}
-          onChanged={() => void refresh()}
-        />
+        inSettings ? (
+          <Settings onDeleted={onDeleted} />
+        ) : (
+          <ChatView
+            conversationId={selected}
+            onCreated={(id) => {
+              setSelected(id);
+              void refresh();
+            }}
+            onChanged={() => void refresh()}
+          />
+        )
       }
     />
   );
@@ -70,6 +92,9 @@ function Notebook() {
 /** Picks the screen for launch: recovery, first run, or the notebook. */
 export default function App() {
   const [status, setStatus] = useState<AppStatus | null>(null);
+  // Bumped after delete all data, so the notebook starts over with nothing
+  // left of the old pages in memory.
+  const [epoch, setEpoch] = useState(0);
 
   const check = useCallback(() => {
     commands.appStatus().then(setStatus, (e: unknown) => {
@@ -86,7 +111,15 @@ export default function App() {
     case "needs_setup":
       return <FirstRun onDone={check} />;
     case "ready":
-      return <Notebook />;
+      return (
+        <Notebook
+          key={epoch}
+          onDeleted={() => {
+            setEpoch((n) => n + 1);
+            check();
+          }}
+        />
+      );
     case "cannot_open":
       return (
         <SetupFrame>

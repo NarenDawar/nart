@@ -1,0 +1,347 @@
+/* Settings: one quiet column of sections, each a heading and plain rows. */
+
+.settings {
+  height: 100%;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+}
+
+.settings__page {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: var(--space-4) var(--page-gutter) calc(var(--space-12) * 2);
+}
+
+.settings-section + .settings-section {
+  margin-top: var(--space-10);
+  padding-top: var(--space-8);
+  border-top: 1px solid var(--line);
+}
+
+.settings-section__title {
+  margin-bottom: var(--space-2);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+}
+
+.settings-section__lead,
+.settings-sub__lead {
+  max-width: 62ch;
+  color: var(--ink-2);
+}
+
+.settings-sub__lead + .settings-sub__lead {
+  margin-top: var(--space-3);
+}
+
+.settings-sub__lead strong {
+  color: var(--ink);
+  font-weight: var(--weight-semibold);
+}
+
+.settings-sub__lead--strong {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+/* A part of a section with its own small heading. */
+
+.settings-sub,
+.netlog-wrap {
+  margin-top: var(--space-8);
+}
+
+.settings-section__title + .settings-section__lead + .netlog-wrap {
+  margin-top: var(--space-6);
+}
+
+.settings-sub__title {
+  margin-bottom: var(--space-2);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+}
+
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.settings-note {
+  margin-top: var(--space-3);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.settings-note:empty {
+  display: none;
+}
+
+.settings-problem {
+  margin-top: var(--space-3);
+  color: var(--danger);
+}
+
+.settings-problem--top {
+  margin: 0 0 var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-control);
+  background: var(--danger-soft);
+  color: var(--ink);
+}
+
+/* Rows */
+
+.setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-5);
+}
+
+.setting__label {
+  font-weight: var(--weight-medium);
+}
+
+.setting__help {
+  max-width: 62ch;
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+.setting--switch {
+  display: block;
+  margin-top: var(--space-6);
+}
+
+.setting--switch .switch-row {
+  margin-top: 0;
+}
+
+.setting--switch .setting__help {
+  margin-top: var(--space-1);
+  margin-left: calc(2.25rem + var(--space-3));
+}
+
+/* Theme, text size, reading width: one choice out of a few */
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--field);
+}
+
+.segmented__option {
+  position: relative;
+  display: block;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.segmented__option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.segmented__option span {
+  display: block;
+  padding: 0.3125rem var(--space-3);
+  border-radius: 6px;
+  color: var(--ink-2);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.segmented__option:hover input:not(:checked) + span {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.segmented__option input:checked + span {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.segmented__option:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The network log */
+
+.netlog {
+  width: 100%;
+  margin-top: var(--space-4);
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.netlog th {
+  padding: 0 var(--space-4) var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  text-align: left;
+}
+
+.netlog td {
+  padding: var(--space-2) var(--space-4) var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.netlog__when {
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.netlog__host {
+  font-weight: var(--weight-medium);
+}
+
+.netlog__note {
+  display: block;
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+
+.netlog-empty {
+  margin-top: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+}
+
+.netlog-empty__title {
+  font-weight: var(--weight-semibold);
+}
+
+.netlog-empty__body {
+  max-width: 56ch;
+  margin-top: var(--space-1);
+  color: var(--ink-2);
+}
+
+/* Advanced */
+
+.advanced-field {
+  margin-top: var(--space-6);
+}
+
+.advanced-field .setting__help {
+  margin-top: var(--space-1);
+}
+
+.advanced-field__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.advanced-field__input {
+  width: 9rem;
+  letter-spacing: normal;
+}
+
+/* Buttons that sit among settings */
+
+.settings-danger {
+  height: 2.25rem;
+  cursor: pointer;
+}
+
+/* The delete confirmation's own pieces */
+
+.dialog__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.dialog__check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.dialog__hint {
+  margin: var(--space-1) 0 0 calc(13px + var(--space-2));
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+.dialog__label {
+  display: block;
+  margin: var(--space-5) 0 var(--space-2);
+  font-weight: var(--weight-medium);
+}
+
+/* Loading */
+
+.settings-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.settings-skeleton__line,
+.settings-skeleton__card {
+  border-radius: 6px;
+  background: var(--panel);
+  animation: settings-pulse 1.6s var(--ease-out) infinite alternate;
+}
+
+.settings-skeleton__line {
+  width: 100%;
+  height: 0.875rem;
+}
+
+.settings-skeleton__line--short {
+  width: 64%;
+}
+
+.settings-skeleton__card {
+  height: 7rem;
+  border-radius: var(--radius-panel);
+}
+
+@keyframes settings-pulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.45;
+  }
+}
+
+@media (max-width: 640px) {
+  .segmented {
+    flex-wrap: wrap;
+  }
+
+  .netlog__when {
+    white-space: normal;
+  }
+}

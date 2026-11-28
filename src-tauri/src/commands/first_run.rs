@@ -9,8 +9,9 @@
 //! (a catalog id), `calibration` (`Calibration`).
 
 use crate::catalog::{self, Catalog, CatalogModel, CatalogRole};
+use crate::commands::settings::context_override;
 use crate::engine::calibrate::{self, Calibration};
-use crate::engine::context::choose_context_size;
+use crate::engine::context::choose_context_size_with;
 use crate::engine::sidecar::{MSG_CPU_ONLY, Supervisor};
 use crate::error::{AppError, Result};
 use crate::hardware::{self, Recommendation};
@@ -128,8 +129,12 @@ pub fn refresh_status(state: &AppState) -> AppStatus {
 /// After a failed open it tries to open the notebook again.
 #[tauri::command]
 #[specta::specta]
-pub fn app_status(state: State<'_, AppState>) -> AppStatus {
-    refresh_status(&state)
+pub fn app_status(app: AppHandle, state: State<'_, AppState>) -> AppStatus {
+    let status = refresh_status(&state);
+    // A retry may have opened the database just now; the status line needs
+    // the network door's activity from here on.
+    crate::commands::privacy::ensure_net_forwarder(&app, &state);
+    status
 }
 
 // -------------------------------------------------------------- hardware
@@ -469,6 +474,11 @@ pub fn update_checks_enabled(store: &Store) -> Result<bool> {
     Ok(settings::get::<bool>(store, UPDATE_CHECKS)?.unwrap_or(false))
 }
 
+/// Saves whether the app may check for updates on its own.
+pub fn set_update_checks_enabled(store: &Store, enabled: bool) -> Result<()> {
+    settings::set(store, UPDATE_CHECKS, &enabled)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn get_update_checks(state: State<'_, AppState>) -> Result<bool> {
@@ -480,7 +490,7 @@ pub fn get_update_checks(state: State<'_, AppState>) -> Result<bool> {
 #[tauri::command]
 #[specta::specta]
 pub fn set_update_checks(state: State<'_, AppState>, enabled: bool) -> Result<()> {
-    settings::set(&*state.store()?, UPDATE_CHECKS, &enabled)
+    set_update_checks_enabled(&*state.store()?, enabled)
 }
 
 // ---------------------------------------------------------------- engine
@@ -582,7 +592,12 @@ pub fn start_engine<R: Runtime>(app: AppHandle<R>) {
             let hw = tauri::async_runtime::spawn_blocking(move || hardware::detect(&dir))
                 .await
                 .map_err(|e| AppError::Io(e.to_string()))?;
-            let ctx = choose_context_size(cm.max_context, cm.size_bytes, &hw);
+            let ctx = choose_context_size_with(
+                cm.max_context,
+                cm.size_bytes,
+                &hw,
+                context_override(&store),
+            );
             Supervisor::start_auto(&app, Path::new(&im.path), ctx).await
         }
         .await;
@@ -805,6 +820,7 @@ pub fn reset_after_key_loss(
         AppError::Io(MSG_RESET_FAILED.into())
     })?;
     state.set_store(Arc::new(store))?;
+    crate::commands::privacy::ensure_net_forwarder(&app, &state);
     if status(&state).kind == AppStatusKind::Ready {
         start_engine(app);
     }

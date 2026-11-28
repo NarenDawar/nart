@@ -23,12 +23,10 @@ const STEPS: { id: Step; label: string }[] = [
 /** The frame every setup screen sits in: wordmark, optional steps, status. */
 export function SetupFrame({
   steps,
-  online = false,
   announce = "",
   children,
 }: {
   steps?: ReactNode;
-  online?: boolean;
   /** Read out politely by screen readers; not shown. */
   announce?: string;
   children: ReactNode;
@@ -38,7 +36,7 @@ export function SetupFrame({
       <header className="setup__bar">
         <div className="setup__wordmark">{APP_NAME}</div>
         {steps}
-        <StatusBar state={online ? "network" : "idle"} />
+        <StatusBar />
       </header>
       <main className="setup__main">
         <div className="setup__page">{children}</div>
@@ -64,7 +62,6 @@ interface FirstRunProps {
 export function FirstRun({ onDone, initialStep = "welcome" }: FirstRunProps) {
   const [step, setStep] = useState<Step>(initialStep);
   const [model, setModel] = useState<ModelCard | null>(null);
-  const [online, setOnline] = useState(false);
   const [announce, setAnnounce] = useState("");
   const page = useRef<HTMLDivElement>(null);
   const first = useRef(true);
@@ -119,15 +116,12 @@ export function FirstRun({ onDone, initialStep = "welcome" }: FirstRunProps) {
       body = model ? (
         <Download
           model={model}
-          onOnline={setOnline}
           onAnnounce={setAnnounce}
           onDone={() => {
-            setOnline(false);
             setAnnounce("Download finished.");
             setStep("updates");
           }}
           onBack={() => {
-            setOnline(false);
             setStep("hardware");
           }}
         />
@@ -148,7 +142,7 @@ export function FirstRun({ onDone, initialStep = "welcome" }: FirstRunProps) {
   }
 
   return (
-    <SetupFrame steps={steps} online={online} announce={announce}>
+    <SetupFrame steps={steps} announce={announce}>
       <div ref={page}>{body}</div>
     </SetupFrame>
   );

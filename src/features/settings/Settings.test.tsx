@@ -1,0 +1,159 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { SettingsView } from "../../ipc/bindings";
+
+vi.mock("../../ipc/bindings", () => ({
+  commands: {
+    getSettings: vi.fn(),
+    updateSettings: vi.fn(),
+    networkLog: vi.fn(),
+    exportAll: vi.fn(),
+    deleteAllData: vi.fn(),
+  },
+  events: {
+    netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+  },
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
+
+import { commands } from "../../ipc/bindings";
+import { Settings } from "./Settings";
+
+const BASE: SettingsView = {
+  theme: "system",
+  textSize: "medium",
+  readingWidth: "medium",
+  updateChecks: false,
+  showAdvanced: false,
+  contextOverride: null,
+};
+
+/** Every field null: the patch leaves it alone. */
+const NONE = {
+  theme: null,
+  textSize: null,
+  readingWidth: null,
+  updateChecks: null,
+  showAdvanced: null,
+  contextOverride: null,
+};
+
+/** What the fake backend has saved; each patch is merged into it. */
+let saved: SettingsView = BASE;
+
+function seed(view: SettingsView) {
+  saved = view;
+  vi.mocked(commands.getSettings).mockResolvedValue(view);
+}
+
+beforeEach(() => {
+  for (const f of Object.values(commands)) vi.mocked(f).mockReset();
+  seed(BASE);
+  vi.mocked(commands.networkLog).mockResolvedValue([]);
+  vi.mocked(commands.updateSettings).mockImplementation((patch) => {
+    const { contextOverride, ...rest } = patch;
+    const set = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null));
+    saved = { ...saved, ...set };
+    // 0 means automatic, which comes back as null.
+    if (contextOverride !== null) saved = { ...saved, contextOverride: contextOverride || null };
+    return Promise.resolve(saved);
+  });
+  for (const a of ["data-theme", "data-text-size", "data-reading-width"])
+    document.documentElement.removeAttribute(a);
+});
+
+test("advanced settings are hidden until Show advanced is on", async () => {
+  const user = userEvent.setup();
+  render(<Settings onDeleted={() => undefined} />);
+
+  const toggle = await screen.findByRole("switch", { name: "Show advanced settings" });
+  expect(toggle).not.toBeChecked();
+  expect(screen.queryByLabelText(/Context size/)).not.toBeInTheDocument();
+
+  await user.click(toggle);
+  expect(commands.updateSettings).toHaveBeenCalledWith({ ...NONE, showAdvanced: true });
+  const field = await screen.findByRole("spinbutton", { name: /Context size/ });
+  expect(field).toBeInTheDocument();
+  // Says when a change applies.
+  expect(screen.getByText(/next time the model starts/i)).toBeInTheDocument();
+
+  await user.click(screen.getByRole("switch", { name: "Show advanced settings" }));
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, showAdvanced: false });
+  expect(screen.queryByRole("spinbutton", { name: /Context size/ })).not.toBeInTheDocument();
+});
+
+test("a saved context size comes back and can be changed or cleared", async () => {
+  const user = userEvent.setup();
+  seed({ ...BASE, showAdvanced: true, contextOverride: 16384 });
+  render(<Settings onDeleted={() => undefined} />);
+  const field = await screen.findByRole("spinbutton", { name: /Context size/ });
+  expect(field).toHaveValue(16384);
+
+  await user.clear(field);
+  await user.type(field, "8192");
+  await user.click(screen.getByRole("button", { name: "Save size" }));
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, contextOverride: 8192 });
+
+  await user.click(screen.getByRole("button", { name: "Use automatic" }));
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, contextOverride: 0 });
+});
+
+test("a size outside the allowed range is refused before it is sent", async () => {
+  const user = userEvent.setup();
+  seed({ ...BASE, showAdvanced: true });
+  render(<Settings onDeleted={() => undefined} />);
+  const field = await screen.findByRole("spinbutton", { name: /Context size/ });
+  await user.type(field, "100");
+  await user.click(screen.getByRole("button", { name: "Save size" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/between 2048 and 131072/);
+  expect(commands.updateSettings).not.toHaveBeenCalled();
+});
+
+test("appearance choices are saved and applied at once", async () => {
+  const user = userEvent.setup();
+  render(<Settings onDeleted={() => undefined} />);
+  await user.click(await screen.findByRole("radio", { name: "Dark" }));
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, theme: "dark" });
+  await vi.waitFor(() => {
+    expect(document.documentElement.dataset["theme"]).toBe("dark");
+  });
+  await user.click(screen.getByRole("radio", { name: "Large" }));
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, textSize: "large" });
+  await user.click(screen.getByRole("radio", { name: "Wide" }));
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, readingWidth: "wide" });
+  await vi.waitFor(() => {
+    expect(document.documentElement.dataset["textSize"]).toBe("large");
+    expect(document.documentElement.dataset["readingWidth"]).toBe("wide");
+  });
+});
+
+test("update checks are off by default and the switch saves", async () => {
+  const user = userEvent.setup();
+  render(<Settings onDeleted={() => undefined} />);
+  const sw = await screen.findByRole("switch", { name: "Check for updates automatically" });
+  expect(sw).not.toBeChecked();
+  await user.click(sw);
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, updateChecks: true });
+});
+
+test("a failed save says so and puts the control back", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.updateSettings).mockRejectedValue({
+    kind: "database",
+    message: "The notebook database could not be opened or written: busy",
+  });
+  render(<Settings onDeleted={() => undefined} />);
+  const sw = await screen.findByRole("switch", { name: "Check for updates automatically" });
+  await user.click(sw);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/could not be opened/);
+  expect(sw).not.toBeChecked();
+});
+
+test("privacy explains what encryption protects against and what it does not", async () => {
+  render(<Settings onDeleted={() => undefined} />);
+  await screen.findByRole("switch", { name: "Show advanced settings" });
+  expect(screen.getByRole("heading", { name: "How your pages are protected" })).toBeInTheDocument();
+  expect(screen.getByText(/lost or stolen/i)).toBeInTheDocument();
+  expect(screen.getByText(/unlocked Windows account/i)).toBeInTheDocument();
+  expect(screen.getByText(/malware running as you/i)).toBeInTheDocument();
+});

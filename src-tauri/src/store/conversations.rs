@@ -391,6 +391,16 @@ pub fn children(store: &Store, id: MessageId) -> Result<Vec<Message>> {
     rows.map(|r| r?).collect()
 }
 
+/// Every message of a conversation, on every branch, oldest first.
+pub fn all_messages(store: &Store, c: ConversationId) -> Result<Vec<Message>> {
+    let conn = store.conn();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {MESSAGE_COLS} FROM messages WHERE conversation_id = ?1 ORDER BY created_at, id"
+    ))?;
+    let rows = stmt.query_map(params![c.0], message_from_row)?;
+    rows.map(|r| r?).collect()
+}
+
 /// The messages of a conversation that have no parent (the first message and
 /// any edits of it), oldest first.
 pub fn root_messages(store: &Store, c: ConversationId) -> Result<Vec<Message>> {

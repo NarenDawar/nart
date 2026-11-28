@@ -219,6 +219,32 @@ impl ActiveStreams {
     pub fn is_active(&self, c: ConversationId) -> bool {
         self.lock().contains_key(&c)
     }
+
+    /// Asks every reply being prepared or written to stop. Each keeps the
+    /// text written so far and ends as "stopped".
+    pub fn stop_all(&self) {
+        for slot in self.lock().values() {
+            slot.cancel.cancel();
+        }
+    }
+
+    /// Whether no reply is being prepared or written anywhere.
+    pub fn is_idle(&self) -> bool {
+        self.lock().is_empty()
+    }
+
+    /// Waits until every reply has finished and saved, for at most `limit`.
+    /// Returns whether they all did.
+    pub async fn wait_idle(&self, limit: Duration) -> bool {
+        let start = Instant::now();
+        while !self.is_idle() {
+            if start.elapsed() >= limit {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        true
+    }
 }
 
 /// Holds a conversation's slot in `ActiveStreams`; removes it when dropped,

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 
 vi.mock("../../ipc/bindings", () => ({
   commands: { resetAfterKeyLoss: vi.fn() },
+  events: { netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) } },
 }));
 
 import { commands } from "../../ipc/bindings";

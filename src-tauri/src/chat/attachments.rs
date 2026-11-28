@@ -304,6 +304,11 @@ impl PendingAttachments {
         self.lock().held.remove(&id);
     }
 
+    /// Forgets every waiting file (delete all data).
+    pub fn clear(&self) {
+        self.lock().held.clear();
+    }
+
     pub fn len(&self) -> usize {
         self.lock().held.len()
     }

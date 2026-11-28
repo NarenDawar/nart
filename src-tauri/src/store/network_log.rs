@@ -4,8 +4,10 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 /// One outbound request, recorded by `net::NetDoor`.
-/// `status` is the HTTP status, or 0 when no response arrived.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `status` is the HTTP status, or 0 when no response arrived. Only the host
+/// is stored, never a full address, so no query string can end up here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct NetLogEntry {
     /// Milliseconds since the Unix epoch.
     pub at: i64,

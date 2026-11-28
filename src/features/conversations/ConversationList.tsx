@@ -2,13 +2,44 @@ import * as AlertDialog from "@radix-ui/react-alert-dialog";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { commands, type ConversationId, type ConversationSummary } from "../../ipc/bindings";
+import { save } from "@tauri-apps/plugin-dialog";
+import {
+  commands,
+  type ConversationId,
+  type ConversationSummary,
+  type ExportFormat,
+} from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
 import { groupByDate } from "./groupByDate";
 import "./conversations.css";
 
 const SEARCH_DELAY_MS = 180;
+
+const FORMATS: Record<ExportFormat, { label: string; ext: string }> = {
+  markdown: { label: "Markdown", ext: "md" },
+  json: { label: "JSON", ext: "json" },
+};
+
+/**
+ * Asks where to save, then writes the page there. Resolves to the file name
+ * saved, or null when the picker was closed. Rejects with the plain reason.
+ */
+async function exportPage(item: ConversationSummary, format: ExportFormat): Promise<string | null> {
+  const { label, ext } = FORMATS[format];
+  const base = item.title
+    .replace(/[^\p{L}\p{N} _.-]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const path = await save({
+    title: "Export this page",
+    defaultPath: `${base === "" ? "page" : base.slice(0, 60)}.${ext}`,
+    filters: [{ name: label, extensions: [ext] }],
+  });
+  if (path === null) return null;
+  await commands.exportConversation(item.id, format, path);
+  return path.split(/[/\\]/).pop() ?? path;
+}
 
 /** The page list and the actions on it. */
 export function useConversations() {
@@ -135,7 +166,25 @@ function PageItem({
 }) {
   const [renaming, setRenaming] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const openButton = useRef<HTMLButtonElement>(null);
+
+  const startExport = (format: ExportFormat) => {
+    setProblem(null);
+    setNote(null);
+    exportPage(item, format).then(
+      (name) => {
+        if (name === null) return;
+        setNote(`Saved ${name}`);
+        setTimeout(() => {
+          setNote(null);
+        }, 6000);
+      },
+      (e: unknown) => {
+        setProblem(errorText(e));
+      },
+    );
+  };
 
   const done = (title: string | null) => {
     setRenaming(false);
@@ -191,7 +240,7 @@ function PageItem({
                   type="button"
                   className="page-item__more icon-button icon-button--small"
                   aria-label={`More for ${item.title}`}
-                  title="Rename or delete"
+                  title="Rename, export or delete"
                 >
                   <Icon.Ellipsis size={15} />
                 </button>
@@ -201,6 +250,24 @@ function PageItem({
                   <DropdownMenu.Item className="menu__item" onSelect={startRename}>
                     <Icon.Pencil size={15} />
                     Rename
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    className="menu__item"
+                    onSelect={() => {
+                      startExport("markdown");
+                    }}
+                  >
+                    <Icon.Download size={15} />
+                    Export as Markdown
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    className="menu__item"
+                    onSelect={() => {
+                      startExport("json");
+                    }}
+                  >
+                    <Icon.Download size={15} />
+                    Export as JSON
                   </DropdownMenu.Item>
                   <DropdownMenu.Item
                     className="menu__item"
@@ -226,6 +293,24 @@ function PageItem({
             </ContextMenu.Item>
             <ContextMenu.Item
               className="menu__item"
+              onSelect={() => {
+                startExport("markdown");
+              }}
+            >
+              <Icon.Download size={15} />
+              Export as Markdown
+            </ContextMenu.Item>
+            <ContextMenu.Item
+              className="menu__item"
+              onSelect={() => {
+                startExport("json");
+              }}
+            >
+              <Icon.Download size={15} />
+              Export as JSON
+            </ContextMenu.Item>
+            <ContextMenu.Item
+              className="menu__item"
               data-danger=""
               onSelect={() => {
                 onAskDelete(item);
@@ -241,6 +326,11 @@ function PageItem({
       {problem && (
         <p className="page-item__problem" role="alert">
           {problem}
+        </p>
+      )}
+      {note && (
+        <p className="page-item__note" role="status">
+          {note}
         </p>
       )}
     </li>

@@ -5,7 +5,8 @@
 //
 // Pick a scene with `?scene=` (chat, empty, warn, long, setup, setup-error,
 // setup-blocked, setup-cpu, keymissing; `&hold=1` freezes setup progress) and a theme with
-// `?theme=dark` or `?theme=light`.
+// `?theme=dark` or `?theme=light`. Settings (the sidebar button) also reads
+// `?log=empty` (an empty network log) and `?advanced=1` (advanced shown).
 import type {
   ChatStream,
   ConversationSummary,
@@ -228,6 +229,38 @@ function emptyThread(id: number): Thread {
   };
 }
 
+// ---- settings ----
+
+const themeParam = params.get("theme");
+const settings = {
+  theme: themeParam === "dark" || themeParam === "light" ? themeParam : "system",
+  textSize: "medium",
+  readingWidth: "medium",
+  updateChecks: false,
+  showAdvanced: params.get("advanced") === "1",
+  contextOverride: null as number | null,
+};
+
+function netLog() {
+  if (params.get("log") === "empty") return [];
+  const row = (minsAgo: number, host: string, purpose: string, status = 200) => ({
+    at: now - minsAgo * 60_000,
+    host,
+    purpose,
+    method: "GET",
+    bytesIn: 2_740_937_888,
+    bytesOut: 0,
+    status,
+  });
+  return [
+    row(21, "cas-bridge.xethub.hf.co", "Downloading a model"),
+    row(21.2, "huggingface.co", "Downloading a model", 302),
+    row(26 * 60 + 14, "huggingface.co", "Searching Hugging Face for models"),
+    row(26 * 60 + 15, "github.com", "Checking for an update", 0),
+    row(9 * 24 * 60, "github.com", "Checking for an update"),
+  ];
+}
+
 const clone = <T>(v: T): T => structuredClone(v);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -244,7 +277,19 @@ function emitSetup(payload: Record<string, unknown>) {
     h({ event: "setup://download", id: 0, payload });
 }
 
+/** The network door's live count; the status line reads it. */
+function emitNet(active: number) {
+  const payload = {
+    active,
+    host: "huggingface.co",
+    purpose: active > 0 ? "Downloading a model" : null,
+  };
+  for (const h of handlers.get("net://activity") ?? [])
+    h({ event: "net://activity", id: 0, payload });
+}
+
 function setupEvent(state: string, extra: Record<string, unknown> = {}) {
+  emitNet(state === "running" ? 1 : 0);
   emitSetup({
     modelId: "qwen3.5-4b-q4km",
     downloaded: dlBytes,
@@ -378,6 +423,27 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
   const s = setupInvoke(cmd);
   if (s.handled) return s.value as T;
   switch (cmd) {
+    case "get_settings":
+      return clone(settings) as T;
+    case "update_settings": {
+      const patch = args["patch"] as Record<string, unknown>;
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null) continue;
+        if (k === "contextOverride") settings.contextOverride = v === 0 ? null : (v as number);
+        else (settings as Record<string, unknown>)[k] = v;
+      }
+      return clone(settings) as T;
+    }
+    case "network_log":
+      return netLog() as T;
+    case "export_all":
+      return { folder: "C:/Users/me/Documents/Moss export", count: pages.length } as T;
+    case "export_conversation":
+      return null as T;
+    case "delete_all_data":
+      return null as T;
+    case "plugin:dialog|save":
+      return "C:/Users/me/Documents/page.md" as T;
     case "list_conversations": {
       const q = typeof args["search"] === "string" ? args["search"].toLowerCase() : "";
       const list = q ? pages.filter((p) => p.title.toLowerCase().includes(q)) : pages;
@@ -415,6 +481,8 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     case "drop_attachment":
       return undefined as T;
     case "plugin:dialog|open":
+      if (args["options"] && (args["options"] as { directory?: boolean }).directory)
+        return "C:/Users/me/Documents" as T;
       // Scene "files": picking returns two files, the second too big for the page.
       return (
         scene === "files" ? ["/home/me/budget-2026.csv", "/home/me/big-annual-report.pdf"] : null

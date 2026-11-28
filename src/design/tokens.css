@@ -153,3 +153,24 @@
     --page-gutter: var(--space-4);
   }
 }
+
+/*
+ * Appearance settings. Everything is sized in rem, so text size scales the
+ * whole interface from the root; reading width resizes the page column.
+ * Set on <html> by app/appearance.ts.
+ */
+:root[data-text-size="small"] {
+  font-size: 90%;
+}
+
+:root[data-text-size="large"] {
+  font-size: 112.5%;
+}
+
+:root[data-reading-width="narrow"] {
+  --page-width: 40rem;
+}
+
+:root[data-reading-width="wide"] {
+  --page-width: 56rem;
+}
