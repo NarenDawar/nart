@@ -61,6 +61,10 @@ pub enum AppError {
         "A reply is still being written on this page. Wait for it to finish, or stop it first."
     )]
     Busy,
+    /// A file cannot be attached (binary, too large, unreadable PDF). The
+    /// message names the file and what to do instead.
+    #[error("{0}")]
+    UnsupportedFile(String),
     /// The request itself is not valid (empty message, wrong kind of message, ...).
     /// The message says what to change.
     #[error("{0}")]
@@ -106,6 +110,7 @@ impl AppError {
             AppError::CannotCondense(_) => "cannot_condense",
             AppError::TooBig { .. } => "too_big",
             AppError::Busy => "busy",
+            AppError::UnsupportedFile(_) => "unsupported_file",
             AppError::Invalid(_) => "invalid",
         }
     }

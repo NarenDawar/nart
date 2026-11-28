@@ -15,6 +15,7 @@
 //! the new text is counted on its own; a message that can never fit is refused
 //! before anything is written. Condensing happens at most once per send.
 
+use crate::chat::attachments::{self, Files};
 use crate::chat::memory::{self, MemoryState, MemoryUsage};
 use crate::chat::titles::{self, DEFAULT_TITLE};
 use crate::chat::{prompt, tree};
@@ -22,7 +23,8 @@ use crate::engine::{ChatRequest, Engine, MSG_INTERRUPTED, Role, StreamEvent};
 use crate::error::{AppError, Result};
 use crate::store::Store;
 use crate::store::conversations::{
-    self, ConversationId, Message, MessageId, MessageStatus, NewMessage,
+    self, AttachmentRef, ConversationId, Message, MessageId, MessageStatus, NewAttachment,
+    NewMessage,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -40,9 +42,6 @@ pub const FLUSH_EVERY: Duration = Duration::from_millis(250);
 /// Sampling until presets exist (Plan 2).
 pub const REPLY_TEMPERATURE: f32 = 0.7;
 pub const REPLY_TOP_P: f32 = 0.9;
-/// Shown when files are attached; attachments arrive with Task 11.
-pub const MSG_NO_ATTACHMENTS: &str =
-    "Attaching files is not supported yet. Remove the file and send the message again.";
 pub const MSG_EMPTY: &str = "Write a message first.";
 /// A first message sent to a page that already has one (the view was out of date).
 pub const MSG_STALE_PAGE: &str =
@@ -119,6 +118,8 @@ pub fn reply_max_tokens(context: u32, prompt_tokens: u32) -> u32 {
 pub struct ThreadMessage {
     pub message: Message,
     pub siblings: tree::SiblingInfo,
+    /// Files sent with this message (names and sizes, never their text).
+    pub attachments: Vec<AttachmentRef>,
 }
 
 /// A condensation on this branch: the summary replaces every message up to
@@ -282,15 +283,36 @@ async fn measure_branch(
     base: Option<MessageId>,
 ) -> Result<MemoryUsage> {
     let path = existing_path(store, base)?;
+    let files = attachments::files_for(store, &path)?;
     let conds = match conversation {
         Some(c) => conversations::condensations_for(store, c)?,
         None => Vec::new(),
     };
     memory::measure(
         engine,
-        &prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT),
+        &prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT, &files),
     )
     .await
+}
+
+/// Tokens a new message could still use on the branch ending at `base`
+/// (usable window minus what the branch already takes).
+pub(crate) async fn branch_room(
+    store: &Store,
+    engine: &dyn Engine,
+    conversation: Option<ConversationId>,
+    base: Option<MessageId>,
+) -> Result<u32> {
+    if let (Some(c), Some(b)) = (conversation, base)
+        && conversations::get_message(store, b)?.conversation_id != c
+    {
+        return Err(AppError::Invalid(
+            "That message is on a different page. Open its page and try again.".into(),
+        ));
+    }
+    Ok(free(
+        &measure_branch(store, engine, conversation, base).await?,
+    ))
 }
 
 /// What is being replied to.
@@ -301,6 +323,7 @@ enum Ask {
         conversation: Option<ConversationId>,
         parent: Option<MessageId>,
         text: String,
+        attachments: Vec<NewAttachment>,
     },
     /// Another reply to this existing user message.
     Again { user: Message },
@@ -318,7 +341,13 @@ async fn prepare(
             conversation,
             parent,
             text,
-        } => (*conversation, *parent, Some(text.as_str())),
+            attachments,
+        } => (
+            *conversation,
+            *parent,
+            // The message as the model will read it: its files, then the text.
+            Some(attachments::with_new_files(text, attachments)),
+        ),
         Ask::Again { user } => (Some(user.conversation_id), Some(user.id), None),
     };
     // One reply per conversation, claimed before anything else happens.
@@ -327,9 +356,10 @@ async fn prepare(
         None => None,
     };
 
-    // R4: measure what is already there, count the new text on its own.
+    // R4: measure what is already there, count the new message (text and
+    // files, as written into the prompt) on its own.
     let usage = measure_branch(store, engine, conversation, base).await?;
-    let new_tokens = match new_text {
+    let new_tokens = match &new_text {
         Some(t) => engine.count_tokens(t).await?,
         None => 0,
     };
@@ -395,10 +425,17 @@ async fn prepare(
         token_count: None,
     };
     let (user_id, assistant_id) = match &ask {
-        Ask::New { parent, text, .. } => {
-            let (u, a) = conversations::insert_exchange(
+        Ask::New {
+            parent,
+            text,
+            attachments,
+            ..
+        } => {
+            // The message and its files are saved together or not at all.
+            let (u, a) = conversations::insert_exchange_with(
                 store,
                 Some(NewMessage::user(c, *parent, text)),
+                attachments,
                 reply_slot,
             )?;
             (u.ok_or(AppError::NotFound)?, a)
@@ -413,7 +450,8 @@ async fn prepare(
     let finish = async {
         let path = tree::path_to(store, user_id)?;
         let conds = conversations::condensations_for(store, c)?;
-        let messages = prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT);
+        let files = attachments::files_for(store, &path)?;
+        let messages = prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT, &files);
         let prompt_tokens = match engine.count_chat_tokens(&messages).await {
             Ok(n) => n,
             Err(_) => usage.used.saturating_add(new_tokens),
@@ -461,8 +499,9 @@ async fn prepare(
 /// Send `text` as a reply to `parent_id`, or as the first message of a new
 /// conversation (`conversation_id` = `None`, `parent_id` = `None`).
 ///
-/// `attachment_ids` must be empty for now: attachments arrive with Task 11,
-/// and a non-empty list is refused with `MSG_NO_ATTACHMENTS`.
+/// `attachments` are saved with the message and sent to the model with it
+/// (and with every later turn on this branch). They count toward the memory
+/// check like the typed text does.
 pub async fn send_message(
     store: &Store,
     engine: &dyn Engine,
@@ -470,11 +509,8 @@ pub async fn send_message(
     conversation_id: Option<ConversationId>,
     parent_id: Option<MessageId>,
     text: &str,
-    attachment_ids: &[i64],
+    attachments: &[NewAttachment],
 ) -> Result<PreparedReply> {
-    if !attachment_ids.is_empty() {
-        return Err(AppError::Invalid(MSG_NO_ATTACHMENTS.into()));
-    }
     if text.trim().is_empty() {
         return Err(AppError::Invalid(MSG_EMPTY.into()));
     }
@@ -508,6 +544,7 @@ pub async fn send_message(
             conversation: conversation_id,
             parent: parent_id,
             text: text.to_string(),
+            attachments: attachments.to_vec(),
         },
     )
     .await
@@ -538,12 +575,16 @@ pub async fn regenerate(
 }
 
 /// `text` as a new version of `user_message_id` (a sibling), then a reply to it.
+///
+/// `attachments`: `None` keeps the files the original message had (they are
+/// copied to the new version); `Some(files)` uses exactly those instead.
 pub async fn edit_message(
     store: &Store,
     engine: &dyn Engine,
     streams: &Arc<ActiveStreams>,
     user_message_id: MessageId,
     text: &str,
+    attachments: Option<&[NewAttachment]>,
 ) -> Result<PreparedReply> {
     let original = conversations::get_message(store, user_message_id)?;
     if original.role != Role::User {
@@ -554,6 +595,17 @@ pub async fn edit_message(
     if text.trim().is_empty() {
         return Err(AppError::Invalid(MSG_EMPTY.into()));
     }
+    let files: Vec<NewAttachment> = match attachments {
+        Some(f) => f.to_vec(),
+        None => conversations::attachments_for(store, original.id)?
+            .into_iter()
+            .map(|a| NewAttachment {
+                filename: a.filename,
+                extracted_text: a.extracted_text,
+                byte_size: a.byte_size,
+            })
+            .collect(),
+    };
     // Editing the first message makes a new first message on purpose, so it
     // skips `send_message`'s one-root check.
     prepare(
@@ -564,6 +616,7 @@ pub async fn edit_message(
             conversation: Some(original.conversation_id),
             parent: original.parent_id,
             text: text.to_string(),
+            attachments: files,
         },
     )
     .await
@@ -718,6 +771,7 @@ pub async fn get_thread(
         None => None,
     };
     let path = existing_path(store, leaf)?;
+    let files: Files = attachments::files_for(store, &path)?;
     let conds = conversations::condensations_for(store, conversation_id)?;
     let condensations = conds
         .iter()
@@ -728,22 +782,30 @@ pub async fn get_thread(
         })
         .collect();
     let memory = match engine {
-        Some(e) => memory::measure(e, &prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT))
-            .await
-            .ok()
-            .map(|u| MemoryView {
-                used: u.used,
-                capacity: u.usable(),
-                state: memory::check(&u, 0),
-            }),
+        Some(e) => memory::measure(
+            e,
+            &prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT, &files),
+        )
+        .await
+        .ok()
+        .map(|u| MemoryView {
+            used: u.used,
+            capacity: u.usable(),
+            state: memory::check(&u, 0),
+        }),
         None => None,
     };
     let mut messages = Vec::with_capacity(path.len());
     for m in path {
         let siblings = tree::siblings(store, m.id)?;
+        let attachments = files
+            .get(&m.id)
+            .map(|f| f.iter().map(AttachmentRef::from).collect())
+            .unwrap_or_default();
         messages.push(ThreadMessage {
             message: m,
             siblings,
+            attachments,
         });
     }
     Ok(Thread {

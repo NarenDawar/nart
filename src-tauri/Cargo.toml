@@ -38,6 +38,8 @@ tauri-plugin-shell = "2"
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 specta-typescript = "=0.0.15"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }
+pdf-extract = "0.12.1"
+tauri-plugin-dialog = "2.8.4"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -45,7 +47,9 @@ tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"] }
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# Unwind, not abort: a malformed PDF can make the parser panic, and that is
+# caught and shown as a plain message instead of closing the app.
+panic = "unwind"
 strip = true
 
 [dev-dependencies]

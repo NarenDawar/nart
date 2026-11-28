@@ -10,6 +10,7 @@ pub mod hardware;
 pub mod net;
 pub mod store;
 
+use chat::attachments::PendingAttachments;
 use chat::service::{ActiveStreams, ChatStream};
 use engine::Engine;
 use engine::sidecar::Supervisor;
@@ -33,6 +34,8 @@ pub struct AppState {
     door: OnceLock<Arc<NetDoor>>,
     supervisor: RwLock<Option<Arc<Supervisor>>>,
     pub active_streams: Arc<ActiveStreams>,
+    /// Files picked for a message that has not been sent yet (memory only).
+    pub pending: PendingAttachments,
 }
 
 impl AppState {
@@ -89,6 +92,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             chat::stop_generation,
             chat::get_thread,
             chat::switch_branch,
+            chat::attach_file,
+            chat::drop_attachment,
             conversations::list_conversations,
             conversations::rename_conversation,
             conversations::delete_conversation,
@@ -123,6 +128,7 @@ pub fn run() {
     let builder = specta_builder();
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {

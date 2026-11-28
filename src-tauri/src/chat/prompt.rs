@@ -1,5 +1,6 @@
 //! Turning a branch of the conversation into the messages sent to the model.
 
+use crate::chat::attachments::{Files, with_files};
 use crate::engine::ChatMessage;
 use crate::store::conversations::{Condensation, Message, MessageStatus, Role};
 
@@ -30,12 +31,16 @@ pub(crate) fn is_sendable(m: &Message) -> bool {
 ///   and including that one is replaced by the summary. Condensations ending
 ///   off this path are ignored.
 /// - Error, streaming and empty messages are skipped (see `is_sendable`).
+/// - A user message's files are written into it as `<file name="...">` blocks
+///   BEFORE the typed text (`attachments::with_files`), wherever it sits on the
+///   path, so a file stays in the model's memory for the whole branch.
 /// - Adjacent messages with the same role are merged, joined by a blank line.
 ///   The first non-system message may be an assistant turn.
 pub fn assemble(
     path: &[Message],
     condensations: &[Condensation],
     system_prompt: &str,
+    files: &Files,
 ) -> Vec<ChatMessage> {
     let best = condensations
         .iter()
@@ -68,13 +73,17 @@ pub fn assemble(
     }
     let first_turn = out.len();
     for m in path[start..].iter().filter(|m| is_sendable(m)) {
+        let content = match files.get(&m.id) {
+            Some(f) => with_files(&m.content, f),
+            None => m.content.clone(),
+        };
         let len = out.len();
         match out.last_mut() {
             Some(last) if len > first_turn && last.role == m.role => {
                 last.content.push_str("\n\n");
-                last.content.push_str(&m.content);
+                last.content.push_str(&content);
             }
-            _ => out.push(ChatMessage::new(m.role, m.content.clone())),
+            _ => out.push(ChatMessage::new(m.role, content)),
         }
     }
     out
@@ -83,7 +92,7 @@ pub fn assemble(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::conversations::{ConversationId, MessageId};
+    use crate::store::conversations::{Attachment, ConversationId, MessageId};
 
     fn msg(id: i64, role: Role, text: &str) -> Message {
         Message {
@@ -127,18 +136,18 @@ mod tests {
 
     #[test]
     fn assemble_puts_system_prompt_first() {
-        let out = assemble(&five(), &[], "Be kind.");
+        let out = assemble(&five(), &[], "Be kind.", &Files::new());
         assert_eq!(out[0], ChatMessage::new(Role::System, "Be kind."));
         assert_eq!(out[1].content, "u1");
         // a blank system prompt adds nothing; roles already alternate
-        let plain = assemble(&five(), &[], "  ");
+        let plain = assemble(&five(), &[], "  ", &Files::new());
         assert_eq!(plain.len(), 5);
         assert_eq!(plain[0].role, Role::User);
     }
 
     #[test]
     fn assemble_replaces_condensed_range_with_summary() {
-        let out = assemble(&five(), &[cond(1, 2, "they said hi")], "sys");
+        let out = assemble(&five(), &[cond(1, 2, "they said hi")], "sys", &Files::new());
         assert_eq!(
             texts(&out),
             vec![
@@ -155,7 +164,7 @@ mod tests {
 
     #[test]
     fn summary_without_system_prompt_is_the_only_system_message() {
-        let out = assemble(&five(), &[cond(1, 2, "s")], "");
+        let out = assemble(&five(), &[cond(1, 2, "s")], "", &Files::new());
         assert_eq!(
             out[0],
             ChatMessage::new(Role::System, "Summary of the earlier conversation:\ns")
@@ -165,7 +174,7 @@ mod tests {
 
     #[test]
     fn blank_summary_adds_no_prefix_message() {
-        let out = assemble(&five(), &[cond(1, 2, "  \n")], "sys");
+        let out = assemble(&five(), &[cond(1, 2, "  \n")], "sys", &Files::new());
         assert_eq!(
             texts(&out),
             vec![
@@ -179,7 +188,7 @@ mod tests {
 
     #[test]
     fn summary_followed_by_assistant_turn_is_allowed() {
-        let out = assemble(&five(), &[cond(1, 3, "s")], "sys");
+        let out = assemble(&five(), &[cond(1, 3, "s")], "sys", &Files::new());
         assert_eq!(
             texts(&out),
             vec![
@@ -196,7 +205,7 @@ mod tests {
     #[test]
     fn assemble_uses_latest_condensation_on_the_path() {
         let cs = [cond(1, 2, "old"), cond(2, 4, "newer")];
-        let out = assemble(&five(), &cs, "sys");
+        let out = assemble(&five(), &cs, "sys", &Files::new());
         assert_eq!(
             texts(&out),
             vec![
@@ -209,12 +218,12 @@ mod tests {
         );
         // deepest wins regardless of list order
         let rev = [cond(2, 4, "newer"), cond(1, 2, "old")];
-        assert_eq!(assemble(&five(), &rev, "sys"), out);
+        assert_eq!(assemble(&five(), &rev, "sys", &Files::new()), out);
     }
 
     #[test]
     fn assemble_ignores_condensation_from_another_branch() {
-        let out = assemble(&five(), &[cond(1, 99, "elsewhere")], "sys");
+        let out = assemble(&five(), &[cond(1, 99, "elsewhere")], "sys", &Files::new());
         assert_eq!(out.len(), 6);
         assert!(out.iter().all(|m| !m.content.contains("Summary")));
     }
@@ -226,7 +235,7 @@ mod tests {
         p[1].content = "boom".into();
         p[3].status = MessageStatus::Interrupted;
         p[3].content = String::new();
-        let out = assemble(&p, &[], "sys");
+        let out = assemble(&p, &[], "sys", &Files::new());
         // u1, u2, u3 are adjacent user turns once the replies are skipped
         assert_eq!(
             texts(&out),
@@ -238,7 +247,7 @@ mod tests {
     fn errored_assistant_between_users_merges_two_user_turns() {
         let mut p = five();
         p[1].status = MessageStatus::Error;
-        let out = assemble(&p[..3], &[], "");
+        let out = assemble(&p[..3], &[], "", &Files::new());
         assert_eq!(texts(&out), vec![(Role::User, "u1\n\nu2")]);
     }
 
@@ -247,7 +256,7 @@ mod tests {
         let mut p = five();
         p[4] = msg(5, Role::Assistant, "partial so far");
         p[4].status = MessageStatus::Streaming;
-        let out = assemble(&p, &[], "");
+        let out = assemble(&p, &[], "", &Files::new());
         assert!(out.iter().all(|m| m.content != "partial so far"));
     }
 
@@ -256,7 +265,71 @@ mod tests {
         let mut p = five();
         p[3].status = MessageStatus::Interrupted;
         p[3].content = "half an ans".into();
-        let out = assemble(&p, &[], "");
+        let out = assemble(&p, &[], "", &Files::new());
         assert!(out.iter().any(|m| m.content == "half an ans"));
+    }
+
+    fn file(id: i64, message: i64, name: &str, text: &str) -> Attachment {
+        Attachment {
+            id,
+            message_id: MessageId(message),
+            filename: name.into(),
+            extracted_text: text.into(),
+            byte_size: text.len() as u32,
+        }
+    }
+
+    #[test]
+    fn files_come_before_the_typed_text_in_a_block() {
+        let mut files = Files::new();
+        files.insert(MessageId(5), vec![file(1, 5, "a.txt", "alpha")]);
+        let out = assemble(&five(), &[], "", &files);
+        assert_eq!(
+            out.last().unwrap().content,
+            "<file name=\"a.txt\">\nalpha\n</file>\n\nu3"
+        );
+    }
+
+    #[test]
+    fn files_of_earlier_messages_are_still_sent() {
+        let mut files = Files::new();
+        files.insert(
+            MessageId(3),
+            vec![file(1, 3, "a.txt", "alpha"), file(2, 3, "b.csv", "x,y")],
+        );
+        let out = assemble(&five(), &[], "sys", &files);
+        assert_eq!(
+            texts(&out)[3],
+            (
+                Role::User,
+                "<file name=\"a.txt\">\nalpha\n</file>\n\n<file name=\"b.csv\">\nx,y\n</file>\n\nu2"
+            )
+        );
+        // other turns are untouched
+        assert_eq!(out[1].content, "u1");
+    }
+
+    #[test]
+    fn files_survive_merging_of_adjacent_user_turns() {
+        let mut p = five();
+        p[1].status = MessageStatus::Error;
+        let mut files = Files::new();
+        files.insert(MessageId(3), vec![file(1, 3, "a.txt", "alpha")]);
+        let out = assemble(&p[..3], &[], "", &files);
+        assert_eq!(
+            texts(&out),
+            vec![(
+                Role::User,
+                "u1\n\n<file name=\"a.txt\">\nalpha\n</file>\n\nu2"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_condensed_message_takes_its_files_with_it() {
+        let mut files = Files::new();
+        files.insert(MessageId(1), vec![file(1, 1, "a.txt", "alpha")]);
+        let out = assemble(&five(), &[cond(1, 2, "s")], "sys", &files);
+        assert!(out.iter().all(|m| !m.content.contains("alpha")));
     }
 }

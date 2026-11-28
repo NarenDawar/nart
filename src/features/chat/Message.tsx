@@ -103,7 +103,19 @@ function UserMessage({ item, busy, onEdit, onSwitch }: MessageProps) {
 
   return (
     <div className="msg msg--user">
-      <div className="bubble">{message.content}</div>
+      <div className="msg__stack">
+        {item.attachments.length > 0 && (
+          <ul className="sentfiles" aria-label="Attached files">
+            {item.attachments.map((a) => (
+              <li key={a.id} className="sentfile" title={a.filename}>
+                <Icon.Paperclip size={12} />
+                <span>{a.filename}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="bubble">{message.content}</div>
+      </div>
       {!standIn && (
         <div className="msg__tools">
           {siblings.count > 1 && (

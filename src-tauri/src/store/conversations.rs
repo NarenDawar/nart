@@ -110,6 +110,43 @@ impl NewMessage {
     }
 }
 
+/// A file to save with a new user message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAttachment {
+    pub filename: String,
+    pub extracted_text: String,
+    pub byte_size: u32,
+}
+
+/// A file saved with a user message; its text goes to the model with that message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: i64,
+    pub message_id: MessageId,
+    pub filename: String,
+    pub extracted_text: String,
+    pub byte_size: u32,
+}
+
+/// What the webview shows of a saved file: its name and size, never its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentRef {
+    pub id: i64,
+    pub filename: String,
+    pub byte_size: u32,
+}
+
+impl From<&Attachment> for AttachmentRef {
+    fn from(a: &Attachment) -> Self {
+        AttachmentRef {
+            id: a.id,
+            filename: a.filename.clone(),
+            byte_size: a.byte_size,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Condensation {
     pub id: i64,
@@ -243,8 +280,24 @@ pub fn update_message_content(
 pub fn insert_exchange(
     store: &Store,
     user: Option<NewMessage>,
+    assistant: NewMessage,
+) -> Result<(Option<MessageId>, MessageId)> {
+    insert_exchange_with(store, user, &[], assistant)
+}
+
+/// `insert_exchange` that also saves `attachments` under the new user message,
+/// in the same transaction. `attachments` must be empty without a user message.
+pub fn insert_exchange_with(
+    store: &Store,
+    user: Option<NewMessage>,
+    attachments: &[NewAttachment],
     mut assistant: NewMessage,
 ) -> Result<(Option<MessageId>, MessageId)> {
+    if user.is_none() && !attachments.is_empty() {
+        return Err(AppError::Data(
+            "Files can only be saved with a new message.".into(),
+        ));
+    }
     let now = now_ms();
     let conn = store.conn();
     let tx = conn.unchecked_transaction()?;
@@ -273,6 +326,13 @@ pub fn insert_exchange(
                 ));
             }
             let id = insert(u)?;
+            for a in attachments {
+                tx.execute(
+                    "INSERT INTO attachments (message_id, filename, extracted_text, byte_size)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![id.0, a.filename, a.extracted_text, a.byte_size],
+                )?;
+            }
             assistant.parent_id = Some(id);
             Some(id)
         }
@@ -288,6 +348,26 @@ pub fn insert_exchange(
     }
     tx.commit()?;
     Ok((user_id, assistant_id))
+}
+
+/// The files saved with message `id`, in the order they were attached.
+pub fn attachments_for(store: &Store, id: MessageId) -> Result<Vec<Attachment>> {
+    let conn = store.conn();
+    let mut stmt = conn.prepare(
+        "SELECT id, message_id, filename, extracted_text, byte_size
+         FROM attachments WHERE message_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt.query_map(params![id.0], |r| {
+        let size: i64 = r.get(4)?;
+        Ok(Attachment {
+            id: r.get(0)?,
+            message_id: MessageId(r.get(1)?),
+            filename: r.get(2)?,
+            extracted_text: r.get(3)?,
+            byte_size: size.clamp(0, u32::MAX as i64) as u32,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 pub fn get_message(store: &Store, id: MessageId) -> Result<Message> {

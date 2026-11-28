@@ -7,11 +7,13 @@
 //! before the command's result does.
 
 use crate::AppState;
+use crate::chat::attachments::{self, AttachmentInfo};
 use crate::chat::service::{self, ChatStream, PreparedReply, SendResult, Thread};
 use crate::engine::Engine;
 use crate::error::AppError;
 use crate::store::Store;
 use crate::store::conversations::{ConversationId, MessageId};
+use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
@@ -30,7 +32,8 @@ fn spawn_reply(app: AppHandle, store: Arc<Store>, engine: Arc<dyn Engine>, p: Pr
 
 /// Send `text` as a reply to `parent_id` (or as the first message), in an
 /// existing conversation or, with `conversation_id` = null, a new one.
-/// `attachment_ids` must be empty until attachments exist (Task 11).
+/// `attachment_ids` are files picked with `attach_file`; each can be sent once.
+/// An unknown or already used id is refused before anything is saved.
 #[tauri::command]
 #[specta::specta]
 pub async fn send_message(
@@ -43,15 +46,22 @@ pub async fn send_message(
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
     let engine = state.engine()?;
-    let p = service::send_message(
-        &store,
-        &*engine,
-        &state.active_streams,
-        conversation_id,
-        parent_id,
-        &text,
-        &attachment_ids,
-    )
+    let p = attachments::with_taken(&state.pending, &attachment_ids, |files| {
+        let (store, engine) = (&store, &engine);
+        let (streams, text) = (&state.active_streams, &text);
+        async move {
+            service::send_message(
+                store,
+                &**engine,
+                streams,
+                conversation_id,
+                parent_id,
+                text,
+                &files,
+            )
+            .await
+        }
+    })
     .await?;
     let result = p.result;
     spawn_reply(app, store, engine, p);
@@ -81,6 +91,8 @@ pub async fn regenerate(
 }
 
 /// Save `text` as a new version of `user_message_id` (a new sibling) and reply to it.
+/// `attachment_ids` null keeps the files the message had; a list uses exactly
+/// those picked files instead.
 #[tauri::command]
 #[specta::specta]
 pub async fn edit_message(
@@ -88,17 +100,41 @@ pub async fn edit_message(
     state: State<'_, AppState>,
     user_message_id: MessageId,
     text: String,
+    attachment_ids: Option<Vec<i64>>,
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
     let engine = state.engine()?;
-    let p = service::edit_message(
-        &store,
-        &*engine,
-        &state.active_streams,
-        user_message_id,
-        &text,
-    )
-    .await?;
+    let p = match attachment_ids {
+        None => {
+            service::edit_message(
+                &store,
+                &*engine,
+                &state.active_streams,
+                user_message_id,
+                &text,
+                None,
+            )
+            .await?
+        }
+        Some(ids) => {
+            attachments::with_taken(&state.pending, &ids, |files| {
+                let (store, engine) = (&store, &engine);
+                let (streams, text) = (&state.active_streams, &text);
+                async move {
+                    service::edit_message(
+                        store,
+                        &**engine,
+                        streams,
+                        user_message_id,
+                        text,
+                        Some(&files),
+                    )
+                    .await
+                }
+            })
+            .await?
+        }
+    };
     let result = p.result;
     spawn_reply(app, store, engine, p);
     Ok(result)
@@ -134,6 +170,38 @@ pub async fn switch_branch(
     let store = state.store()?;
     let engine = state.engine().ok();
     service::switch_branch(&store, engine.as_deref(), message_id).await
+}
+
+/// Read a text or PDF file, count its tokens and hold it for the next send.
+/// `conversation_id` / `leaf_id` name the page and branch the file is for, so
+/// the result can say how much room is left there. The file is read only from
+/// `path`, and only after its size is checked.
+#[tauri::command]
+#[specta::specta]
+pub async fn attach_file(
+    state: State<'_, AppState>,
+    path: String,
+    conversation_id: Option<ConversationId>,
+    leaf_id: Option<MessageId>,
+) -> Result<AttachmentInfo, AppError> {
+    let store = state.store()?;
+    let engine = state.engine()?;
+    attachments::attach(
+        &store,
+        &*engine,
+        &state.pending,
+        Path::new(&path),
+        conversation_id,
+        leaf_id,
+    )
+    .await
+}
+
+/// Forget a picked file (its chip was removed). Harmless for an unknown id.
+#[tauri::command]
+#[specta::specta]
+pub fn drop_attachment(state: State<'_, AppState>, id: i64) {
+    state.pending.drop_one(id);
 }
 
 #[cfg(test)]
@@ -424,6 +492,7 @@ mod tests {
             &r.streams,
             first.user_message_id,
             "second question",
+            None,
         )
         .await
         .unwrap();
@@ -457,7 +526,8 @@ mod tests {
                 &r.engine,
                 &r.streams,
                 first.assistant_message_id,
-                "x"
+                "x",
+                None
             )
             .await,
             Err(AppError::Invalid(_))
@@ -622,9 +692,16 @@ mod tests {
         );
         // editing the first message still makes a new first version
         r.engine.push_reply("two");
-        let p = edit_message(&r.store, &r.engine, &r.streams, first.user_message_id, "hi")
-            .await
-            .unwrap();
+        let p = edit_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            first.user_message_id,
+            "hi",
+            None,
+        )
+        .await
+        .unwrap();
         r.run(p).await;
         assert_eq!(root_messages(&r.store, c).unwrap().len(), 2);
     }
@@ -802,8 +879,6 @@ mod tests {
             r.send(None, None, "   ").await,
             Err(AppError::Invalid(m)) if m == MSG_EMPTY
         ));
-        let attached = send_message(&r.store, &r.engine, &r.streams, None, None, "hi", &[3]).await;
-        assert!(matches!(attached, Err(AppError::Invalid(m)) if m == MSG_NO_ATTACHMENTS));
         assert!(matches!(
             r.send(Some(ConversationId(77)), None, "hi").await,
             Err(AppError::NotFound)
@@ -834,5 +909,254 @@ mod tests {
         assert_eq!(t.leaf_id, None);
         assert!(t.memory.is_none());
         assert_eq!(t.title, DEFAULT_TITLE);
+    }
+
+    fn file(name: &str, text: &str) -> NewAttachment {
+        NewAttachment {
+            filename: name.into(),
+            extracted_text: text.into(),
+            byte_size: text.len() as u32,
+        }
+    }
+
+    const BLOCK: &str = "<file name=\"notes.md\">\nbudget due Friday\n</file>\n\nWhen is it due?";
+
+    impl Rig {
+        async fn send_files(
+            &self,
+            c: Option<ConversationId>,
+            parent: Option<MessageId>,
+            text: &str,
+            files: &[NewAttachment],
+        ) -> crate::error::Result<SendResult> {
+            let p = send_message(
+                &self.store,
+                &self.engine,
+                &self.streams,
+                c,
+                parent,
+                text,
+                files,
+            )
+            .await?;
+            let r = p.result;
+            self.run(p).await;
+            Ok(r)
+        }
+
+        /// The last request whose final message ends with `last`.
+        fn request_ending_with(&self, last: &str) -> crate::engine::ChatRequest {
+            self.engine
+                .requests()
+                .into_iter()
+                .rev()
+                .find(|q| q.messages.last().is_some_and(|m| m.content.ends_with(last)))
+                .unwrap_or_else(|| panic!("no request ended with {last:?}"))
+        }
+    }
+
+    #[tokio::test]
+    async fn files_are_saved_with_the_message_and_read_by_the_model_every_turn() {
+        let r = rig(4096);
+        r.engine.push_reply("It is due Friday.").push_reply("Title");
+        let first = r
+            .send_files(
+                None,
+                None,
+                "When is it due?",
+                &[file("notes.md", "budget due Friday")],
+            )
+            .await
+            .unwrap();
+        let c = first.conversation_id;
+        assert_eq!(r.count("SELECT count(*) FROM attachments"), 1);
+        // the typed text is stored as typed; the model reads the file block first
+        assert_eq!(
+            get_message(&r.store, first.user_message_id)
+                .unwrap()
+                .content,
+            "When is it due?"
+        );
+        let req = r.request_ending_with("When is it due?");
+        assert_eq!(req.messages[1].content, BLOCK);
+
+        // the view learns the file's name, never its text
+        let t = get_thread(&r.store, Some(&r.engine), c, None)
+            .await
+            .unwrap();
+        assert_eq!(t.messages[0].attachments.len(), 1);
+        assert_eq!(t.messages[0].attachments[0].filename, "notes.md");
+        assert!(t.messages[1].attachments.is_empty());
+
+        // a later turn still carries the file, and memory counts it
+        r.engine.push_reply("Yes.");
+        r.send(Some(c), Some(first.assistant_message_id), "Sure?")
+            .await
+            .unwrap();
+        let later = r.request_ending_with("Sure?");
+        assert_eq!(later.messages[1].content, BLOCK);
+        let with = get_thread(&r.store, Some(&r.engine), c, None)
+            .await
+            .unwrap()
+            .memory
+            .unwrap()
+            .used;
+        r.engine.push_reply("a").push_reply("T");
+        let plain = r.send(None, None, "When is it due?").await.unwrap();
+        let without = get_thread(&r.store, Some(&r.engine), plain.conversation_id, None)
+            .await
+            .unwrap()
+            .memory
+            .unwrap()
+            .used;
+        assert!(
+            with > without + 3,
+            "files count toward memory: {with} vs {without}"
+        );
+
+        // writing the reply again reuses the same file, it is not saved twice
+        let read_file = |r: &Rig| {
+            r.engine
+                .requests()
+                .iter()
+                .filter(|q| q.messages.last().is_some_and(|m| m.content == BLOCK))
+                .count()
+        };
+        let before = read_file(&r);
+        r.engine.push_reply("again");
+        let p = regenerate(&r.store, &r.engine, &r.streams, first.assistant_message_id)
+            .await
+            .unwrap();
+        r.run(p).await;
+        assert_eq!(r.count("SELECT count(*) FROM attachments"), 1);
+        assert_eq!(read_file(&r), before + 1, "the new reply read the file");
+
+        // deleting the page takes its files with it
+        delete_conversation(&r.store, c).unwrap();
+        assert_eq!(r.count("SELECT count(*) FROM attachments"), 0);
+    }
+
+    #[tokio::test]
+    async fn an_edit_keeps_the_files_unless_it_is_given_others() {
+        let r = rig(4096);
+        r.engine.push_reply("a").push_reply("T");
+        let first = r
+            .send_files(
+                None,
+                None,
+                "When is it due?",
+                &[file("notes.md", "budget due Friday")],
+            )
+            .await
+            .unwrap();
+        let edit = |text: &'static str, files: Option<Vec<NewAttachment>>| {
+            let r = &r;
+            async move {
+                r.engine.push_reply("ok");
+                let p = edit_message(
+                    &r.store,
+                    &r.engine,
+                    &r.streams,
+                    first.user_message_id,
+                    text,
+                    files.as_deref(),
+                )
+                .await
+                .unwrap();
+                let id = p.result.user_message_id;
+                r.run(p).await;
+                attachments_for(&r.store, id)
+                    .unwrap()
+                    .into_iter()
+                    .map(|a| a.filename)
+                    .collect::<Vec<_>>()
+            }
+        };
+        // no list: the original's file is copied to the new version
+        assert_eq!(edit("Due when?", None).await, ["notes.md"]);
+        assert_eq!(r.count("SELECT count(*) FROM attachments"), 2);
+        let req = r.request_ending_with("Due when?");
+        assert!(
+            req.messages[1]
+                .content
+                .starts_with("<file name=\"notes.md\">")
+        );
+        // an empty list drops them; another list replaces them
+        assert!(edit("No file now", Some(vec![])).await.is_empty());
+        assert_eq!(
+            edit("Other file", Some(vec![file("other.txt", "zzz")])).await,
+            ["other.txt"]
+        );
+        // the original keeps its own
+        assert_eq!(
+            attachments_for(&r.store, first.user_message_id)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_bigger_than_the_window_is_refused_before_anything_is_saved() {
+        let r = rig(1000);
+        let big = file("huge.txt", &words(900, "x"));
+        let err = r
+            .send_files(None, None, "Read this", std::slice::from_ref(&big))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::TooBig { needed, .. } if needed >= 900),
+            "{err:?}"
+        );
+        assert_eq!(r.count("SELECT count(*) FROM messages"), 0);
+        assert_eq!(r.count("SELECT count(*) FROM attachments"), 0);
+        assert_eq!(r.count("SELECT count(*) FROM conversations"), 0);
+        assert!(r.engine.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn file_tokens_are_part_of_the_condense_check() {
+        // ctx 1000: usable 750. The page takes about 330, so a short message
+        // fits without condensing; a short message with a 330-word file would
+        // fill 88% of the window and must condense first.
+        let r = rig(1000);
+        let (c, leaf) = long_chat(&r.store, 8, 40);
+        r.engine.push_reply("short notes").push_reply("answered");
+        let res = r
+            .send_files(
+                Some(c),
+                Some(leaf),
+                "a b c",
+                &[file("f.txt", &words(330, "f"))],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            r.kinds(res.assistant_message_id).first(),
+            Some(&StreamKind::Condensed)
+        );
+        assert_eq!(condensations_for(&r.store, c).unwrap().len(), 1);
+
+        // the same page and message without the file needs no condensing
+        let r = rig(1000);
+        let (c, leaf) = long_chat(&r.store, 8, 40);
+        r.engine.push_reply("answered");
+        let res = r.send(Some(c), Some(leaf), "a b c").await.unwrap();
+        assert_eq!(
+            r.kinds(res.assistant_message_id).first(),
+            Some(&StreamKind::Token)
+        );
+        assert!(condensations_for(&r.store, c).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_file_needs_a_message_with_it() {
+        let r = rig(4096);
+        let err = r
+            .send_files(None, None, "  ", &[file("a.txt", "text")])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Invalid(m) if m == MSG_EMPTY));
+        assert_eq!(r.count("SELECT count(*) FROM attachments"), 0);
     }
 }

@@ -14,6 +14,8 @@ vi.mock("../../ipc/bindings", () => ({
     stopGeneration: vi.fn(),
     getThread: vi.fn(),
     switchBranch: vi.fn(),
+    attachFile: vi.fn(),
+    dropAttachment: vi.fn(),
   },
   events: {
     chatStream: {
@@ -25,6 +27,9 @@ vi.mock("../../ipc/bindings", () => ({
   },
 }));
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+
+import { open } from "@tauri-apps/plugin-dialog";
 import { commands } from "../../ipc/bindings";
 import { ChatView } from "./ChatView";
 import { resetStreamStore } from "./useChatStream";
@@ -59,7 +64,11 @@ function thread(messages: Message[], extra: Partial<Thread> = {}): Thread {
     conversationId: 1,
     title: "Weekend",
     leafId: messages.at(-1)?.id ?? null,
-    messages: messages.map((m) => ({ message: m, siblings: { index: 0, count: 1, ids: [m.id] } })),
+    messages: messages.map((m) => ({
+      message: m,
+      siblings: { index: 0, count: 1, ids: [m.id] },
+      attachments: [],
+    })),
     condensations: [],
     memory: { used: 46, capacity: 100, state: { kind: "ok" } },
     ...extra,
@@ -71,6 +80,9 @@ beforeEach(() => {
   bus.handler = null;
   vi.mocked(commands.getThread).mockReset();
   vi.mocked(commands.sendMessage).mockReset();
+  vi.mocked(commands.attachFile).mockReset();
+  vi.mocked(commands.dropAttachment).mockReset().mockResolvedValue(undefined);
+  vi.mocked(open).mockReset();
 });
 
 test("streaming tokens append to the last assistant message", async () => {
@@ -365,4 +377,118 @@ test("nothing is sent while a page is loading or failed to open", async () => {
   await user.type(screen.getByRole("textbox", { name: "Message" }), "Still no{Enter}");
   expect(commands.sendMessage).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+});
+
+function info(id: number, filename: string, tokens: number, room: number) {
+  return { id, filename, tokens, byteSize: 2048, room };
+}
+
+async function pickFile(user: ReturnType<typeof userEvent.setup>, path: string) {
+  vi.mocked(open).mockResolvedValueOnce([path]);
+  await user.click(screen.getByRole("button", { name: "Attach a file" }));
+}
+
+test("attachment_too_big_is_blocked", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(thread([]));
+  vi.mocked(commands.attachFile).mockResolvedValue(info(5, "report.txt", 9400, 3100));
+  render(<ChatView conversationId={1} />);
+  await screen.findByRole("textbox", { name: "Message" });
+
+  await pickFile(user, "/docs/report.txt");
+  expect(commands.attachFile).toHaveBeenCalledWith("/docs/report.txt", 1, null);
+  expect(await screen.findByText("Too big: needs 9,400, room for 3,100")).toBeInTheDocument();
+
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Summarize this");
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  await user.keyboard("{Enter}");
+  expect(commands.sendMessage).not.toHaveBeenCalled();
+
+  // Removing the chip (the app forgets the file too) unblocks the send.
+  await user.click(screen.getByRole("button", { name: "Remove report.txt" }));
+  expect(commands.dropAttachment).toHaveBeenCalledWith(5);
+  expect(screen.queryByText(/Too big/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+});
+
+test("a picked file shows its tokens, is sent by id and then clears", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(thread([]));
+  vi.mocked(commands.attachFile).mockResolvedValue(info(7, "notes.md", 1240, 3100));
+  vi.mocked(commands.sendMessage).mockResolvedValue({
+    conversationId: 1,
+    userMessageId: 3,
+    assistantMessageId: 4,
+  });
+  render(<ChatView conversationId={1} />);
+  await screen.findByRole("textbox", { name: "Message" });
+
+  await pickFile(user, "/docs/notes.md");
+  expect(await screen.findByText("1,240 tokens")).toBeInTheDocument();
+  // After the send the page reloads with the saved message and its file.
+  const base = thread([
+    msg(3, "user", "What is due?", null),
+    { ...msg(4, "assistant", "", 3), status: "streaming" },
+  ]);
+  const saved: Thread = {
+    ...base,
+    messages: base.messages.map((m, i) =>
+      i === 0 ? { ...m, attachments: [{ id: 11, filename: "notes.md", byteSize: 2048 }] } : m,
+    ),
+  };
+  vi.mocked(commands.getThread).mockResolvedValue(saved);
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "What is due?{Enter}");
+  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "What is due?", [7]);
+  // The row empties and the sent message names its file.
+  await waitFor(() => {
+    expect(screen.queryByLabelText("Files for this message")).not.toBeInTheDocument();
+  });
+  expect(screen.getByRole("list", { name: "Attached files" })).toHaveTextContent("notes.md");
+});
+
+test("a second file sees the room the first one left", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(thread([]));
+  vi.mocked(commands.attachFile)
+    .mockResolvedValueOnce(info(1, "a.txt", 2000, 3100))
+    .mockResolvedValueOnce(info(2, "b.txt", 1500, 3100));
+  render(<ChatView conversationId={1} />);
+  await screen.findByRole("textbox", { name: "Message" });
+  await pickFile(user, "a.txt");
+  await screen.findByText("2,000 tokens");
+  await pickFile(user, "b.txt");
+  expect(await screen.findByText("Too big: needs 1,500, room for 1,100")).toBeInTheDocument();
+});
+
+test("a file that cannot be read shows a plain message naming it", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(thread([]));
+  vi.mocked(commands.attachFile).mockRejectedValue({
+    kind: "unsupported_file",
+    message: "photo.png could not be attached. Only text, code and PDF files can be attached.",
+  });
+  render(<ChatView conversationId={1} />);
+  await screen.findByRole("textbox", { name: "Message" });
+  await pickFile(user, "photo.png");
+  expect(await screen.findByRole("alert")).toHaveTextContent("photo.png could not be attached");
+  expect(screen.queryByLabelText("Files for this message")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Dismiss file message" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("a refused send keeps the files for another try", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(thread([]));
+  vi.mocked(commands.attachFile).mockResolvedValue(info(7, "notes.md", 100, 3100));
+  vi.mocked(commands.sendMessage).mockRejectedValue({
+    kind: "engine_unavailable",
+    message: "No model is running yet. Choose a model, then try again.",
+  });
+  render(<ChatView conversationId={1} />);
+  await screen.findByRole("textbox", { name: "Message" });
+  await pickFile(user, "notes.md");
+  await screen.findByText("100 tokens");
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Hi{Enter}");
+  expect(await screen.findByText(/No model is running/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove notes.md" })).toBeInTheDocument();
 });

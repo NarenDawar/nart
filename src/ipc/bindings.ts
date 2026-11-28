@@ -11,19 +11,33 @@ export const commands = {
 	/**
 	 *  Send `text` as a reply to `parent_id` (or as the first message), in an
 	 *  existing conversation or, with `conversation_id` = null, a new one.
-	 *  `attachment_ids` must be empty until attachments exist (Task 11).
+	 *  `attachment_ids` are files picked with `attach_file`; each can be sent once.
+	 *  An unknown or already used id is refused before anything is saved.
 	 */
 	sendMessage: (conversationId: ConversationId | null, parentId: MessageId | null, text: string, attachmentIds: number[], options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("send_message", { conversationId, parentId, text, attachmentIds }, options),
 	/**  Write a new reply next to `assistant_message_id` (a new sibling). */
 	regenerate: (assistantMessageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("regenerate", { assistantMessageId }, options),
-	/**  Save `text` as a new version of `user_message_id` (a new sibling) and reply to it. */
-	editMessage: (userMessageId: MessageId, text: string, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("edit_message", { userMessageId, text }, options),
+	/**
+	 *  Save `text` as a new version of `user_message_id` (a new sibling) and reply to it.
+	 *  `attachment_ids` null keeps the files the message had; a list uses exactly
+	 *  those picked files instead.
+	 */
+	editMessage: (userMessageId: MessageId, text: string, attachmentIds: number[] | null, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("edit_message", { userMessageId, text, attachmentIds }, options),
 	/**  Stop the reply being written. Does nothing if it already finished. */
 	stopGeneration: (assistantMessageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<void>("stop_generation", { assistantMessageId }, options),
 	/**  The branch ending at `leaf_id` (or the conversation's active branch). */
 	getThread: (conversationId: ConversationId, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<Thread>("get_thread", { conversationId, leafId }, options),
 	/**  Make the newest branch through `message_id` the active one and return it. */
 	switchBranch: (messageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<Thread>("switch_branch", { messageId }, options),
+	/**
+	 *  Read a text or PDF file, count its tokens and hold it for the next send.
+	 *  `conversation_id` / `leaf_id` name the page and branch the file is for, so
+	 *  the result can say how much room is left there. The file is read only from
+	 *  `path`, and only after its size is checked.
+	 */
+	attachFile: (path: string, conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<AttachmentInfo>("attach_file", { path, conversationId, leafId }, options),
+	/**  Forget a picked file (its chip was removed). Harmless for an unknown id. */
+	dropAttachment: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("drop_attachment", { id }, options),
 	/**  Every page, newest first, optionally filtered by `search`. */
 	listConversations: (search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ConversationSummary[]>("list_conversations", { search }, options),
 	/**  Give a page a new name. Returns the name as saved. */
@@ -51,6 +65,24 @@ export type AppError = {
 export type AppErrorShape = {
 	kind: string,
 	message: string,
+};
+
+/**  What the webview learns when a file is picked. */
+export type AttachmentInfo = {
+	id: number,
+	filename: string,
+	/**  Tokens the file takes in the model's memory. */
+	tokens: number,
+	byteSize: number,
+	/**  Tokens still free on the page the file is for, before this file. */
+	room: number,
+};
+
+/**  What the webview shows of a saved file: its name and size, never its text. */
+export type AttachmentRef = {
+	id: number,
+	filename: string,
+	byteSize: number,
 };
 
 /**
@@ -173,6 +205,8 @@ export type Thread = {
 export type ThreadMessage = {
 	message: Message,
 	siblings: SiblingInfo,
+	/**  Files sent with this message (names and sizes, never their text). */
+	attachments: AttachmentRef[],
 };
 
 /* Tauri Specta runtime */

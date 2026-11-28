@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from "react";
 import type { MemoryView } from "../../ipc/bindings";
 import { Icon } from "../../icons";
+import { formatCount, tooBigText, type Chip } from "./useAttachments";
 
 interface ComposerProps {
   value: string;
@@ -17,6 +18,19 @@ interface ComposerProps {
   /** Show the one-line memory explanation (off while a more specific notice shows). */
   explainFull?: boolean;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
+  /** Files picked for this message. */
+  files?: Chip[];
+  /** A file is too big for the page: sending waits until it is removed. */
+  filesBlocked?: boolean;
+  /** A plain message about a file that could not be attached. */
+  fileProblem?: string | null;
+  /** A file is being dragged over the composer. */
+  dropping?: boolean;
+  onAttach?: () => void;
+  onRemoveFile?: (id: number) => void;
+  onDismissFileProblem?: () => void;
+  /** The composer's outer element, where dropped files are accepted. */
+  zoneRef?: RefObject<HTMLDivElement | null>;
 }
 
 /** Share of memory in use, 0 to 100. */
@@ -42,10 +56,18 @@ export function Composer({
   blocked = false,
   explainFull = true,
   inputRef,
+  files = [],
+  filesBlocked = false,
+  fileProblem = null,
+  dropping = false,
+  onAttach,
+  onRemoveFile,
+  onDismissFileProblem,
+  zoneRef,
 }: ComposerProps) {
   const own = useRef<HTMLTextAreaElement | null>(null);
   const box = inputRef ?? own;
-  const canSend = value.trim() !== "" && !streaming && !pending && !blocked;
+  const canSend = value.trim() !== "" && !streaming && !pending && !blocked && !filesBlocked;
 
   // Grow with the text up to a limit, then scroll.
   useLayoutEffect(() => {
@@ -74,20 +96,65 @@ export function Composer({
   const full = memoryIsFull(memory);
 
   return (
-    <div className="composer">
+    <div className="composer" ref={zoneRef}>
       {full && explainFull && (
         <p className="composer__warning">
           Memory is getting full. Older messages will be condensed to make room, and nothing is
           deleted.
         </p>
       )}
-      <div className="composer__field" data-busy={pending || streaming}>
+      {fileProblem !== null && (
+        <div className="composer__problem" role="alert">
+          <p>{fileProblem}</p>
+          <button
+            type="button"
+            className="icon-button icon-button--small"
+            aria-label="Dismiss file message"
+            title="Dismiss"
+            onClick={onDismissFileProblem}
+          >
+            <Icon.X size={14} />
+          </button>
+        </div>
+      )}
+      {files.length > 0 && (
+        <ul className="composer__files" aria-label="Files for this message">
+          {files.map((f) => (
+            <li key={f.id} className="chip" data-state={f.tooBig ? "toobig" : "ok"}>
+              <Icon.Paperclip size={14} className="chip__icon" />
+              <span className="chip__name" title={f.filename}>
+                {f.filename}
+              </span>
+              <span className="chip__note">
+                {f.tooBig ? tooBigText(f.tooBig) : `${formatCount(f.tokens)} tokens`}
+              </span>
+              <button
+                type="button"
+                className="icon-button icon-button--small"
+                aria-label={`Remove ${f.filename}`}
+                title="Remove"
+                onClick={() => {
+                  onRemoveFile?.(f.id);
+                }}
+              >
+                <Icon.X size={14} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div
+        className="composer__field"
+        data-busy={pending || streaming}
+        data-drop={dropping ? "true" : undefined}
+      >
         <button
           type="button"
           className="icon-button"
           aria-label="Attach a file"
-          title="Attaching files is not available yet"
-          disabled
+          title="Attach a file"
+          disabled={onAttach === undefined || streaming || pending || blocked}
+          onClick={onAttach}
         >
           <Icon.Paperclip />
         </button>

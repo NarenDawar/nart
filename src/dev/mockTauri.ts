@@ -154,7 +154,11 @@ function chatThread(): Thread {
 }
 
 function tm(message: Message, siblings?: ThreadMessage["siblings"]): ThreadMessage {
-  return { message, siblings: siblings ?? { index: 0, count: 1, ids: [message.id] } };
+  return {
+    message,
+    siblings: siblings ?? { index: 0, count: 1, ids: [message.id] },
+    attachments: [],
+  };
 }
 
 const threads = new Map<number, Thread>();
@@ -252,6 +256,24 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         (args["parentId"] as number | null) ?? null,
       ) as T;
     }
+    case "attach_file": {
+      const path = String(args["path"]);
+      const filename = path.split(/[/\\]/).pop() ?? path;
+      return {
+        id: nextId++,
+        filename,
+        tokens: filename.includes("big") ? 9400 : 1240,
+        byteSize: 5200,
+        room: 3100,
+      } as T;
+    }
+    case "drop_attachment":
+      return undefined as T;
+    case "plugin:dialog|open":
+      // Scene "files": picking returns two files, the second too big for the page.
+      return (
+        scene === "files" ? ["/home/me/budget-2026.csv", "/home/me/big-annual-report.pdf"] : null
+      ) as T;
     case "regenerate":
     case "edit_message":
       // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object

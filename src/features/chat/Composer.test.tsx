@@ -72,3 +72,28 @@ test("an empty message is not sent", async () => {
   expect(onSend).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
 });
+
+test("a file chip names the file and its tokens and is removed from the keyboard", async () => {
+  const user = userEvent.setup();
+  const onRemoveFile = vi.fn();
+  render(
+    <Composer
+      value="hi"
+      onChange={() => undefined}
+      onSend={() => undefined}
+      onStop={() => undefined}
+      streaming={false}
+      pending={false}
+      memory={memory}
+      files={[{ id: 3, filename: "budget.csv", tokens: 12_345, byteSize: 9, tooBig: null }]}
+      onRemoveFile={onRemoveFile}
+      onAttach={() => undefined}
+    />,
+  );
+  expect(screen.getByText("budget.csv")).toBeInTheDocument();
+  expect(screen.getByText("12,345 tokens")).toBeInTheDocument();
+  await user.tab(); // the chips come before the field, so the first stop is Remove
+  expect(screen.getByRole("button", { name: "Remove budget.csv" })).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(onRemoveFile).toHaveBeenCalledWith(3);
+});

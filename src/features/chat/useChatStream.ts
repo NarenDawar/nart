@@ -11,6 +11,7 @@ import {
   commands,
   events,
   type ChatStream,
+  type AttachmentRef,
   type ConversationId,
   type Message,
   type MessageId,
@@ -158,6 +159,8 @@ export function resetStreamStore(): void {
 export interface ChatMessage {
   message: Message;
   siblings: SiblingInfo;
+  /** Files sent with this (user) message. */
+  attachments: AttachmentRef[];
   /** The plain error a failed reply came with, when the app heard it. */
   errorText: string | null;
   /** The reply was stopped at its length limit (known for replies written this session). */
@@ -186,12 +189,20 @@ export interface ChatStreamApi {
   notice: string | null;
   dismissError: () => void;
   dismissNotice: () => void;
-  send: (text: string) => Promise<boolean>;
+  /** `files` are the files picked for this message (already read by `attachFile`). */
+  send: (text: string, files?: SentFile[]) => Promise<boolean>;
   stop: () => void;
   regenerate: (assistantId: MessageId) => Promise<boolean>;
   edit: (userId: MessageId, text: string) => Promise<boolean>;
   switchBranch: (messageId: MessageId) => Promise<void>;
   reload: () => void;
+}
+
+/** A file picked for a message: its id (to send) and what to show meanwhile. */
+export interface SentFile {
+  id: number;
+  filename: string;
+  byteSize: number;
 }
 
 interface Options {
@@ -252,7 +263,8 @@ function withRealIds(t: Thread, r: SendResult): Thread {
     ...t,
     conversationId: r.conversationId,
     leafId: r.assistantMessageId,
-    messages: t.messages.map(({ message, siblings }) => ({
+    messages: t.messages.map(({ message, siblings, attachments }) => ({
+      attachments,
       message: {
         ...message,
         id: swap(message.id),
@@ -469,7 +481,7 @@ export function useChatStream(
   );
 
   const send = useCallback(
-    (text: string) => {
+    (text: string, files: SentFile[] = []) => {
       if (busyRef.current || text.trim() === "") return Promise.resolve(false);
       const c = convRef.current;
       // An existing page that has not loaded (or failed to): sending now
@@ -485,14 +497,27 @@ export function useChatStream(
           {
             message: tempMessage(TEMP_USER, base.conversationId, parent, "user", text),
             siblings: only(TEMP_USER),
+            attachments: files.map((f) => ({
+              id: f.id,
+              filename: f.filename,
+              byteSize: f.byteSize,
+            })),
           },
           {
             message: tempMessage(TEMP_REPLY, base.conversationId, TEMP_USER, "assistant", ""),
             siblings: only(TEMP_REPLY),
+            attachments: [],
           },
         ],
       };
-      return run(optimistic, () => commands.sendMessage(c, parent, text, []));
+      return run(optimistic, () =>
+        commands.sendMessage(
+          c,
+          parent,
+          text,
+          files.map((f) => f.id),
+        ),
+      );
     },
     [run],
   );
@@ -517,6 +542,7 @@ export function useChatStream(
               "",
             ),
             siblings: plusOne(target.siblings, TEMP_REPLY),
+            attachments: [],
           },
         ],
       };
@@ -545,14 +571,17 @@ export function useChatStream(
               text,
             ),
             siblings: plusOne(target.siblings, TEMP_USER),
+            attachments: target.attachments,
           },
           {
             message: tempMessage(TEMP_REPLY, t.conversationId, TEMP_USER, "assistant", ""),
             siblings: only(TEMP_REPLY),
+            attachments: [],
           },
         ],
       };
-      return run(optimistic, () => commands.editMessage(userId, text));
+      // No file list: the edit keeps the files the message had.
+      return run(optimistic, () => commands.editMessage(userId, text, null));
     },
     [run],
   );
@@ -584,19 +613,26 @@ export function useChatStream(
       leafId: thread.leafId,
       condensations: thread.condensations,
       memory: thread.memory,
-      messages: thread.messages.map(({ message, siblings }) => {
+      messages: thread.messages.map(({ message, siblings, attachments }) => {
         const l = message.role === "assistant" ? live.get(message.id) : undefined;
-        if (!l) return { message, siblings, errorText: null };
+        if (!l) return { message, siblings, attachments, errorText: null };
         if (l.end === null) {
           // The live text holds every token since the send; the saved text is a prefix.
           const content = l.text.length >= message.content.length ? l.text : message.content;
           return {
             message: { ...message, content, status: "streaming" },
             siblings,
+            attachments,
             errorText: null,
           };
         }
-        return { message, siblings, errorText: l.error, lengthLimited: l.lengthLimited };
+        return {
+          message,
+          siblings,
+          attachments,
+          errorText: l.error,
+          lengthLimited: l.lengthLimited,
+        };
       }),
     };
   }, [thread, live]);

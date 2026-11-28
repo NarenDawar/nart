@@ -1,0 +1,596 @@
+//! File attachments: reading a text or PDF file, holding it until the message
+//! is sent, and writing it into the prompt.
+//!
+//! A file is read once, when the user picks it (`attach`). It waits in
+//! `PendingAttachments` (memory only, gone when the app closes) until a send
+//! or edit consumes it, which saves it with the message in one transaction.
+//! File contents are never logged.
+
+use crate::chat::service;
+use crate::engine::Engine;
+use crate::error::{AppError, Result};
+use crate::store::Store;
+use crate::store::conversations::{
+    Attachment, ConversationId, Message, MessageId, NewAttachment, attachments_for,
+};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+/// Largest file that is read at all.
+pub const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// The files of the messages on a branch, by message.
+pub type Files = HashMap<MessageId, Vec<Attachment>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extracted {
+    pub filename: String,
+    pub text: String,
+    pub byte_size: u64,
+}
+
+fn unsupported(name: &str, why: &str) -> AppError {
+    AppError::UnsupportedFile(format!("{name} could not be attached. {why}"))
+}
+
+/// Reads `path` as text (any UTF-8 file: notes, Markdown, CSV, JSON, code) or,
+/// for `.pdf`, as the text of its pages. Binary files, files over 20 MB and
+/// PDFs without readable text are refused with a message naming the file.
+/// The size is checked before the file is read.
+pub fn extract(path: &Path) -> Result<Extracted> {
+    let filename = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| AppError::UnsupportedFile("That is not a file.".into()))?;
+    let meta = std::fs::metadata(path).map_err(|e| {
+        let why = match e.kind() {
+            std::io::ErrorKind::NotFound => "It no longer exists. Pick the file again.",
+            std::io::ErrorKind::PermissionDenied => {
+                "This app is not allowed to read it. Check its permissions."
+            }
+            _ => "It could not be read. Check that it is not open elsewhere and try again.",
+        };
+        unsupported(&filename, why)
+    })?;
+    if !meta.is_file() {
+        return Err(unsupported(
+            &filename,
+            "Only files can be attached, not folders.",
+        ));
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(unsupported(
+            &filename,
+            "Files over 20 MB are too large. Attach a smaller file, or a part of it.",
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|_| {
+        unsupported(
+            &filename,
+            "It could not be read. Check that it is not open elsewhere and try again.",
+        )
+    })?;
+    let is_pdf = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    let text = if is_pdf {
+        pdf_text(&bytes, &filename)?
+    } else {
+        plain_text(bytes, &filename)?
+    };
+    if text.trim().is_empty() {
+        return Err(unsupported(&filename, "It has no text in it."));
+    }
+    Ok(Extracted {
+        filename,
+        text,
+        byte_size: meta.len(),
+    })
+}
+
+fn plain_text(bytes: Vec<u8>, name: &str) -> Result<String> {
+    let not_text = || {
+        unsupported(
+            name,
+            "Only text, code and PDF files can be attached. Export it as text or PDF first.",
+        )
+    };
+    if bytes.contains(&0) {
+        return Err(not_text());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| not_text())?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
+/// A malformed PDF can make the parser panic. That must never take the app
+/// down, so the panic is caught and reported like any other unreadable file
+/// (the release profile unwinds for exactly this reason).
+fn pdf_text(bytes: &[u8], name: &str) -> Result<String> {
+    let parsed = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes));
+    match parsed {
+        Ok(Ok(text)) if !text.trim().is_empty() => Ok(text),
+        Ok(Ok(_)) => Err(unsupported(
+            name,
+            "It has no text to read; it may be scanned pages. Attach a text version instead.",
+        )),
+        Ok(Err(_)) | Err(_) => Err(unsupported(
+            name,
+            "The PDF is damaged, locked with a password or in a format that cannot be read. Attach a text version instead.",
+        )),
+    }
+}
+
+/// The file's name made safe to sit inside `name="..."`.
+fn tag_name(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '"' => '\'',
+            '\n' | '\r' => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+/// One file as the model reads it.
+pub fn file_block(name: &str, text: &str) -> String {
+    format!("<file name=\"{}\">\n{}\n</file>", tag_name(name), text)
+}
+
+/// A user message as the model reads it: its files first, each in a
+/// `<file>` block, then what was typed, all separated by blank lines.
+/// (A question placed after the material it is about is read more reliably.)
+pub fn with_files(text: &str, files: &[Attachment]) -> String {
+    if files.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for f in files {
+        out.push_str(&file_block(&f.filename, &f.extracted_text));
+        out.push_str("\n\n");
+    }
+    out.push_str(text);
+    out
+}
+
+/// The same, for a message about to be saved.
+pub fn with_new_files(text: &str, files: &[NewAttachment]) -> String {
+    let saved: Vec<Attachment> = files
+        .iter()
+        .map(|f| Attachment {
+            id: 0,
+            message_id: MessageId(0),
+            filename: f.filename.clone(),
+            extracted_text: f.extracted_text.clone(),
+            byte_size: f.byte_size,
+        })
+        .collect();
+    with_files(text, &saved)
+}
+
+/// The files of the user messages in `path`.
+pub fn files_for(store: &Store, path: &[Message]) -> Result<Files> {
+    let mut out = Files::new();
+    for m in path {
+        let files = attachments_for(store, m.id)?;
+        if !files.is_empty() {
+            out.insert(m.id, files);
+        }
+    }
+    Ok(out)
+}
+
+/// A picked file waiting for its message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub filename: String,
+    pub text: String,
+    pub byte_size: u32,
+    pub tokens: u32,
+}
+
+impl From<&Pending> for NewAttachment {
+    fn from(p: &Pending) -> Self {
+        NewAttachment {
+            filename: p.filename.clone(),
+            extracted_text: p.text.clone(),
+            byte_size: p.byte_size,
+        }
+    }
+}
+
+/// What the webview learns when a file is picked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentInfo {
+    pub id: i64,
+    pub filename: String,
+    /// Tokens the file takes in the model's memory.
+    pub tokens: u32,
+    pub byte_size: u32,
+    /// Tokens still free on the page the file is for, before this file.
+    pub room: u32,
+}
+
+pub const MSG_UNKNOWN_ATTACHMENT: &str =
+    "That file is no longer attached. Attach it again to send it.";
+
+#[derive(Default)]
+struct PendingInner {
+    next: i64,
+    held: HashMap<i64, Pending>,
+}
+
+/// Picked files not yet sent. Memory only: they vanish when the app closes.
+#[derive(Default)]
+pub struct PendingAttachments {
+    inner: Mutex<PendingInner>,
+}
+
+impl PendingAttachments {
+    fn lock(&self) -> std::sync::MutexGuard<'_, PendingInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn add(&self, p: Pending) -> i64 {
+        let mut g = self.lock();
+        g.next += 1;
+        let id = g.next;
+        g.held.insert(id, p);
+        id
+    }
+
+    /// Takes every id out, or none: an unknown or already used id (or the
+    /// same id twice) refuses the whole list and leaves the rest held.
+    pub fn take(&self, ids: &[i64]) -> Result<Vec<(i64, Pending)>> {
+        let mut g = self.lock();
+        let mut taken = Vec::with_capacity(ids.len());
+        for id in ids {
+            match g.held.remove(id) {
+                Some(p) => taken.push((*id, p)),
+                None => {
+                    for (id, p) in taken {
+                        g.held.insert(id, p);
+                    }
+                    return Err(AppError::Invalid(MSG_UNKNOWN_ATTACHMENT.into()));
+                }
+            }
+        }
+        Ok(taken)
+    }
+
+    /// Puts files back after a send that did not go through.
+    pub fn restore(&self, taken: Vec<(i64, Pending)>) {
+        let mut g = self.lock();
+        for (id, p) in taken {
+            g.held.insert(id, p);
+        }
+    }
+
+    /// Forgets one file (its chip was removed). Harmless for an unknown id.
+    pub fn drop_one(&self, id: i64) {
+        self.lock().held.remove(&id);
+    }
+
+    pub fn len(&self) -> usize {
+        self.lock().held.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Runs `send` with the files behind `ids`, taking them out of `pending`
+/// first so a second send cannot use them again (ruling R13). An unknown or
+/// already used id refuses the send before it starts; if `send` fails the
+/// files are put back, so the user can try again without picking them again.
+pub async fn with_taken<T, F, Fut>(pending: &PendingAttachments, ids: &[i64], send: F) -> Result<T>
+where
+    F: FnOnce(Vec<NewAttachment>) -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let taken = pending.take(ids)?;
+    let files: Vec<NewAttachment> = taken.iter().map(|(_, p)| p.into()).collect();
+    match send(files).await {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            pending.restore(taken);
+            Err(e)
+        }
+    }
+}
+
+/// Reads `path`, counts its tokens and holds it for the next send.
+///
+/// `conversation` / `leaf` say which page and branch the file is for, so the
+/// result can report the room left there. A file bigger than that room is
+/// still held and reported; the view refuses to send it.
+pub async fn attach(
+    store: &Store,
+    engine: &dyn Engine,
+    pending: &PendingAttachments,
+    path: &Path,
+    conversation: Option<ConversationId>,
+    leaf: Option<MessageId>,
+) -> Result<AttachmentInfo> {
+    let owned = path.to_path_buf();
+    let extracted = tokio::task::spawn_blocking(move || extract(&owned))
+        .await
+        .map_err(|_| {
+            AppError::UnsupportedFile(
+                "That file could not be read. Try another file or a text version.".into(),
+            )
+        })??;
+    let tokens = engine
+        .count_tokens(&file_block(&extracted.filename, &extracted.text))
+        .await?;
+    let room = service::branch_room(store, engine, conversation, leaf).await?;
+    let byte_size = extracted.byte_size.min(u32::MAX as u64) as u32;
+    let id = pending.add(Pending {
+        filename: extracted.filename.clone(),
+        text: extracted.text,
+        byte_size,
+        tokens,
+    });
+    Ok(AttachmentInfo {
+        id,
+        filename: extracted.filename,
+        tokens,
+        byte_size,
+        room,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::FakeEngine;
+    use crate::store::conversations::{
+        MessageStatus, NewMessage, Role, create_conversation, get_message, insert_exchange_with,
+    };
+    use crate::store::testutil::fresh;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn extracts_markdown() {
+        let e = extract(&fixture("notes.md")).unwrap();
+        assert_eq!(e.filename, "notes.md");
+        assert!(e.text.contains("**budget** is due Friday"));
+        assert_eq!(
+            e.byte_size,
+            std::fs::metadata(fixture("notes.md")).unwrap().len()
+        );
+    }
+
+    #[test]
+    fn extracts_pdf_text() {
+        let e = extract(&fixture("sample.pdf")).unwrap();
+        assert_eq!(e.filename, "sample.pdf");
+        assert!(e.text.contains("quarterly"), "got {:?}", e.text);
+    }
+
+    #[test]
+    fn rejects_binary_file() {
+        let err = extract(&fixture("image.png")).unwrap_err();
+        assert!(matches!(&err, AppError::UnsupportedFile(m) if m.contains("image.png")));
+    }
+
+    #[test]
+    fn rejects_over_20mb() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("huge.txt");
+        let f = std::fs::File::create(&p).unwrap();
+        f.set_len(MAX_FILE_BYTES + 1).unwrap();
+        let err = extract(&p).unwrap_err();
+        assert!(
+            matches!(&err, AppError::UnsupportedFile(m) if m.contains("huge.txt") && m.contains("20 MB"))
+        );
+        // exactly 20 MB is allowed in size terms (it is then judged by content)
+        f.set_len(MAX_FILE_BYTES).unwrap();
+        // (zeros are not text, so it is refused for that, not for its size)
+        assert!(matches!(extract(&p), Err(AppError::UnsupportedFile(m)) if !m.contains("20 MB")));
+    }
+
+    #[test]
+    fn a_text_file_with_a_binary_body_or_bad_pdf_is_refused_plainly() {
+        let d = tempfile::tempdir().unwrap();
+        let nul = d.path().join("data.txt");
+        std::fs::write(&nul, b"abc\0def").unwrap();
+        assert!(
+            matches!(extract(&nul), Err(AppError::UnsupportedFile(m)) if m.contains("data.txt"))
+        );
+        let latin = d.path().join("old.csv");
+        std::fs::write(&latin, [0x63, 0x61, 0x66, 0xe9]).unwrap();
+        assert!(matches!(extract(&latin), Err(AppError::UnsupportedFile(_))));
+        let junk = d.path().join("broken.pdf");
+        std::fs::write(&junk, b"%PDF-1.4\nthis is not a pdf at all").unwrap();
+        assert!(
+            matches!(extract(&junk), Err(AppError::UnsupportedFile(m)) if m.contains("broken.pdf"))
+        );
+        let truncated = d.path().join("cut.pdf");
+        let whole = std::fs::read(fixture("sample.pdf")).unwrap();
+        std::fs::write(&truncated, &whole[..whole.len() / 2]).unwrap();
+        // either a plain error or text, but never a panic
+        let _ = extract(&truncated);
+        let missing = d.path().join("gone.txt");
+        assert!(
+            matches!(extract(&missing), Err(AppError::UnsupportedFile(m)) if m.contains("gone.txt"))
+        );
+        assert!(matches!(
+            extract(d.path()),
+            Err(AppError::UnsupportedFile(_))
+        ));
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_dropped() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("bom.txt");
+        std::fs::write(&p, "\u{feff}hello").unwrap();
+        assert_eq!(extract(&p).unwrap().text, "hello");
+    }
+
+    #[test]
+    fn file_block_format_is_exact() {
+        assert_eq!(
+            file_block("a.txt", "body"),
+            "<file name=\"a.txt\">\nbody\n</file>"
+        );
+        assert_eq!(
+            file_block("we\"ird\n.txt", "x"),
+            "<file name=\"we'ird .txt\">\nx\n</file>"
+        );
+    }
+
+    fn pending(name: &str, tokens: u32) -> Pending {
+        Pending {
+            filename: name.into(),
+            text: "body".into(),
+            byte_size: 4,
+            tokens,
+        }
+    }
+
+    #[test]
+    fn a_pending_file_is_consumed_once() {
+        let p = PendingAttachments::default();
+        let a = p.add(pending("a.txt", 5));
+        let b = p.add(pending("b.txt", 6));
+        assert_ne!(a, b);
+        let taken = p.take(&[a, b]).unwrap();
+        assert_eq!(taken.len(), 2);
+        assert!(p.is_empty());
+        assert!(matches!(p.take(&[a]), Err(AppError::Invalid(m)) if m == MSG_UNKNOWN_ATTACHMENT));
+    }
+
+    #[test]
+    fn unknown_and_repeated_ids_are_refused_and_nothing_is_lost() {
+        let p = PendingAttachments::default();
+        let a = p.add(pending("a.txt", 5));
+        assert!(matches!(p.take(&[a, 999]), Err(AppError::Invalid(_))));
+        assert_eq!(p.len(), 1, "a refused list keeps the good file");
+        assert!(matches!(p.take(&[a, a]), Err(AppError::Invalid(_))));
+        assert_eq!(p.len(), 1);
+        // a failed send puts them back
+        let taken = p.take(&[a]).unwrap();
+        p.restore(taken);
+        assert_eq!(p.len(), 1);
+        p.drop_one(a);
+        p.drop_one(a);
+        assert!(p.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_send_consumes_the_file_once_and_a_failed_send_gives_it_back() {
+        let p = PendingAttachments::default();
+        let id = p.add(pending("a.txt", 5));
+        // refused before the send runs
+        let ran = std::cell::Cell::new(false);
+        let r: Result<()> = with_taken(&p, &[id, 99], |_| async {
+            ran.set(true);
+            Ok(())
+        })
+        .await;
+        assert!(matches!(r, Err(AppError::Invalid(_))));
+        assert!(!ran.get());
+        assert_eq!(p.len(), 1);
+        // a failed send restores it
+        let r: Result<()> = with_taken(&p, &[id], |files| async move {
+            assert_eq!(files[0].filename, "a.txt");
+            Err(AppError::Busy)
+        })
+        .await;
+        assert!(matches!(r, Err(AppError::Busy)));
+        assert_eq!(p.len(), 1);
+        // a good one consumes it; a second send with the same id is refused
+        with_taken(&p, &[id], |files| async move { Ok(files.len()) })
+            .await
+            .unwrap();
+        assert!(p.is_empty());
+        let again: Result<usize> = with_taken(&p, &[id], |f| async move { Ok(f.len()) }).await;
+        assert!(matches!(again, Err(AppError::Invalid(m)) if m == MSG_UNKNOWN_ATTACHMENT));
+    }
+
+    #[tokio::test]
+    async fn attach_counts_tokens_and_reports_room() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let held = PendingAttachments::default();
+        let info = attach(&store, &engine, &held, &fixture("notes.md"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(info.filename, "notes.md");
+        // FakeEngine counts words; the block adds the tag words
+        assert!(info.tokens >= 7, "{info:?}");
+        // a blank page: usable window minus the system prompt
+        let usable = 4096 - crate::chat::memory::reply_reserve(4096);
+        assert!(info.room < usable && info.room > usable - 100, "{info:?}");
+        assert_eq!(held.len(), 1);
+        let taken = held.take(&[info.id]).unwrap();
+        assert_eq!(taken[0].1.filename, "notes.md");
+    }
+
+    #[tokio::test]
+    async fn attach_refuses_a_bad_file_and_holds_nothing() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let held = PendingAttachments::default();
+        let err = attach(&store, &engine, &held, &fixture("image.png"), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::UnsupportedFile(_)));
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn saved_files_come_back_in_order_and_follow_their_message() {
+        let (_d, _k, store) = fresh();
+        let c = create_conversation(&store, "T", None).unwrap();
+        let files = [
+            NewAttachment {
+                filename: "a.txt".into(),
+                extracted_text: "first".into(),
+                byte_size: 5,
+            },
+            NewAttachment {
+                filename: "b.txt".into(),
+                extracted_text: "second".into(),
+                byte_size: 6,
+            },
+        ];
+        let reply = NewMessage {
+            conversation_id: c,
+            parent_id: None,
+            role: Role::Assistant,
+            content: String::new(),
+            status: MessageStatus::Streaming,
+            model_id: None,
+            token_count: None,
+        };
+        let (u, _) = insert_exchange_with(
+            &store,
+            Some(NewMessage::user(c, None, "look")),
+            &files,
+            reply,
+        )
+        .unwrap();
+        let u = u.unwrap();
+        let got = attachments_for(&store, u).unwrap();
+        assert_eq!(
+            got.iter().map(|a| a.filename.as_str()).collect::<Vec<_>>(),
+            ["a.txt", "b.txt"]
+        );
+        assert_eq!(
+            with_files("look", &got),
+            "<file name=\"a.txt\">\nfirst\n</file>\n\n<file name=\"b.txt\">\nsecond\n</file>\n\nlook"
+        );
+        assert_eq!(get_message(&store, u).unwrap().content, "look");
+    }
+}

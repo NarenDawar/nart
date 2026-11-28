@@ -18,6 +18,7 @@ function item(role: Role, content: string, status: MessageStatus = "complete"): 
       createdAt: 0,
     },
     siblings: { index: 0, count: 1, ids: [7] },
+    attachments: [],
     errorText: null,
   };
 }
@@ -65,4 +66,19 @@ test("a reply stopped at its length limit says so", () => {
   const cut = { ...item("assistant", "A long answer"), lengthLimited: true };
   render(<Message {...handlers} item={cut} />);
   expect(screen.getByText("This reply stopped at its length limit.")).toBeInTheDocument();
+});
+
+test("a sent message lists the files it came with, by name", () => {
+  const withFiles: ChatMessage = {
+    ...item("user", "What changed?"),
+    attachments: [
+      { id: 1, filename: "budget.csv", byteSize: 120 },
+      { id: 2, filename: "notes.md", byteSize: 40 },
+    ],
+  };
+  render(<Message item={withFiles} {...handlers} />);
+  const list = screen.getByRole("list", { name: "Attached files" });
+  expect(list).toHaveTextContent("budget.csv");
+  expect(list).toHaveTextContent("notes.md");
+  expect(screen.getByText("What changed?")).toBeInTheDocument();
 });

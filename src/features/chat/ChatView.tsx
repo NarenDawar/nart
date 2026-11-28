@@ -4,6 +4,7 @@ import { Icon } from "../../icons";
 import { Composer } from "./Composer";
 import { InkMargin } from "./InkMargin";
 import { MessageList, markPositions } from "./MessageList";
+import { useAttachments } from "./useAttachments";
 import { useChatStream } from "./useChatStream";
 import "./chat.css";
 
@@ -90,12 +91,20 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
   const [draft, setDraft] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const composerZone = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
   const { thread, streaming, pending } = chat;
   const messages = thread?.messages ?? [];
   const memory = thread?.memory ?? null;
   const busy = pending || streaming !== null;
+  const pageNotReady = conversationId !== null && (chat.loading || chat.loadError !== null);
+  const files = useAttachments(
+    conversationId,
+    thread?.leafId ?? null,
+    !busy && !pageNotReady,
+    composerZone,
+  );
 
   // Another page: start at the bottom with an empty composer. A new page
   // starts with the cursor in the composer.
@@ -124,15 +133,21 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
   };
 
   const sendText = chat.send;
+  const takeFiles = files.take;
+  const restoreFiles = files.restore;
   const send = useCallback(
     (text: string) => {
       stick.current = true;
-      void sendText(text).then((ok) => {
-        // Refused: give the words back.
-        if (!ok) setDraft((d) => (d === "" ? text : d));
+      const chips = takeFiles();
+      void sendText(text, chips).then((ok) => {
+        // Refused: give the words and the files back.
+        if (!ok) {
+          setDraft((d) => (d === "" ? text : d));
+          restoreFiles(chips);
+        }
       });
     },
-    [sendText],
+    [sendText, takeFiles, restoreFiles],
   );
 
   const pick = (text: string) => {
@@ -238,9 +253,19 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
           streaming={streaming !== null}
           pending={pending}
           memory={memory}
-          blocked={conversationId !== null && (chat.loading || chat.loadError !== null)}
+          blocked={pageNotReady}
           explainFull={chat.notice === null}
           inputRef={input}
+          files={files.chips}
+          filesBlocked={files.blocked}
+          fileProblem={files.problem}
+          dropping={files.dragging}
+          onAttach={() => {
+            void files.pick();
+          }}
+          onRemoveFile={files.remove}
+          onDismissFileProblem={files.dismissProblem}
+          zoneRef={composerZone}
         />
       </div>
     </div>

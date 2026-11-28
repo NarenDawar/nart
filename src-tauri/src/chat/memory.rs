@@ -1,6 +1,7 @@
 //! Honest memory: how full the model's context is, when to warn, and how to
 //! condense old turns into a summary. Nothing is ever truncated silently.
 
+use crate::chat::attachments::{self, Files};
 use crate::chat::{prompt, tree};
 use crate::engine::{ChatMessage, ChatRequest, Engine, StreamEvent};
 use crate::error::{AppError, CondenseReason, Result};
@@ -98,7 +99,13 @@ pub fn check(usage: &MemoryUsage, next_input_tokens: u32) -> MemoryState {
     }
 }
 
-fn transcript(msgs: &[conversations::Message], earlier_summary: Option<&str>) -> String {
+/// The text the summary is written from: what was typed, plus the names of
+/// attached files (their contents are not copied into the summary request).
+fn transcript(
+    msgs: &[conversations::Message],
+    earlier_summary: Option<&str>,
+    files: &Files,
+) -> String {
     let mut out = String::new();
     if let Some(s) = earlier_summary.filter(|s| !s.trim().is_empty()) {
         out.push_str("Earlier summary:\n");
@@ -109,7 +116,18 @@ fn transcript(msgs: &[conversations::Message], earlier_summary: Option<&str>) ->
         .iter()
         .filter(|m| prompt::is_sendable(m))
         .filter_map(|m| match m.role {
-            Role::User => Some(format!("User: {}", m.content)),
+            Role::User => {
+                let names = files
+                    .get(&m.id)
+                    .map(|f| f.iter().map(|a| a.filename.as_str()).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let note = if names.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n(Attached files: {})", names.join(", "))
+                };
+                Some(format!("User: {}{}", m.content, note))
+            }
             Role::Assistant => Some(format!("Assistant: {}", m.content)),
             Role::System => None,
         })
@@ -183,6 +201,7 @@ pub async fn condense(
     pending_input_tokens: u32,
 ) -> Result<Condensation> {
     let path = tree::path_to(store, leaf)?;
+    let files = attachments::files_for(store, &path)?;
     let conds = conversations::condensations_for(store, conversation)?;
     let prior = conds
         .iter()
@@ -222,7 +241,7 @@ pub async fn condense(
     // Largest range whose summary request fits the context (binary search:
     // the request only grows with the range).
     let fits = |k: usize| {
-        let req = summary_request(transcript(&path[start..start + k], earlier));
+        let req = summary_request(transcript(&path[start..start + k], earlier, &files));
         async move {
             let n = engine.count_chat_tokens(&req.messages).await?;
             Ok::<bool, AppError>(n.saturating_add(SUMMARY_MAX_TOKENS) <= capacity)
@@ -243,7 +262,11 @@ pub async fn condense(
     let k_fit = lo;
 
     // Smallest range whose projected use reaches the target (else the most we can take).
-    let before = measure(engine, &prompt::assemble(&path, &conds, system_prompt)).await?;
+    let before = measure(
+        engine,
+        &prompt::assemble(&path, &conds, system_prompt, &files),
+    )
+    .await?;
     let reaches_target = |k: usize| {
         let mut with = conds.clone();
         with.push(Condensation {
@@ -255,7 +278,7 @@ pub async fn condense(
             token_count: 0,
             created_at: 0,
         });
-        let msgs = prompt::assemble(&path, &with, system_prompt);
+        let msgs = prompt::assemble(&path, &with, system_prompt, &files);
         async move {
             let after = engine.count_chat_tokens(&msgs).await?;
             let removed = before.used.saturating_sub(after);
@@ -285,10 +308,10 @@ pub async fn condense(
     let k = round_down(k_target.min(k_fit));
 
     let range = &path[start..start + k];
-    if transcript(range, None).trim().is_empty() {
+    if transcript(range, None, &files).trim().is_empty() {
         return Err(AppError::CannotCondense(CondenseReason::NotEnough));
     }
-    let summary = summarize(engine, summary_request(transcript(range, earlier))).await?;
+    let summary = summarize(engine, summary_request(transcript(range, earlier, &files))).await?;
     let token_count = engine.count_tokens(&summary).await?;
 
     // Only now, with a complete summary in hand, write it.
@@ -358,7 +381,7 @@ mod tests {
     fn assembled(s: &Store, c: ConversationId, leaf: MessageId, sys: &str) -> Vec<ChatMessage> {
         let path = tree::path_to(s, leaf).unwrap();
         let conds = conversations::condensations_for(s, c).unwrap();
-        prompt::assemble(&path, &conds, sys)
+        prompt::assemble(&path, &conds, sys, &Files::new())
     }
 
     fn user_text(r: &ChatRequest) -> String {
