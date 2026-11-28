@@ -73,7 +73,7 @@ impl NetDoor {
             .read_timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(|e| {
-                eprintln!("network client could not be set up: {e}");
+                crate::log_error!("network client could not be set up: {e}");
                 AppError::Network(
                     "The app could not get ready to go online. Close the app and open it again."
                         .into(),
@@ -153,8 +153,8 @@ impl NetDoor {
                 },
             )?;
             let resp = result.map_err(|e| {
-                // The raw reason names the full address; it is for the log only.
-                eprintln!("request to {host} failed: {e}");
+                // The raw reason is for the log only; its address is left out (it may carry a query).
+                crate::log_error!("request to {host} failed: {}", e.without_url());
                 AppError::Network(format!(
                     "Could not reach {host}. Check the internet connection and try again."
                 ))
@@ -167,7 +167,7 @@ impl NetDoor {
                     .and_then(|loc| current.join(loc).ok())
             {
                 if let Err(why) = hop_allowed(url, &current, &next) {
-                    eprintln!(
+                    crate::log_error!(
                         "refused a redirect from {host} to {}: {why}",
                         next.host_str().unwrap_or("an unknown host")
                     );

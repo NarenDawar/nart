@@ -189,7 +189,7 @@ pub async fn download_file(
         let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|e| {
             // The raw reason (it names the address) is for the log only.
-            eprintln!("download from {host} dropped: {e}");
+            crate::log_error!("download from {host} dropped: {}", e.without_url());
             AppError::Network(format!(
                 "The connection to {host} dropped. Try again to resume."
             ))

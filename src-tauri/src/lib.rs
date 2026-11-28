@@ -7,6 +7,7 @@ mod dev;
 pub mod engine;
 pub mod error;
 pub mod hardware;
+pub mod logging;
 pub mod net;
 pub mod store;
 
@@ -145,24 +146,26 @@ impl AppState {
     /// raw reason for a failure goes to the log; the screen gets plain words.
     pub fn try_open(&self) {
         let (Ok(dir), Ok(keys)) = (self.data_dir().map(Path::to_path_buf), self.keys()) else {
-            eprintln!("database could not be opened: the data folder is unknown");
+            crate::log_error!("database could not be opened: the data folder is unknown");
             self.set_open_state(OpenState::Failed("the data folder is unknown".into()));
             return;
         };
         match Store::open_or_create(&dir, &*keys) {
             Ok(store::OpenOutcome::Opened(s)) => {
                 if let Err(e) = self.set_store(Arc::new(s)) {
-                    eprintln!("network setup failed: {e}");
+                    crate::log_error!("network setup failed: {e:?}");
                     self.set_open_state(OpenState::Failed(e.to_string()));
                 }
             }
             Ok(store::OpenOutcome::KeyMissing) => self.set_open_state(OpenState::KeyMissing),
             Ok(store::OpenOutcome::WrongKey) => {
-                eprintln!("database could not be opened: the stored key does not unlock it");
+                crate::log_error!(
+                    "database could not be opened: the stored key does not unlock it"
+                );
                 self.set_open_state(OpenState::WrongKey);
             }
             Err(e) => {
-                eprintln!("database could not be opened: {e}");
+                crate::log_error!("database could not be opened: {e:?}");
                 self.set_open_state(OpenState::Failed(e.to_string()));
             }
         }
@@ -246,6 +249,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::get_settings,
             settings::update_settings,
             privacy::network_log,
+            privacy::net_activity_now,
             privacy::export_conversation,
             privacy::export_all,
             privacy::delete_all_data,
@@ -285,6 +289,9 @@ fn open_store(app: &tauri::App, state: &AppState) {
         ));
         return;
     };
+    // First thing: from here on, raw causes have somewhere to go.
+    logging::init(&dir);
+    log_info!("{} {} starting", brand::APP_NAME, env!("CARGO_PKG_VERSION"));
     state.set_location(dir, keys);
     state.try_open();
 }
@@ -300,7 +307,7 @@ pub fn shutdown_engine(state: &AppState) -> bool {
         return false;
     };
     if !sup.stop_and_wait(ENGINE_EXIT_WAIT) {
-        eprintln!("the engine did not exit in time; Windows ends it with the app");
+        crate::log_error!("the engine did not exit in time; Windows ends it with the app");
     }
     true
 }
@@ -319,7 +326,7 @@ pub fn run() {
             if let Ok(base) = app.path().local_data_dir()
                 && let Err(msg) = dev::guard(&base.join("localchat"))
             {
-                eprintln!("{msg}");
+                crate::log_error!("{msg}");
                 std::process::exit(2);
             }
             builder.mount_events(app);

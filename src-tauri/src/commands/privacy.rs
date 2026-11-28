@@ -85,6 +85,15 @@ pub fn network_log(state: State<'_, AppState>, limit: u32) -> Result<Vec<NetLogE
 
 // ------------------------------------------------------- live activity
 
+/// Requests in flight right now. The status bar asks once when it opens, so
+/// it does not claim "on this computer only" while something is already
+/// running. Zero while the notebook is still locked: nothing can be sent then.
+#[tauri::command]
+#[specta::specta]
+pub fn net_activity_now(state: State<'_, AppState>) -> u32 {
+    state.door().map(|d| d.active()).unwrap_or(0)
+}
+
 /// The `net://activity` event: how many requests are in flight right now, and
 /// which one just started or finished. `active` 0 means nothing is leaving
 /// this computer.
@@ -161,7 +170,7 @@ pub fn ensure_net_forwarder(app: &AppHandle, state: &AppState) {
 // --------------------------------------------------------------- export
 
 fn blocking_error(e: impl std::fmt::Display) -> AppError {
-    eprintln!("export did not finish: {e}");
+    crate::log_error!("export did not finish: {e}");
     AppError::Failed("The export did not finish. Try again.".into())
 }
 
@@ -312,7 +321,7 @@ async fn delete_all_within(
     stop_engine();
     t.pending.clear();
     if let Err(e) = t.store.reset_using(t.dir, t.keys, steps.wipe) {
-        eprintln!("delete all data failed (kept: {}): {}", e.kept, e.cause);
+        crate::log_error!("delete all data failed (kept: {}): {:?}", e.kept, e.cause);
         return Err(if e.kept {
             AppError::Invalid(MSG_DELETE_KEPT.into())
         } else {
@@ -325,21 +334,21 @@ async fn delete_all_within(
             .await
             .map_err(blocking_error)?;
         removed.err().map(|e| {
-            eprintln!("could not remove the models folder: {e}");
+            crate::log_error!("could not remove the models folder: {e:?}");
             MSG_MODELS_STUCK.to_string()
         })
     } else {
         (steps.reregister)(t.store, &models, t.catalog)
             .err()
             .map(|e| {
-                eprintln!("could not register the kept models again: {e}");
+                crate::log_error!("could not register the kept models again: {e:?}");
                 MSG_MODELS_NOT_LISTED.to_string()
             })
     };
     // The new file is small; this only makes sure no free pages or old log
     // remain in it.
     if let Err(e) = t.store.vacuum() {
-        eprintln!("vacuum after delete all failed: {e}");
+        crate::log_error!("vacuum after delete all failed: {e:?}");
     }
     Ok(DeleteOutcome { notice })
 }

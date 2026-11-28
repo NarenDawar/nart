@@ -160,7 +160,7 @@ impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         if let Some(detail) = self.log_detail() {
-            eprintln!("{} error: {detail}", self.kind());
+            crate::log_error!("{} error: {detail}", self.kind());
         }
         let mut st = s.serialize_struct("AppError", 2)?;
         st.serialize_field("kind", self.kind())?;

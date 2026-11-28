@@ -242,7 +242,7 @@ pub fn check_dest(path: &Path) -> Result<()> {
 
 fn write_failed(path: &Path, e: &std::io::Error) -> AppError {
     // The detail goes to the log; the screen gets plain words.
-    eprintln!("export write failed for {}: {e}", path.display());
+    crate::log_error!("export write failed for {}: {e}", path.display());
     AppError::Invalid(MSG_WRITE_FAILED.into())
 }
 

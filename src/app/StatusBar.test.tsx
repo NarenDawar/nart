@@ -4,9 +4,12 @@ import type { NetActivityEvent } from "../ipc/bindings";
 // A fake event bus in place of Tauri's `net://activity`.
 const bus = vi.hoisted(() => ({
   send: null as null | ((e: { payload: unknown }) => void),
+  // What `net_activity_now` answers when the bar opens.
+  now: 0,
 }));
 
 vi.mock("../ipc/bindings", () => ({
+  commands: { netActivityNow: vi.fn(() => Promise.resolve(bus.now)) },
   events: {
     netActivity: {
       listen: vi.fn((cb: (e: { payload: unknown }) => void) => {
@@ -25,6 +28,10 @@ function emit(p: NetActivityEvent) {
     bus.send?.({ payload: p });
   });
 }
+
+beforeEach(() => {
+  bus.now = 0;
+});
 
 test("status bar says on this computer only when nothing is in flight", async () => {
   render(<StatusBar />);
@@ -67,4 +74,15 @@ test("status bar stops listening when it goes away", async () => {
   await vi.waitFor(() => {
     expect(unlisten).toHaveBeenCalled();
   });
+});
+
+test("status bar starts from the current activity count", async () => {
+  // A request is already running when the bar opens (it missed the event).
+  bus.now = 1;
+  render(<StatusBar />);
+  expect(await screen.findByText("Using the internet")).toBeInTheDocument();
+  expect(screen.queryByText("On this computer only")).not.toBeInTheDocument();
+  // Later events still take over.
+  emit({ active: 0, host: "huggingface.co", purpose: null });
+  expect(screen.getByText("On this computer only")).toBeInTheDocument();
 });

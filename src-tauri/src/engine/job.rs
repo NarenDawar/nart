@@ -71,7 +71,7 @@ fn app_job() -> Option<JobHandle> {
     *JOB.get_or_init(|| match create_kill_on_close_job() {
         Ok(j) => Some(j),
         Err(e) => {
-            eprintln!("engine job object could not be created: {e}");
+            crate::log_error!("engine job object could not be created: {e}");
             None
         }
     })

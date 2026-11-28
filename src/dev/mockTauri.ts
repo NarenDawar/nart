@@ -436,6 +436,8 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     }
     case "network_log":
       return netLog() as T;
+    case "net_activity_now":
+      return 0 as T;
     case "export_all":
       return { folder: "C:/Users/me/Documents/Nart export", count: pages.length } as T;
     case "export_conversation":

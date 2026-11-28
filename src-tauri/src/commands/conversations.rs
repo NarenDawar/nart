@@ -82,7 +82,7 @@ pub fn delete_conversation(
     // page is already gone from the list.
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(e) = store.vacuum() {
-            eprintln!("vacuum after deleting a page failed: {e}");
+            crate::log_error!("vacuum after deleting a page failed: {e:?}");
         }
     });
     Ok(())

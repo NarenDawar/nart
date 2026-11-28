@@ -85,7 +85,7 @@ pub fn location() -> Option<(PathBuf, SharedKeys)> {
         Ok("file") => Arc::new(FileKeySource::beside(&dir)),
         _ => Arc::new(crate::store::key::KeyringSource),
     };
-    eprintln!("dev: data folder {}", dir.display());
+    crate::log_info!("dev: data folder {}", dir.display());
     Some((dir, keys))
 }
 
@@ -129,7 +129,7 @@ pub fn start_dev_model(app: &AppHandle) {
         return;
     };
     if !path.is_file() {
-        eprintln!(
+        crate::log_error!(
             "MOSS_DEV_MODEL does not point at a file: {}",
             path.display()
         );
@@ -145,7 +145,7 @@ pub fn start_dev_model(app: &AppHandle) {
     state.engine_slot.set(EnginePhase::Starting);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        eprintln!(
+        crate::log_info!(
             "dev: starting {} with a {ctx} token context",
             path.display()
         );
@@ -153,10 +153,10 @@ pub fn start_dev_model(app: &AppHandle) {
         match Supervisor::start(&app, &path, ctx, DEFAULT_GPU_LAYERS).await {
             Ok(sup) => {
                 crate::commands::first_run::install_engine(&app, sup, false);
-                eprintln!("dev: model ready");
+                crate::log_info!("dev: model ready");
             }
             Err(e) => {
-                eprintln!("dev: model failed to start: {e}");
+                crate::log_error!("dev: model failed to start: {e:?}");
                 state.engine_slot.set(EnginePhase::failed(&e));
             }
         }

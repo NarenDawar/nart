@@ -101,6 +101,12 @@ export const commands = {
 	updateSettings: (patch: SettingsPatch, options?: InvokeOptions) => __TAURI_INVOKE<SettingsView>("update_settings", { patch }, options),
 	/**  Requests the app has made, newest first. */
 	networkLog: (limit: number, options?: InvokeOptions) => __TAURI_INVOKE<NetLogEntry[]>("network_log", { limit }, options),
+	/**
+	 *  Requests in flight right now. The status bar asks once when it opens, so
+	 *  it does not claim "on this computer only" while something is already
+	 *  running. Zero while the notebook is still locked: nothing can be sent then.
+	 */
+	netActivityNow: (options?: InvokeOptions) => __TAURI_INVOKE<number>("net_activity_now", undefined, options),
 	/**  Saves one page to the file picked in the save dialog. */
 	exportConversation: (id: ConversationId, format: ExportFormat, dest: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_conversation", { id, format, dest }, options),
 	/**  Saves every page, one file each, in a new folder inside the folder picked. */

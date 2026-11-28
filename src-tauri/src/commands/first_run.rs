@@ -851,7 +851,7 @@ pub fn reset_after_key_loss(
     let keys = state.keys()?;
     let store = start_fresh(&dir, &*keys, &catalog::load()).map_err(|e| {
         // The detail is for the log; the screen gets plain words.
-        eprintln!("start fresh failed: {e}");
+        crate::log_error!("start fresh failed: {e:?}");
         AppError::Failed(MSG_RESET_FAILED.into())
     })?;
     state.set_store(Arc::new(store))?;
