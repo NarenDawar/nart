@@ -90,7 +90,7 @@ test("export all asks for a folder, then says where the files went", async () =>
   const user = userEvent.setup();
   vi.mocked(open).mockResolvedValue("C:\\Users\\me\\Documents");
   vi.mocked(commands.exportAll).mockResolvedValue({
-    folder: "C:\\Users\\me\\Documents\\Moss export",
+    folder: "C:\\Users\\me\\Documents\\Nart export",
     count: 3,
   });
   render(<DataControls onDeleted={() => undefined} />);
@@ -100,7 +100,7 @@ test("export all asks for a folder, then says where the files went", async () =>
   await user.click(screen.getByRole("button", { name: "Export all as Markdown" }));
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ directory: true }));
   expect(commands.exportAll).toHaveBeenCalledWith("markdown", "C:\\Users\\me\\Documents");
-  expect(await screen.findByRole("status")).toHaveTextContent(/3 pages.*Moss export/);
+  expect(await screen.findByRole("status")).toHaveTextContent(/3 pages.*Nart export/);
 
   await user.click(screen.getByRole("button", { name: "Export all as JSON" }));
   expect(commands.exportAll).toHaveBeenLastCalledWith("json", "C:\\Users\\me\\Documents");
@@ -139,7 +139,7 @@ test("a delete that left the models behind still starts over, and passes the not
 test("a delete that stopped part way also starts over, with the plain reason", async () => {
   const user = userEvent.setup();
   const onDeleted = vi.fn();
-  const message = "Deleting stopped part way. Close every window of Moss, then open it again.";
+  const message = "Deleting stopped part way. Close every window of Nart, then open it again.";
   vi.mocked(commands.deleteAllData).mockRejectedValue({ kind: "wiped", message });
   render(<DataControls onDeleted={onDeleted} />);
   await confirmDelete(user);

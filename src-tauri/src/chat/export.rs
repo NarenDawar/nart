@@ -306,8 +306,8 @@ pub struct ExportAllResult {
     pub count: u32,
 }
 
-/// Creates a new folder next to nothing else: "Moss export", then
-/// "Moss export 2" and so on, so existing files are never overwritten.
+/// Creates a new folder next to nothing else: "Nart export", then
+/// "Nart export 2" and so on, so existing files are never overwritten.
 fn new_export_folder(parent: &Path) -> Result<PathBuf> {
     for n in 1..=999 {
         let name = if n == 1 {
@@ -603,7 +603,7 @@ mod tests {
         let r = write_all(&s, ExportFormat::Json, out.path()).unwrap();
         assert_eq!(r.count, 3);
         let folder = PathBuf::from(&r.folder);
-        assert_eq!(folder, out.path().join("Moss export"));
+        assert_eq!(folder, out.path().join("Nart export"));
         let mut names: Vec<String> = std::fs::read_dir(&folder)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -619,7 +619,7 @@ mod tests {
         );
         // A second export never overwrites the first.
         let r2 = write_all(&s, ExportFormat::Markdown, out.path()).unwrap();
-        assert_eq!(PathBuf::from(&r2.folder), out.path().join("Moss export 2"));
+        assert_eq!(PathBuf::from(&r2.folder), out.path().join("Nart export 2"));
         assert!(
             std::fs::read_to_string(folder.join(format!("Weekend plans ({}).json", p.c.0)))
                 .unwrap()

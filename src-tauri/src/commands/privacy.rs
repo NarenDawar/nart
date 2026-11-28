@@ -209,9 +209,9 @@ pub const MSG_DELETE_DOWNLOAD: &str =
     "A download is still stopping. Try again in a moment. Nothing has been deleted.";
 pub const MSG_DELETE_RUNNING: &str = "Deleting is already under way. Wait for it to finish.";
 pub const MSG_DELETE_KEPT: &str = "Nothing was deleted. Another program, such as antivirus or a file indexer, is using the notebook file. Close it or wait a moment, then try again.";
-pub const MSG_DELETE_BROKEN: &str = "Deleting stopped part way, and Moss could not start a new, empty notebook. Some of your pages may already be gone. Close every window of Moss, then open it again.";
-pub const MSG_MODELS_STUCK: &str = "Your pages and the key are deleted. The downloaded models could not be removed because another program is using them. Close it, then delete the models folder inside the Moss data folder yourself.";
-pub const MSG_MODELS_NOT_LISTED: &str = "Your pages and the key are deleted. The downloaded models are still on this computer, but Moss could not list them again. Setup may ask you to choose a model.";
+pub const MSG_DELETE_BROKEN: &str = "Deleting stopped part way, and Nart could not start a new, empty notebook. Some of your pages may already be gone. Close every window of Nart, then open it again.";
+pub const MSG_MODELS_STUCK: &str = "Your pages and the key are deleted. The downloaded models could not be removed because another program is using them. Close it, then delete the models folder inside the Nart data folder yourself.";
+pub const MSG_MODELS_NOT_LISTED: &str = "Your pages and the key are deleted. The downloaded models are still on this computer, but Nart could not list them again. Setup may ask you to choose a model.";
 
 /// How a delete that went through ended. `notice` is set when the pages and
 /// key are gone but something smaller could not be finished.

@@ -1,4 +1,4 @@
-# Moss
+# Nart
 
 A notebook for writing with an AI model that runs on your own computer. Free and
 open source. Your pages stay on this computer, and the app only goes online when
@@ -41,10 +41,10 @@ for the current user only and is not signed yet.
 
 ### Uninstalling
 
-Uninstalling Moss removes the program but **keeps your data**: your pages and
+Uninstalling Nart removes the program but **keeps your data**: your pages and
 the database (`%LOCALAPPDATA%\localchat`), and the encryption key for it, which
 Windows holds in Credential Manager (`dev.localchat.app`). To remove them too,
-open Moss first, go to Settings, Your data, and choose **Delete all data**.
+open Nart first, go to Settings, Your data, and choose **Delete all data**.
 Then uninstall.
 
 ## Tests

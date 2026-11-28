@@ -409,7 +409,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       return Promise.reject(
         appError(
           "engine_blocked",
-          "Moss could not start the part of the app that runs models. Antivirus software may have moved or blocked it. Open your antivirus, restore or allow the file named llama-server from the Moss folder, then try again. If that does not help, reinstall Moss.",
+          "Nart could not start the part of the app that runs models. Antivirus software may have moved or blocked it. Open your antivirus, restore or allow the file named llama-server from the Nart folder, then try again. If that does not help, reinstall Nart.",
         ),
       );
     setupDone = true;
@@ -437,7 +437,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     case "network_log":
       return netLog() as T;
     case "export_all":
-      return { folder: "C:/Users/me/Documents/Moss export", count: pages.length } as T;
+      return { folder: "C:/Users/me/Documents/Nart export", count: pages.length } as T;
     case "export_conversation":
       return null as T;
     case "delete_all_data":

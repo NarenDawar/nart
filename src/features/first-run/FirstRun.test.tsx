@@ -256,7 +256,7 @@ test("calibration on the processor says replies will be slower", async () => {
 test("an engine blocked by antivirus explains and offers Try again", async () => {
   const user = userEvent.setup();
   const blocked =
-    "Moss could not start the part of the app that runs models. Antivirus software may have moved or blocked it. Open your antivirus, restore or allow the file named llama-server from the Moss folder, then try again. If that does not help, reinstall Moss.";
+    "Nart could not start the part of the app that runs models. Antivirus software may have moved or blocked it. Open your antivirus, restore or allow the file named llama-server from the Nart folder, then try again. If that does not help, reinstall Nart.";
   vi.mocked(commands.runCalibration).mockRejectedValueOnce({
     kind: "engine_blocked",
     message: blocked,
