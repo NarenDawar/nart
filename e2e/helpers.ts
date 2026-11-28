@@ -1,6 +1,7 @@
 // Small helpers shared by the specs. They read the page the way a person
 // would (labels and visible text), never the app's internals, except for one
 // question to the engine: is it ready yet?
+import { existsSync, readdirSync } from "node:fs";
 import { browser, $, $$, expect } from "@wdio/globals";
 
 export const SECOND = 1000;
@@ -69,4 +70,39 @@ export async function lastReplyText(): Promise<string> {
   const replies = await $$(".msg--assistant .reply");
   const last = replies.at(-1);
   return last === undefined ? "" : await last.getText();
+}
+
+/**
+ * Refuses to go on unless the app is provably using this run's temporary
+ * folder: its database (or key file) appears there. If the environment did not
+ * reach the app, it is using the real notebook, and a spec must not touch it.
+ */
+export async function assertIsolated(): Promise<void> {
+  const dir = process.env["MOSS_DEV_DATA_DIR"];
+  if (dir === undefined || dir === "") throw new Error("MOSS_DEV_DATA_DIR is not set for the run");
+  const seen = () => existsSync(`${dir}.devkey`) && existsSync(dir) && readdirSync(dir).length > 0;
+  try {
+    await browser.waitUntil(async () => Promise.resolve(seen()), {
+      timeout: 30 * SECOND,
+      interval: 500,
+    });
+  } catch {
+    throw new Error(
+      `The app is not using the temporary data folder ${dir}. Stopping before anything is written to the real notebook.`,
+    );
+  }
+}
+
+/** The page's token limit, from the engine's running context. */
+export async function pageLimit(): Promise<number> {
+  return await browser.execute(() => {
+    const w = window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (cmd: string, args: object) => Promise<{ limit: number }>;
+      };
+    };
+    return w.__TAURI_INTERNALS__
+      .invoke("page_room", { conversationId: null, leafId: null })
+      .then((r) => r.limit);
+  });
 }

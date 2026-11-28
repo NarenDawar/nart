@@ -6,7 +6,9 @@ import { $, $$, browser, expect } from "@wdio/globals";
 import {
   MINUTE,
   SECOND,
+  assertIsolated,
   lastReplyText,
+  pageLimit,
   newPage,
   openSettings,
   send,
@@ -33,6 +35,7 @@ async function stop(): Promise<void> {
 
 describe("chat", () => {
   before(async () => {
+    await assertIsolated();
     await waitForNotebook();
     await waitForEngine();
   });
@@ -86,12 +89,18 @@ describe("chat", () => {
     await waitForEngine();
     await newPage();
 
+    // The engine really runs at 2048: the room for one page is under that.
+    const limit = await pageLimit();
+    expect(limit).toBeGreaterThan(0);
+    expect(limit).toBeLessThan(2048);
+
     const paragraph =
       "The harbour town woke slowly. Fishing boats knocked against the pier, gulls argued over scraps, " +
       "and the baker unlocked her shop and set out the first loaves of the day. Down the road a ferry " +
       "horn sounded twice, and the schoolchildren hurried past with their bags banging against their " +
       "knees while the old men on the bench compared the weather to every other morning they remembered. ";
-    const turns = 14;
+    // About 5 turns fill a 2048 context; a 4096 one would need about twice that.
+    const turns = 9;
     let condensed = false;
     for (let i = 1; i <= turns && !condensed; i++) {
       await send(`Note ${String(i)}. ${paragraph.repeat(2)} Reply with one short sentence.`);

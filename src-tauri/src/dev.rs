@@ -26,6 +26,55 @@ use tauri::{AppHandle, Manager};
 
 const DEFAULT_DEV_CTX: u32 = 4096;
 
+/// Why a debug launch must not go on, or `None` when it is safe. A test seam
+/// that swaps the key or the catalog without a dev data folder, or a dev data
+/// folder that is the real one, would open the real notebook.
+pub fn isolation_error(
+    dev_dir: Option<&Path>,
+    key_set: bool,
+    catalog_set: bool,
+    real_dir: &Path,
+) -> Option<String> {
+    let Some(dir) = dev_dir else {
+        return (key_set || catalog_set).then(|| {
+            concat!(
+                "MOSS_DEV_KEY or MOSS_CATALOG_OVERRIDE is set without MOSS_DEV_DATA_DIR. ",
+                "Refusing to start so the real notebook is not opened. ",
+                "Set MOSS_DEV_DATA_DIR to a temporary folder."
+            )
+            .to_string()
+        });
+    };
+    let norm = |p: &Path| {
+        std::fs::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase()
+    };
+    (norm(dir) == norm(real_dir)).then(|| {
+        format!(
+            "MOSS_DEV_DATA_DIR points at the real data folder ({}). Refusing to start. Use a temporary folder.",
+            real_dir.display()
+        )
+    })
+}
+
+/// Checks the environment of this debug launch; the caller exits on `Err`.
+pub fn guard(real_dir: &Path) -> std::result::Result<(), String> {
+    let dir = std::env::var_os("MOSS_DEV_DATA_DIR").map(PathBuf::from);
+    match isolation_error(
+        dir.as_deref(),
+        std::env::var_os("MOSS_DEV_KEY").is_some(),
+        std::env::var_os("MOSS_CATALOG_OVERRIDE").is_some(),
+        real_dir,
+    ) {
+        Some(m) => Err(m),
+        None => Ok(()),
+    }
+}
+
 /// The data folder and key source from `MOSS_DEV_DATA_DIR` / `MOSS_DEV_KEY`,
 /// or `None` to use the real ones. The key choice applies only together with
 /// a dev data folder, so the real database is never paired with a memory key.
@@ -120,6 +169,29 @@ pub fn start_dev_model(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_seams_without_a_dev_folder_and_the_real_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("localchat");
+        std::fs::create_dir(&real).unwrap();
+        let other = tmp.path().join("temp-run");
+        // Nothing set: the normal debug launch is fine.
+        assert!(isolation_error(None, false, false, &real).is_none());
+        // Key or catalog seam without a dev folder: refused.
+        assert!(isolation_error(None, true, false, &real).is_some());
+        assert!(isolation_error(None, false, true, &real).is_some());
+        // A separate dev folder is fine.
+        assert!(isolation_error(Some(&other), true, true, &real).is_none());
+        // The real folder, spelled several ways, is refused.
+        assert!(isolation_error(Some(&real), true, true, &real).is_some());
+        let slashed = PathBuf::from(format!("{}{}", real.display(), std::path::MAIN_SEPARATOR));
+        assert!(isolation_error(Some(&slashed), false, false, &real).is_some());
+        let upper = PathBuf::from(real.display().to_string().to_uppercase());
+        assert!(isolation_error(Some(&upper), false, false, &real).is_some());
+        let dotted = real.join("..").join("localchat");
+        assert!(isolation_error(Some(&dotted), false, false, &real).is_some());
+    }
 
     #[test]
     fn file_key_survives_a_new_source_and_sits_beside_the_folder() {

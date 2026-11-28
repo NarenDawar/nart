@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,8 @@ export const config: WebdriverIO.Config = {
   specs: [resolve(here, "first-run.e2e.ts"), resolve(here, "chat.e2e.ts")],
   // One app at a time.
   maxInstances: 1,
+  // Stop at the first failed spec: later specs write into the same folder.
+  bail: 1,
   capabilities: [
     {
       maxInstances: 1,
@@ -61,12 +63,31 @@ export const config: WebdriverIO.Config = {
     await new Promise((r) => setTimeout(r, 2000));
   },
 
-  onComplete: () => {
-    driver?.kill();
+  onComplete: async () => {
+    // Stop everything tauri-driver started (msedgedriver, the app, the
+    // engine). Only the process this run spawned, and its children.
+    if (driver?.pid !== undefined) {
+      spawnSync("taskkill", ["/T", "/F", "/PID", String(driver.pid)], { stdio: "ignore" });
+    }
     harness?.server.close();
     if (harness !== null && process.env["MOSS_E2E_KEEP"] !== "1") {
-      rmSync(harness.root, { recursive: true, force: true });
-      rmSync(`${harness.dataDir}.devkey`, { force: true });
+      await removeFolder(harness.root);
     }
   },
 };
+
+/** Deletes a folder, retrying briefly while Windows still holds a file. */
+async function removeFolder(path: string): Promise<void> {
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      rmSync(path, { recursive: true, force: true });
+      return;
+    } catch (e) {
+      if (attempt === 5) {
+        console.warn(`Could not remove ${path}: ${String(e)}`);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}

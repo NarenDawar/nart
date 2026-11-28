@@ -36,8 +36,16 @@ pnpm tauri dev               # run the app
 pnpm tauri build             # build the installer
 ```
 
-The installer is written to `src-tauri/target/release/bundle/nsis/`. It is not
-signed yet.
+The installer is written to `src-tauri/target/release/bundle/nsis/`. It installs
+for the current user only and is not signed yet.
+
+### Uninstalling
+
+Uninstalling Moss removes the program but **keeps your data**: your pages and
+the database (`%LOCALAPPDATA%\localchat`), and the encryption key for it, which
+Windows holds in Credential Manager (`dev.localchat.app`). To remove them too,
+open Moss first, go to Settings, Your data, and choose **Delete all data**.
+Then uninstall.
 
 ## Tests
 

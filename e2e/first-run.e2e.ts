@@ -1,7 +1,9 @@
 import { $, expect } from "@wdio/globals";
-import { MINUTE, SECOND, waitForNotebook } from "./helpers.ts";
+import { MINUTE, SECOND, assertIsolated, waitForNotebook } from "./helpers.ts";
 
 describe("first run", () => {
+  before(assertIsolated);
+
   it("first run: welcome → hardware → download → updates off → new page", async () => {
     // Welcome.
     await expect($("h1")).toHaveText("Welcome to Moss", { wait: 60 * SECOND });

@@ -275,6 +275,13 @@ pub fn run() {
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             use tauri::Manager;
+            #[cfg(debug_assertions)]
+            if let Ok(base) = app.path().local_data_dir()
+                && let Err(msg) = dev::guard(&base.join("localchat"))
+            {
+                eprintln!("{msg}");
+                std::process::exit(2);
+            }
             builder.mount_events(app);
             let state = app.state::<AppState>();
             open_store(app, &state);
