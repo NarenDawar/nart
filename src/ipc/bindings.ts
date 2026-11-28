@@ -95,6 +95,19 @@ export const commands = {
 	 *  so no large unfinished file is left behind. Refused while it runs.
 	 */
 	discardPartialDownload: (modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_partial_download", { modelId }, options),
+	listPresets: (options?: InvokeOptions) => __TAURI_INVOKE<Preset[]>("list_presets", undefined, options),
+	/**  Creates a preset (no id) or updates a custom one. */
+	savePreset: (p: PresetInput, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("save_preset", { p }, options),
+	duplicatePreset: (id: PresetId, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("duplicate_preset", { id }, options),
+	/**  Refused for a built-in preset and for one a page still uses. */
+	deletePreset: (id: PresetId, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_preset", { id }, options),
+	/**  Saves a preset to the `.json` file picked in the save dialog. */
+	exportPreset: (id: PresetId, dest: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_preset", { id, dest }, options),
+	/**  Adds the preset in the `.json` file picked in the open dialog. */
+	importPreset: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("import_preset", { path }, options),
+	/**  Which preset a page uses (Balanced when none was chosen). */
+	getPagePreset: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("get_page_preset", { conversationId }, options),
+	setPagePreset: (conversationId: ConversationId, presetId: PresetId, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("set_page_preset", { conversationId, presetId }, options),
 	/**  Everything the Settings page shows. */
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<SettingsView>("get_settings", undefined, options),
 	/**  Saves the changed settings and returns all of them as saved. */
@@ -358,6 +371,44 @@ export type PageRoom = {
 	limit: number,
 };
 
+export type Preset = {
+	id: PresetId,
+	name: string,
+	builtin: boolean,
+	systemPrompt: string,
+	temperature: number | null,
+	topP: number | null,
+	topK: number | null,
+	minP: number | null,
+	repeatPenalty: number | null,
+	/**  Longest reply, or none to let the page's free room decide. */
+	maxTokens: number | null,
+	/**
+	 *  Context size wanted, or none. It only takes effect when the engine
+	 *  next starts.
+	 */
+	contextSize: number | null,
+};
+
+export type PresetId = number;
+
+/**
+ *  What a person can set. `id` empty creates a preset; set, it updates one.
+ *  Each sampling value left empty means the engine's default.
+ */
+export type PresetInput = {
+	id: PresetId | null,
+	name: string,
+	systemPrompt: string,
+	temperature: number | null,
+	topP: number | null,
+	topK: number | null,
+	minP: number | null,
+	repeatPenalty: number | null,
+	maxTokens: number | null,
+	contextSize: number | null,
+};
+
 export type ReadingWidth = "narrow" | "medium" | "wide";
 
 export type Recommendation = {
@@ -441,7 +492,7 @@ export type StreamKind =
  *  `messages.marker`, for example `{"switch":"model","to":"Qwen3.5 9B","where":"remote"}`.
  */
 export type SwitchMarker = {
-	/**  What was switched; always `"model"` for now. */
+	/**  What was switched: `"model"`, or `"preset"` (then `to` is the preset name). */
 	switch: string,
 	/**  The display name of the model the page now uses. */
 	to: string,

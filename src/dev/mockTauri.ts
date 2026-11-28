@@ -11,6 +11,8 @@ import type {
   ChatStream,
   ConversationSummary,
   Message,
+  Preset,
+  PresetInput,
   SendResult,
   Thread,
   ThreadMessage,
@@ -230,6 +232,105 @@ function emptyThread(id: number): Thread {
   };
 }
 
+// ---- presets ----
+
+const builtin = (
+  id: number,
+  name: string,
+  systemPrompt: string,
+  temperature: number,
+  topP: number,
+  topK: number,
+  minP: number,
+  repeatPenalty: number,
+): Preset => ({
+  id,
+  name,
+  builtin: true,
+  systemPrompt,
+  temperature,
+  topP,
+  topK,
+  minP,
+  repeatPenalty,
+  maxTokens: null,
+  contextSize: null,
+});
+
+const BALANCED = builtin(
+  1,
+  "Balanced",
+  "You are a helpful assistant. Answer clearly and plainly.",
+  0.7,
+  0.9,
+  40,
+  0.05,
+  1.1,
+);
+
+const PRECISE = builtin(
+  2,
+  "Precise",
+  "You are a careful assistant. Give exact, concise answers and say so when you are not sure.",
+  0.2,
+  0.8,
+  20,
+  0.1,
+  1.0,
+);
+
+const CREATIVE = builtin(
+  3,
+  "Creative",
+  "You are an imaginative writing partner. Be vivid and surprising, and keep to what the user asked for.",
+  1.0,
+  0.95,
+  100,
+  0.05,
+  1.1,
+);
+
+let presets: Preset[] = [BALANCED, PRECISE, CREATIVE];
+let nextPresetId = 100;
+/** Preset id per page; a page not listed uses Balanced. */
+const pagePreset = new Map<number, number>();
+
+function presetError(message: string): Promise<never> {
+  // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
+  return Promise.reject(appError("invalid", message));
+}
+
+function checkPreset(p: PresetInput): string | null {
+  const name = p.name.trim();
+  if (name.length < 1 || name.length > 60) return "A preset name needs 1 to 60 characters.";
+  if (p.systemPrompt.length > 8000)
+    return "The system prompt is too long. Keep it under 8,000 characters.";
+  const range = (label: string, v: number | null, lo: number, hi: number) =>
+    v !== null && !(v >= lo && v <= hi)
+      ? `${label} must be between ${String(lo)} and ${String(hi)}. Change it and try again.`
+      : null;
+  return (
+    range("Temperature", p.temperature, 0, 2) ??
+    range("Top P", p.topP, 0, 1) ??
+    range("Top K", p.topK, 0, 200) ??
+    range("Min P", p.minP, 0, 1) ??
+    range("Repeat penalty", p.repeatPenalty, 1, 2) ??
+    range("Reply length", p.maxTokens, 16, 1024) ??
+    range("Context size", p.contextSize, 512, 131072)
+  );
+}
+
+function freePresetName(base: string): string {
+  let name = base;
+  for (let n = 2; presets.some((x) => x.name === name); n++) name = `${base} (${String(n)})`;
+  return name;
+}
+
+function presetFor(pageId: number): Preset {
+  const id = pagePreset.get(pageId);
+  return presets.find((x) => x.id === id) ?? BALANCED;
+}
+
 // ---- settings ----
 
 const themeParam = params.get("theme");
@@ -434,6 +535,91 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         else (settings as Record<string, unknown>)[k] = v;
       }
       return clone(settings) as T;
+    }
+    case "list_presets":
+      return clone(presets) as T;
+    case "save_preset": {
+      const p = args["p"] as PresetInput;
+      const bad = checkPreset(p);
+      if (bad) return presetError(bad);
+      const name = p.name.trim();
+      const existing = p.id === null ? undefined : presets.find((x) => x.id === p.id);
+      if (existing?.builtin)
+        return presetError("Built-in presets can't be changed. Duplicate it to make your own.");
+      if (presets.some((x) => x.name === name && x.id !== p.id))
+        return presetError("A preset with that name already exists. Pick another name.");
+      const saved: Preset = { ...p, name, id: existing?.id ?? nextPresetId++, builtin: false };
+      presets = existing
+        ? presets.map((x) => (x.id === saved.id ? saved : x))
+        : [...presets, saved];
+      return clone(saved) as T;
+    }
+    case "duplicate_preset": {
+      const src = presets.find((x) => x.id === (args["id"] as number));
+      if (!src) return presetError("That item no longer exists.");
+      const copy: Preset = {
+        ...src,
+        id: nextPresetId++,
+        builtin: false,
+        name: freePresetName(`${src.name} copy`),
+      };
+      presets = [...presets, copy];
+      return clone(copy) as T;
+    }
+    case "delete_preset": {
+      const id = args["id"] as number;
+      const p = presets.find((x) => x.id === id);
+      if (p?.builtin)
+        return presetError("Built-in presets can't be changed. Duplicate it to make your own.");
+      const using = [...pagePreset.values()].filter((v) => v === id).length;
+      if (using > 0)
+        return presetError(
+          `${using === 1 ? "One page uses" : `${String(using)} pages use`} this preset. Switch ${using === 1 ? "that page" : "those pages"} to another preset, then delete this one.`,
+        );
+      presets = presets.filter((x) => x.id !== id);
+      return null as T;
+    }
+    case "export_preset":
+      return null as T;
+    case "import_preset": {
+      const copy: Preset = {
+        ...PRECISE,
+        id: nextPresetId++,
+        builtin: false,
+        name: freePresetName("Imported preset"),
+      };
+      presets = [...presets, copy];
+      return clone(copy) as T;
+    }
+    case "get_page_preset":
+      return clone(presetFor(args["conversationId"] as number)) as T;
+    case "set_page_preset": {
+      const id = args["conversationId"] as number;
+      const next = presets.find((x) => x.id === (args["presetId"] as number));
+      if (!next) return presetError("That item no longer exists.");
+      const before = presetFor(id);
+      pagePreset.set(id, next.id);
+      const t = threads.get(id);
+      if (t && before.id !== next.id) {
+        const markerId = nextId++;
+        const last = t.messages.at(-1);
+        if (!last) return clone(next) as T;
+        t.messages.push({
+          message: {
+            ...last.message,
+            id: markerId,
+            parentId: last.message.id,
+            role: "system",
+            content: "The model was switched here.",
+            status: "complete",
+          },
+          siblings: { index: 0, count: 1, ids: [markerId] },
+          attachments: [],
+          marker: { switch: "preset", to: next.name, where: "local" },
+        });
+        t.leafId = markerId;
+      }
+      return clone(next) as T;
     }
     case "network_log":
       return netLog() as T;

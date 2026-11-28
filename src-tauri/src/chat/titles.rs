@@ -77,6 +77,9 @@ fn title_request(user_text: &str, reply: &str) -> ChatRequest {
         max_tokens: TITLE_MAX_TOKENS,
         temperature: 0.3,
         top_p: 0.9,
+        top_k: None,
+        min_p: None,
+        repeat_penalty: None,
     }
 }
 

@@ -180,6 +180,9 @@ mod tests {
             max_tokens: 64,
             temperature: 0.7,
             top_p: 0.9,
+            top_k: None,
+            min_p: None,
+            repeat_penalty: None,
         }
     }
 

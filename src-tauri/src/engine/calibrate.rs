@@ -53,6 +53,9 @@ pub async fn run_with_budget(
         max_tokens: MAX_TOKENS,
         temperature: 0.7,
         top_p: 0.9,
+        top_k: None,
+        min_p: None,
+        repeat_penalty: None,
     };
     let (tx, mut rx) = mpsc::channel(64);
     let inner = cancel.child_token();

@@ -155,6 +155,9 @@ fn summary_request(text: String) -> ChatRequest {
         max_tokens: SUMMARY_MAX_TOKENS,
         temperature: 0.2,
         top_p: 1.0,
+        top_k: None,
+        min_p: None,
+        repeat_penalty: None,
     }
 }
 

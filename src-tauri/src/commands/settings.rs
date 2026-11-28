@@ -90,6 +90,21 @@ pub fn context_override(store: &Store) -> Option<u32> {
         .filter(|n| (MIN_CONTEXT_OVERRIDE..=MAX_CONTEXT_OVERRIDE).contains(n))
 }
 
+/// The context size the engine should start with, if one was asked for.
+///
+/// Ruling: a preset's own context size wins; the Settings override is the
+/// fallback for a preset that has none. The engine starts once for the whole
+/// app, so "the preset" is the one of the page changed most recently
+/// (Balanced when there are no pages). A preset changed later takes effect at
+/// the next engine start, not on the running engine, and the interface says
+/// so.
+pub fn context_request(store: &Store) -> Option<u32> {
+    let from_preset = crate::store::presets::latest_page_preset(store)
+        .ok()
+        .and_then(|p| p.context_size);
+    from_preset.or_else(|| context_override(store))
+}
+
 /// Whether an earlier launch found no usable graphics chip.
 pub fn engine_cpu_only(store: &Store) -> bool {
     settings::get::<bool>(store, ENGINE_CPU_ONLY)

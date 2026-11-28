@@ -213,6 +213,11 @@ pub fn export_markdown(store: &Store, id: ConversationId) -> Result<String> {
             // A switch is one quiet line, with no speaker and none of the
             // marker's stored text.
             if let Some(sw) = m.switch_marker() {
+                if sw.switch == "preset" {
+                    out.push_str(&format!("\n*Preset changed to {}.*\n", one_line(&sw.to)));
+                    write_condensations(&mut out, &condensations, m.id);
+                    continue;
+                }
                 let place = if sw.place == "remote" {
                     "your remote engine"
                 } else {
@@ -284,6 +289,13 @@ fn write_failed(path: &Path, e: &std::io::Error) -> AppError {
     AppError::Invalid(MSG_WRITE_FAILED.into())
 }
 
+/// Whether `path` ends in `.ext` (any letter case).
+pub fn has_extension(path: &Path, ext: &str) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
 /// Writes one page to `dest`, the exact file the user picked.
 pub fn write_one(
     store: &Store,
@@ -297,11 +309,7 @@ pub fn write_one(
     }
     // Only a Markdown or JSON file, matching the format: never a program
     // or a document of another kind.
-    let right_kind = dest
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case(format.extension()));
-    if !right_kind {
+    if !has_extension(dest, format.extension()) {
         return Err(AppError::Invalid(msg_wrong_extension(format)));
     }
     let text = render(store, id, format)?;

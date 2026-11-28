@@ -9,7 +9,7 @@
 //! (a catalog id), `calibration` (`Calibration`).
 
 use crate::catalog::{self, Catalog, CatalogModel, CatalogRole};
-use crate::commands::settings::{context_override, engine_cpu_only, remember_engine_cpu_only};
+use crate::commands::settings::{context_request, engine_cpu_only, remember_engine_cpu_only};
 use crate::engine::calibrate::{self, Calibration};
 use crate::engine::context::choose_context_size_with;
 use crate::engine::sidecar::{MSG_CPU_ONLY, Supervisor, small_batches_for};
@@ -600,7 +600,7 @@ pub fn start_engine<R: Runtime>(app: AppHandle<R>) {
                 cm.max_context,
                 cm.size_bytes,
                 &hw,
-                context_override(&store),
+                context_request(&store),
             );
             let small_batches = small_batches_for(&hw, engine_cpu_only(&store));
             let (sup, cpu_only) =

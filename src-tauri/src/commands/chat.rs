@@ -1276,4 +1276,305 @@ mod tests {
             Err(AppError::Invalid(_))
         ));
     }
+
+    // ---- presets: what a page's preset changes in a request
+
+    fn preset_named(r: &Rig, name: &str) -> crate::store::presets::Preset {
+        crate::store::presets::list(&r.store)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap()
+    }
+
+    fn switch(
+        r: &Rig,
+        c: ConversationId,
+        name: &str,
+    ) -> crate::error::Result<crate::store::presets::Preset> {
+        let id = preset_named(r, name).id;
+        crate::commands::presets::apply_page_preset(&r.store, &r.streams, c, id)
+    }
+
+    fn leaf_of(r: &Rig, c: ConversationId) -> MessageId {
+        get_conversation(&r.store, c)
+            .unwrap()
+            .active_leaf_id
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn page_request_uses_its_preset() {
+        let r = rig(4096);
+        // A new page uses Balanced.
+        r.engine.push_reply("a").push_reply("T");
+        let first = r.send(None, None, "hi").await.unwrap();
+        let req = r.engine.requests()[0].clone();
+        let balanced = preset_named(&r, "Balanced");
+        assert_eq!(req.temperature, 0.7);
+        assert_eq!(req.top_k, balanced.top_k);
+        assert_eq!(req.messages[0].content, balanced.system_prompt);
+
+        // Precise gives 0.2 and its own settings and prompt.
+        let c = first.conversation_id;
+        switch(&r, c, "Precise").unwrap();
+        r.engine.push_reply("b");
+        r.send(Some(c), Some(leaf_of(&r, c)), "again")
+            .await
+            .unwrap();
+        let req = r.engine.requests().last().unwrap().clone();
+        let precise = preset_named(&r, "Precise");
+        assert_eq!(req.temperature, 0.2);
+        assert_eq!(req.top_p, 0.8);
+        assert_eq!(req.top_k, Some(20));
+        assert_eq!(req.min_p, Some(0.1));
+        assert_eq!(req.repeat_penalty, Some(1.0));
+        assert_eq!(req.messages[0].content, precise.system_prompt);
+    }
+
+    #[tokio::test]
+    async fn a_preset_may_shorten_replies_and_an_empty_prompt_means_the_default() {
+        use crate::store::presets::{PresetInput, save};
+        let r = rig(4096);
+        let p = save(
+            &r.store,
+            &PresetInput {
+                id: None,
+                name: "Short".into(),
+                system_prompt: "  ".into(),
+                temperature: None,
+                top_p: None,
+                top_k: None,
+                min_p: None,
+                repeat_penalty: None,
+                max_tokens: Some(32),
+                context_size: None,
+            },
+        )
+        .unwrap();
+        r.engine.push_reply("a").push_reply("T");
+        let first = r.send(None, None, "hi").await.unwrap();
+        let c = first.conversation_id;
+        crate::commands::presets::apply_page_preset(&r.store, &r.streams, c, p.id).unwrap();
+        r.engine.push_reply("b");
+        r.send(Some(c), Some(leaf_of(&r, c)), "more").await.unwrap();
+        let req = r.engine.requests().last().unwrap().clone();
+        assert_eq!(req.max_tokens, 32);
+        assert_eq!(req.messages[0].content, DEFAULT_SYSTEM_PROMPT);
+        // Empty sampling falls back to the app's own values and sends no extras.
+        assert_eq!(
+            (req.temperature, req.top_p),
+            (REPLY_TEMPERATURE, REPLY_TOP_P)
+        );
+        assert_eq!(
+            (req.top_k, req.min_p, req.repeat_penalty),
+            (None, None, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_preset_reads_as_balanced_without_a_marker() {
+        let r = rig(4096);
+        r.engine.push_reply("a").push_reply("T");
+        let first = r.send(None, None, "hi").await.unwrap();
+        let c = first.conversation_id;
+        // An id from older data that points at nothing.
+        let mut choice = get_engine_choice(&r.store, c).unwrap();
+        choice.preset_id = Some(9999);
+        set_engine_choice(&r.store, c, &choice).unwrap();
+        let t = get_thread(&r.store, Some(&r.engine), c, None)
+            .await
+            .unwrap();
+        assert!(t.messages.iter().all(|m| m.marker.is_none()));
+        r.engine.push_reply("b");
+        r.send(Some(c), Some(leaf_of(&r, c)), "more").await.unwrap();
+        let req = r.engine.requests().last().unwrap().clone();
+        assert_eq!(req.temperature, 0.7);
+        // Choosing Balanced for it is not a switch either.
+        switch(&r, c, "Balanced").unwrap();
+        assert_eq!(
+            r.count("SELECT count(*) FROM messages WHERE marker IS NOT NULL"),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn preset_switch_adds_marker() {
+        let r = rig(4096);
+        r.engine.push_reply("a").push_reply("T");
+        let first = r.send(None, None, "hi").await.unwrap();
+        let c = first.conversation_id;
+        let before = leaf_of(&r, c);
+        switch(&r, c, "Creative").unwrap();
+        let after = leaf_of(&r, c);
+        assert_ne!(before, after);
+        let t = get_thread(&r.store, Some(&r.engine), c, None)
+            .await
+            .unwrap();
+        let m = t.messages.last().unwrap().marker.clone().unwrap();
+        assert_eq!((m.switch.as_str(), m.to.as_str()), ("preset", "Creative"));
+        assert_eq!(m.place, "local");
+        assert_eq!(
+            get_engine_choice(&r.store, c).unwrap().preset_id,
+            Some(preset_named(&r, "Creative").id.0)
+        );
+        // The same preset again changes nothing.
+        switch(&r, c, "Creative").unwrap();
+        assert_eq!(leaf_of(&r, c), after);
+        // A page with nothing in it takes the preset with no marker.
+        let empty = create_conversation(&r.store, DEFAULT_TITLE, None).unwrap();
+        switch(&r, empty, "Precise").unwrap();
+        assert_eq!(
+            r.count("SELECT count(*) FROM messages WHERE marker IS NOT NULL"),
+            1
+        );
+        assert_eq!(
+            get_engine_choice(&r.store, empty).unwrap().preset_id,
+            Some(preset_named(&r, "Precise").id.0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_switch_is_refused_while_a_reply_is_streaming() {
+        let r = rig(4096);
+        r.engine.push_reply("a").push_reply("T");
+        let first = r.send(None, None, "hi").await.unwrap();
+        let c = first.conversation_id;
+        r.engine.push_reply("b");
+        let p = send_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            Some(c),
+            Some(leaf_of(&r, c)),
+            "more",
+            &[],
+        )
+        .await
+        .unwrap();
+        let leaf = leaf_of(&r, c);
+        let err = switch(&r, c, "Precise").unwrap_err();
+        assert!(matches!(err, AppError::Busy), "{err:?}");
+        assert!(err.to_string().contains("reply"));
+        assert_eq!(leaf_of(&r, c), leaf);
+        assert_eq!(get_engine_choice(&r.store, c).unwrap().preset_id, None);
+        r.run(p).await;
+        switch(&r, c, "Precise").unwrap();
+    }
+
+    #[tokio::test]
+    async fn send_right_after_a_switch_works() {
+        let r = rig(4096);
+        r.engine.push_reply("a").push_reply("T");
+        let first = r.send(None, None, "hi").await.unwrap();
+        let c = first.conversation_id;
+        switch(&r, c, "Precise").unwrap();
+        let marker = leaf_of(&r, c);
+        assert!(get_message(&r.store, marker).unwrap().marker.is_some());
+        r.engine.push_reply("b");
+        let second = r.send(Some(c), Some(marker), "next").await.unwrap();
+        let a = get_message(&r.store, second.assistant_message_id).unwrap();
+        assert_eq!(
+            (a.status, a.content.as_str()),
+            (MessageStatus::Complete, "b")
+        );
+        let u = get_message(&r.store, second.user_message_id).unwrap();
+        assert_eq!(u.parent_id, Some(marker));
+        // The model reads the conversation, never the note.
+        let req = r.engine.requests().last().unwrap().clone();
+        assert!(req.messages.iter().all(|m| m.content != MARKER_CONTENT));
+        let roles: Vec<_> = req.messages.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            vec![Role::System, Role::User, Role::Assistant, Role::User]
+        );
+    }
+
+    #[tokio::test]
+    async fn regenerate_right_after_a_switch_works() {
+        let r = rig(4096);
+        r.engine.push_reply("one").push_reply("T");
+        let first = r.send(None, None, "q").await.unwrap();
+        let c = first.conversation_id;
+        switch(&r, c, "Creative").unwrap();
+        let marker = leaf_of(&r, c);
+        // Asked about the note at the end of the page: the reply above it is
+        // written again, with the preset now in force.
+        r.engine.push_reply("two");
+        let p = regenerate(&r.store, &r.engine, &r.streams, marker)
+            .await
+            .unwrap();
+        let second = p.result;
+        r.run(p).await;
+        assert_eq!(second.user_message_id, first.user_message_id);
+        let info = tree::siblings(&r.store, second.assistant_message_id).unwrap();
+        assert_eq!((info.index, info.count), (1, 2));
+        assert_eq!(r.engine.requests().last().unwrap().temperature, 1.0);
+        // Asked about the reply itself, with the note still below it, also works.
+        r.engine.push_reply("three");
+        let p = regenerate(&r.store, &r.engine, &r.streams, first.assistant_message_id)
+            .await
+            .unwrap();
+        r.run(p).await;
+
+        // With no reply above the note there is nothing to write again, and
+        // that is said plainly.
+        let c2 = create_conversation(&r.store, DEFAULT_TITLE, None).unwrap();
+        let u2 = insert_message(&r.store, NewMessage::user(c2, None, "unanswered")).unwrap();
+        set_active_leaf(&r.store, c2, u2).unwrap();
+        let m2 = insert_switch_marker(
+            &r.store,
+            c2,
+            &SwitchMarker {
+                switch: "preset".into(),
+                to: "Precise".into(),
+                place: "local".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let err = regenerate(&r.store, &r.engine, &r.streams, m2)
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+        assert!(!r.streams.is_active(c2));
+    }
+
+    #[tokio::test]
+    async fn edit_right_after_a_switch_works() {
+        let r = rig(4096);
+        r.engine.push_reply("one").push_reply("T");
+        let first = r.send(None, None, "q1").await.unwrap();
+        let c = first.conversation_id;
+        switch(&r, c, "Precise").unwrap();
+        let marker = leaf_of(&r, c);
+        r.engine.push_reply("two");
+        let second = r.send(Some(c), Some(marker), "q2").await.unwrap();
+        // Edit the message that sits directly under the note.
+        r.engine.push_reply("three");
+        let p = edit_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            second.user_message_id,
+            "q2 better",
+            None,
+        )
+        .await
+        .unwrap();
+        let third = p.result;
+        r.run(p).await;
+        let u = get_message(&r.store, third.user_message_id).unwrap();
+        assert_eq!(u.parent_id, Some(marker));
+        let info = tree::siblings(&r.store, third.user_message_id).unwrap();
+        assert_eq!((info.index, info.count), (1, 2));
+        let req = r.engine.requests().last().unwrap().clone();
+        assert!(req.messages.iter().any(|m| m.content == "q2 better"));
+        assert!(req.messages.iter().all(|m| m.content != "q2"));
+        assert!(req.messages.iter().all(|m| m.content != MARKER_CONTENT));
+        // The new reply carries on from the edit.
+        let a = get_message(&r.store, third.assistant_message_id).unwrap();
+        assert_eq!(a.content, "three");
+    }
 }

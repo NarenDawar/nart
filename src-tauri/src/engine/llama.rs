@@ -312,7 +312,7 @@ fn messages_json(msgs: &[ChatMessage]) -> Value {
 }
 
 pub(crate) fn chat_body(req: &ChatRequest) -> Value {
-    json!({
+    let mut body = json!({
         "messages": messages_json(&req.messages),
         "stream": true,
         "stream_options": { "include_usage": true },
@@ -323,7 +323,18 @@ pub(crate) fn chat_body(req: &ChatRequest) -> Value {
         "temperature": req.temperature,
         "top_p": req.top_p,
         "chat_template_kwargs": template_kwargs(),
-    })
+    });
+    // Omitted when unset, so the server default applies.
+    if let Some(v) = req.top_k {
+        body["top_k"] = json!(v);
+    }
+    if let Some(v) = req.min_p {
+        body["min_p"] = json!(v);
+    }
+    if let Some(v) = req.repeat_penalty {
+        body["repeat_penalty"] = json!(v);
+    }
+    body
 }
 
 /// A plain message for an error status from the server. The raw body is
@@ -589,6 +600,9 @@ mod tests {
             max_tokens: 5,
             temperature: 0.5,
             top_p: 0.9,
+            top_k: None,
+            min_p: None,
+            repeat_penalty: None,
         }
     }
 
@@ -724,6 +738,26 @@ mod tests {
         assert_eq!(b["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(b["messages"][0]["role"], "user");
         assert_eq!(b["messages"][0]["content"], "hi");
+    }
+
+    #[test]
+    fn chat_body_sends_extra_sampling_only_when_set() {
+        let b = chat_body(&req());
+        assert!(b.get("top_k").is_none());
+        assert!(b.get("min_p").is_none());
+        assert!(b.get("repeat_penalty").is_none());
+        let b = chat_body(&ChatRequest {
+            top_k: Some(40),
+            min_p: Some(0.05),
+            repeat_penalty: Some(1.1),
+            ..req()
+        });
+        assert_eq!(b["top_k"], 40);
+        assert_eq!(b["min_p"].as_f64().map(|v| (v * 100.0).round()), Some(5.0));
+        assert_eq!(
+            b["repeat_penalty"].as_f64().map(|v| (v * 10.0).round()),
+            Some(11.0)
+        );
     }
 
     #[test]

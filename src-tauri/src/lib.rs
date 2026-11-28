@@ -219,7 +219,7 @@ impl AppState {
 /// Integer ids are exported as `number`: they are SQLite row ids, far below
 /// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    use commands::{chat, conversations, first_run, privacy, settings};
+    use commands::{chat, conversations, first_run, presets, privacy, settings};
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             chat::send_message,
@@ -246,6 +246,14 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             first_run::retry_engine,
             first_run::reset_after_key_loss,
             first_run::discard_partial_download,
+            presets::list_presets,
+            presets::save_preset,
+            presets::duplicate_preset,
+            presets::delete_preset,
+            presets::export_preset,
+            presets::import_preset,
+            presets::get_page_preset,
+            presets::set_page_preset,
             settings::get_settings,
             settings::update_settings,
             privacy::network_log,

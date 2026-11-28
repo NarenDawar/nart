@@ -26,6 +26,7 @@ use crate::store::conversations::{
     self, AttachmentRef, ConversationId, Message, MessageId, MessageStatus, NewAttachment,
     NewMessage, SwitchMarker,
 };
+use crate::store::presets::{self, Preset};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,18 +35,20 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// System prompt for every conversation until presets exist (Plan 2).
-/// Deliberately plain and short, and it does not name the app.
+/// System prompt used when a preset's own prompt is empty. Deliberately plain
+/// and short, and it does not name the app.
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a helpful assistant. Answer clearly and plainly.";
 /// How often a reply being written is saved. If the app closes mid-reply, at
 /// most this much text is lost; on the next launch the message reads "interrupted".
 pub const FLUSH_EVERY: Duration = Duration::from_millis(250);
-/// Sampling until presets exist (Plan 2).
+/// Sampling used when a preset leaves temperature or top P empty.
 pub const REPLY_TEMPERATURE: f32 = 0.7;
 pub const REPLY_TOP_P: f32 = 0.9;
 /// Said when a condensation kept only the names of attached files.
 pub const MSG_FILES_TRIMMED: &str =
     "File contents in the condensed part were too long to keep; only their names were kept.";
+pub const MSG_NOTHING_TO_REGENERATE: &str =
+    "There is no reply to write again yet. Send a message first.";
 pub const MSG_EMPTY: &str = "Write a message first.";
 /// A first message sent to a page that already has one (the view was out of date).
 pub const MSG_STALE_PAGE: &str =
@@ -330,6 +333,16 @@ fn condense_warning(reason: &AppError) -> String {
     }
 }
 
+/// The system prompt a preset gives its pages: its own text, or the default
+/// when that is empty.
+pub fn system_prompt_of(preset: &Preset) -> &str {
+    if preset.system_prompt.trim().is_empty() {
+        DEFAULT_SYSTEM_PROMPT
+    } else {
+        &preset.system_prompt
+    }
+}
+
 fn free(usage: &MemoryUsage) -> u32 {
     usage.usable().saturating_sub(usage.used)
 }
@@ -347,6 +360,7 @@ async fn measure_branch(
     engine: &dyn Engine,
     conversation: Option<ConversationId>,
     base: Option<MessageId>,
+    system: &str,
 ) -> Result<MemoryUsage> {
     let path = existing_path(store, base)?;
     let files = attachments::files_for(store, &path)?;
@@ -354,11 +368,7 @@ async fn measure_branch(
         Some(c) => conversations::condensations_for(store, c)?,
         None => Vec::new(),
     };
-    memory::measure(
-        engine,
-        &prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT, &files),
-    )
-    .await
+    memory::measure(engine, &prompt::assemble(&path, &conds, system, &files)).await
 }
 
 /// Room on the branch ending at `base`: tokens free now, and the most one
@@ -377,7 +387,9 @@ pub(crate) async fn page_room(
             "That message is on a different page. Open its page and try again.".into(),
         ));
     }
-    let usage = measure_branch(store, engine, conversation, base).await?;
+    let preset = presets::for_page(store, conversation)?;
+    let usage =
+        measure_branch(store, engine, conversation, base, system_prompt_of(&preset)).await?;
     Ok(PageRoom {
         room: free(&usage),
         limit: usage.usable(),
@@ -429,9 +441,13 @@ async fn prepare(
         None => None,
     };
 
+    // The page's preset gives its system prompt and sampling. A page not
+    // created yet uses Balanced.
+    let preset = presets::for_page(store, conversation)?;
+    let system = system_prompt_of(&preset).to_string();
     // R4: measure what is already there, count the new message (text and
     // files, as written into the prompt) on its own.
-    let usage = measure_branch(store, engine, conversation, base).await?;
+    let usage = measure_branch(store, engine, conversation, base, &system).await?;
     let new_tokens = match &new_text {
         Some(t) => engine.count_tokens(t).await?,
         None => 0,
@@ -444,15 +460,7 @@ async fn prepare(
         MemoryState::NeedsCondense => {
             let condensed = match (conversation, base) {
                 (Some(c), Some(leaf)) => {
-                    memory::condense_detailed(
-                        store,
-                        engine,
-                        c,
-                        leaf,
-                        DEFAULT_SYSTEM_PROMPT,
-                        new_tokens,
-                    )
-                    .await
+                    memory::condense_detailed(store, engine, c, leaf, &system, new_tokens).await
                 }
                 _ => Err(AppError::CannotCondense(
                     crate::error::CondenseReason::NotEnough,
@@ -465,7 +473,7 @@ async fn prepare(
                         notices.push((StreamKind::Warning, MSG_FILES_TRIMMED.to_string()));
                     }
                     // Re-measure once; never condense twice for one send.
-                    let after = measure_branch(store, engine, conversation, base).await?;
+                    let after = measure_branch(store, engine, conversation, base, &system).await?;
                     if new_tokens > free(&after) {
                         return Err(AppError::TooBig {
                             needed: new_tokens,
@@ -534,7 +542,7 @@ async fn prepare(
         let path = tree::path_to(store, user_id)?;
         let conds = conversations::condensations_for(store, c)?;
         let files = attachments::files_for(store, &path)?;
-        let messages = prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT, &files);
+        let messages = prompt::assemble(&path, &conds, &system, &files);
         let prompt_tokens = match engine.count_chat_tokens(&messages).await {
             Ok(n) => n,
             Err(_) => usage.used.saturating_add(new_tokens),
@@ -542,14 +550,21 @@ async fn prepare(
         // R12: never longer than the reserve the memory check holds back, so
         // one reply can never fill the page past what condensing can recover.
         let max_tokens = reply_max_tokens(engine.context_size(), prompt_tokens);
+        // A preset may ask for shorter replies, never longer ones.
+        let max_tokens = preset
+            .max_tokens
+            .map_or(max_tokens, |m| m.min(max_tokens).max(16));
         let title = conversations::get_conversation(store, c)?.title;
         let user_text = path.last().map(|m| m.content.clone()).unwrap_or_default();
         Ok::<_, AppError>((
             ChatRequest {
                 messages,
                 max_tokens,
-                temperature: REPLY_TEMPERATURE,
-                top_p: REPLY_TOP_P,
+                temperature: preset.temperature.unwrap_or(REPLY_TEMPERATURE),
+                top_p: preset.top_p.unwrap_or(REPLY_TOP_P),
+                top_k: preset.top_k,
+                min_p: preset.min_p,
+                repeat_penalty: preset.repeat_penalty,
             },
             (title == DEFAULT_TITLE).then_some(user_text),
         ))
@@ -640,7 +655,15 @@ pub async fn regenerate(
     streams: &Arc<ActiveStreams>,
     assistant_message_id: MessageId,
 ) -> Result<PreparedReply> {
-    let reply = conversations::get_message(store, assistant_message_id)?;
+    let mut reply = conversations::get_message(store, assistant_message_id)?;
+    // Asked about a switch note (the page's end right after a switch): write
+    // again the last real reply above it.
+    while reply.marker.is_some() {
+        reply = match reply.parent_id {
+            Some(p) => conversations::get_message(store, p)?,
+            None => return Err(AppError::Invalid(MSG_NOTHING_TO_REGENERATE.into())),
+        };
+    }
     let user = match (reply.role, reply.parent_id) {
         (Role::Assistant, Some(p)) => conversations::get_message(store, p)?,
         _ => {
@@ -868,10 +891,11 @@ pub async fn get_thread(
             summary: c.summary.clone(),
         })
         .collect();
+    let preset = presets::for_page(store, Some(conversation_id))?;
     let memory = match engine {
         Some(e) => memory::measure(
             e,
-            &prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT, &files),
+            &prompt::assemble(&path, &conds, system_prompt_of(&preset), &files),
         )
         .await
         .ok()

@@ -2,6 +2,7 @@ pub mod conversations;
 pub mod key;
 pub mod models;
 pub mod network_log;
+pub mod presets;
 pub mod settings;
 
 use crate::error::{AppError, Result};

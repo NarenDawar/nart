@@ -105,7 +105,7 @@ pub const MARKER_CONTENT: &str = "The model was switched here.";
 /// `messages.marker`, for example `{"switch":"model","to":"Qwen3.5 9B","where":"remote"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct SwitchMarker {
-    /// What was switched; always `"model"` for now.
+    /// What was switched: `"model"`, or `"preset"` (then `to` is the preset name).
     pub switch: String,
     /// The display name of the model the page now uses.
     pub to: String,

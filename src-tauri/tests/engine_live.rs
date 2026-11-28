@@ -50,6 +50,9 @@ async fn streams_a_reply() {
         max_tokens: 32,
         temperature: 0.2,
         top_p: 0.9,
+        top_k: None,
+        min_p: None,
+        repeat_penalty: None,
     };
     let t = Instant::now();
     let r = sup.engine().stream(req, tx, CancellationToken::new()).await;

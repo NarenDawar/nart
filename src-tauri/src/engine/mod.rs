@@ -49,6 +49,11 @@ pub struct ChatRequest {
     pub max_tokens: u32,
     pub temperature: f32,
     pub top_p: f32,
+    /// Sent only when set (llama.cpp extensions to the chat API); `None` leaves
+    /// the server default.
+    pub top_k: Option<u32>,
+    pub min_p: Option<f32>,
+    pub repeat_penalty: Option<f32>,
 }
 
 /// What `Engine::stream` sends while a reply is written.
