@@ -45,14 +45,17 @@ VALUES
      CAST(strftime('%s', 'now') AS INTEGER) * 1000,
      CAST(strftime('%s', 'now') AS INTEGER) * 1000);
 
--- Keep any user-made Plan 1 preset: name and prompt survive, a name that
--- clashes with another gets its old id appended, sampling starts at the
--- engine default.
+-- Keep any user-made Plan 1 preset: name and prompt survive, sampling starts
+-- at the engine default. A name that clashes (with a built-in, with an older
+-- Plan 1 row, or with the form below) becomes 'NAME (Plan 1 id N)'. Every
+-- renamed row ends in that form with its own id, and no kept-as-is name does,
+-- so two rows can never end up with the same name and break UNIQUE.
 INSERT INTO presets (name, builtin, system_prompt, created_at, updated_at)
 SELECT CASE
            WHEN o.name IN (SELECT name FROM presets)
              OR o.name IN (SELECT name FROM presets_plan1 p WHERE p.id < o.id)
-           THEN o.name || ' (' || o.id || ')'
+             OR o.name LIKE '% (Plan 1 id %)'
+           THEN o.name || ' (Plan 1 id ' || o.id || ')'
            ELSE o.name
        END,
        0,
@@ -64,6 +67,11 @@ WHERE o.builtin = 0
 ORDER BY o.id;
 
 DROP TABLE presets_plan1;
+
+-- Preset ids were reassigned above, so a page must not keep an id that now
+-- points at nothing (or, worse, silently at a different preset).
+UPDATE conversations SET preset_id = NULL
+WHERE preset_id IS NOT NULL AND preset_id NOT IN (SELECT id FROM presets);
 
 -- Remote engines. `secret` is the connection secret; it lives only in this
 -- encrypted database and is never logged.
@@ -100,6 +108,8 @@ BEGIN
     INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
 END;
 
+-- Fires on content updates only. A marker is never updated today; if one ever
+-- is (its `marker` column changing), this trigger must be extended.
 CREATE TRIGGER messages_fts_update AFTER UPDATE OF content ON messages
 BEGIN
     DELETE FROM messages_fts WHERE rowid = old.id;

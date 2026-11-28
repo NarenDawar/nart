@@ -963,6 +963,29 @@ mod tests {
                 .all(|m| m.marker.is_none())
         );
         assert_eq!(after.memory.unwrap().used, before.memory.unwrap().used);
+
+        // A summary anchored on the marker is still shown, not orphaned.
+        insert_condensation(
+            &r.store,
+            NewCondensation {
+                conversation_id: c,
+                first_message_id: sent.user_message_id,
+                last_message_id: k,
+                summary: "Earlier notes.".into(),
+                token_count: 2,
+            },
+        )
+        .unwrap();
+        let with = get_thread(&r.store, Some(&r.engine), c, None)
+            .await
+            .unwrap();
+        assert_eq!(with.condensations.len(), 1);
+        assert_eq!(with.condensations[0].after_message_id, k);
+        assert!(
+            with.messages
+                .iter()
+                .any(|m| m.message.id == with.condensations[0].after_message_id)
+        );
     }
 
     fn file(name: &str, text: &str) -> NewAttachment {

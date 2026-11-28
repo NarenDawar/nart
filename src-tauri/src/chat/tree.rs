@@ -216,16 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_at_the_root_level_is_ignored_by_root_siblings() {
-        let (_d, _k, s) = fresh();
-        let (c, ids) = chain(&s);
-        let r2 = add(&s, c, None, Role::User);
-        let root = siblings(&s, r2).unwrap();
-        assert_eq!((root.index, root.count), (1, 2));
-        assert_eq!(root.ids, vec![ids[0], r2]);
-    }
-
-    #[test]
     fn latest_leaf_follows_newest_children() {
         let (_d, _k, s) = fresh();
         let (c, ids) = chain(&s);

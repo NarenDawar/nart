@@ -16,7 +16,8 @@ use crate::chat::tree;
 use crate::error::{AppError, Result};
 use crate::store::Store;
 use crate::store::conversations::{
-    self, ConversationId, ConversationSummary, Message, MessageStatus, Role,
+    self, Condensation, ConversationId, ConversationSummary, Message, MessageId, MessageStatus,
+    Role,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -184,6 +185,17 @@ fn status_note(m: &Message) -> Option<&'static str> {
     }
 }
 
+/// The block for each condensation that ends at message `after`. Written for
+/// every kind of row, so a summary never vanishes because its anchor is a marker.
+fn write_condensations(out: &mut String, condensations: &[Condensation], after: MessageId) {
+    for c in condensations.iter().filter(|c| c.last_message_id == after) {
+        out.push_str("\n> Older messages up to here were condensed to save memory. The model read this summary instead:\n>\n");
+        for line in c.summary.trim().lines() {
+            out.push_str(&format!("> {line}\n"));
+        }
+    }
+}
+
 /// The readable copy: the active branch only.
 pub fn export_markdown(store: &Store, id: ConversationId) -> Result<String> {
     let page = conversations::get_conversation(store, id)?;
@@ -211,6 +223,7 @@ pub fn export_markdown(store: &Store, id: ConversationId) -> Result<String> {
                     one_line(&sw.to)
                 ));
             }
+            write_condensations(&mut out, &condensations, m.id);
             continue;
         }
         let who = match m.role {
@@ -234,12 +247,7 @@ pub fn export_markdown(store: &Store, id: ConversationId) -> Result<String> {
         }
         // A condensation ending here: later, the model read this summary
         // instead of everything up to this point.
-        for c in condensations.iter().filter(|c| c.last_message_id == m.id) {
-            out.push_str("\n> Older messages up to here were condensed to save memory. The model read this summary instead:\n>\n");
-            for line in c.summary.trim().lines() {
-                out.push_str(&format!("> {line}\n"));
-            }
-        }
+        write_condensations(&mut out, &condensations, m.id);
     }
     Ok(out)
 }
@@ -527,6 +535,35 @@ mod tests {
         set_active_leaf(&s, p.c, k2).unwrap();
         let md = export_markdown(&s, p.c).unwrap();
         assert!(md.contains("*Switched to Llama 3 on this computer.*"));
+    }
+
+    #[test]
+    fn a_summary_survives_when_its_anchor_is_a_marker() {
+        let (_d, _k, s) = fresh();
+        let p = page(&s);
+        let k = conversations::insert_switch_marker(&s, p.c, &switch_to("Llama 3", "local"))
+            .unwrap()
+            .unwrap();
+        let u = msg(&s, p.c, Some(k), Role::User, "After the switch");
+        set_active_leaf(&s, p.c, u).unwrap();
+        // A condensation whose last message is the marker (the shape older
+        // code could write).
+        insert_condensation(
+            &s,
+            NewCondensation {
+                conversation_id: p.c,
+                first_message_id: p.ids[0],
+                last_message_id: k,
+                summary: "Everything before the switch.".into(),
+                token_count: 4,
+            },
+        )
+        .unwrap();
+        let md = export_markdown(&s, p.c).unwrap();
+        assert!(md.contains("> Everything before the switch."));
+        let at = md.find("> Everything before").unwrap();
+        assert!(md.find("*Switched to Llama 3").unwrap() < at);
+        assert!(at < md.find("After the switch").unwrap());
     }
 
     #[test]

@@ -482,7 +482,10 @@ mod tests {
              INSERT INTO network_log (id, at, host, purpose, method, bytes_in, bytes_out, status)
                VALUES (1, 1, 'huggingface.co', 'Model download', 'GET', 1, 2, 200);
              INSERT INTO presets (id, name, system_prompt, params_json, builtin)
-               VALUES (1, 'Mine', 'Be brief.', '{\"temperature\":0.3}', 0);",
+               VALUES (1, 'Mine', 'Be brief.', '{\"temperature\":0.3}', 0),
+                      (2, 'Balanced', 'Mine too.', '{}', 0),
+                      (3, 'Mine', 'Twin.', '{}', 0),
+                      (4, 'Balanced (Plan 1 id 2)', 'Odd name.', '{}', 0);",
         )
         .unwrap();
     }
@@ -506,7 +509,7 @@ mod tests {
         assert_eq!(count(&s, "SELECT count(*) FROM models"), 1);
         assert_eq!(count(&s, "SELECT count(*) FROM settings"), 1);
         assert_eq!(count(&s, "SELECT count(*) FROM network_log"), 1);
-        let (title, model, preset, leaf, pinned, updated): (String, i64, i64, i64, i64, i64) = s
+        let (title, model, preset, leaf, pinned, updated): (String, i64, Option<i64>, i64, i64, i64) = s
             .conn()
             .query_row(
                 "SELECT title, model_id, preset_id, active_leaf_id, pinned, updated_at FROM conversations WHERE id = 1",
@@ -516,7 +519,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (title.as_str(), model, preset, leaf, pinned, updated),
-            ("Old page", 5, 9, 3, 1, 20)
+            ("Old page", 5, None, 3, 1, 20)
         );
         let m2 = get_message(&s, MessageId(2)).unwrap();
         assert_eq!(m2.content, "zebra answer");
@@ -541,7 +544,7 @@ mod tests {
         assert_eq!(choice.model_kind, ModelKind::Local);
         assert_eq!(choice.remote_engine_id, None);
         assert_eq!(choice.remote_model, None);
-        assert_eq!((choice.model_id, choice.preset_id), (Some(5), Some(9)));
+        assert_eq!((choice.model_id, choice.preset_id), (Some(5), None));
         assert_eq!(
             count(&s, "SELECT count(*) FROM messages WHERE marker IS NOT NULL"),
             0
@@ -560,6 +563,40 @@ mod tests {
             )
             .unwrap();
         assert_eq!((prompt.as_str(), builtin), ("Be brief.", 0));
+        // Clashing names were renamed, not lost, and none collided.
+        let names: Vec<String> = s
+            .conn()
+            .prepare("SELECT name FROM presets WHERE builtin = 0 ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            names,
+            vec![
+                "Mine",
+                "Balanced (Plan 1 id 2)",
+                "Mine (Plan 1 id 3)",
+                "Balanced (Plan 1 id 2) (Plan 1 id 4)",
+            ]
+        );
+        // The migration is complete: version 2, no leftover table.
+        assert_eq!(count(&s, "PRAGMA user_version"), 2);
+        assert_eq!(
+            count(
+                &s,
+                "SELECT count(*) FROM sqlite_master WHERE name = 'presets_plan1'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &s,
+                "SELECT count(*) FROM conversations WHERE preset_id IS NOT NULL"
+            ),
+            0
+        );
         assert_eq!(
             count(&s, "SELECT count(*) FROM presets WHERE builtin = 1"),
             3

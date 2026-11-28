@@ -860,7 +860,7 @@ pub async fn get_thread(
     let path = existing_path(store, leaf)?;
     let files: Files = attachments::files_for(store, &path)?;
     let conds = conversations::condensations_for(store, conversation_id)?;
-    let condensations = conds
+    let condensations: Vec<CondensationMark> = conds
         .iter()
         .filter(|c| path.iter().any(|m| m.id == c.last_message_id))
         .map(|c| CondensationMark {
@@ -902,6 +902,11 @@ pub async fn get_thread(
             marker,
         });
     }
+    // Never leave a summary anchored on a row that is not shown.
+    let condensations: Vec<CondensationMark> = condensations
+        .into_iter()
+        .filter(|c| messages.iter().any(|t| t.message.id == c.after_message_id))
+        .collect();
     Ok(Thread {
         conversation_id,
         title: conv.title,
