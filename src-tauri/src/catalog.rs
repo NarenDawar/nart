@@ -60,12 +60,62 @@ impl Catalog {
 /// Parses the embedded catalog. The file ships inside the app, so a parse
 /// failure is a build defect, not a runtime condition.
 pub fn load() -> Catalog {
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("MOSS_CATALOG_OVERRIDE") {
+        return load_override(std::path::Path::new(&path));
+    }
     serde_json::from_str(include_str!("../../catalog/models.json"))
         .expect("catalog/models.json is valid")
 }
 
+/// Debug builds only: the catalog from a JSON file named by
+/// `MOSS_CATALOG_OVERRIDE`, so end-to-end tests download a tiny model from a
+/// local server instead of the internet. Stops with a clear message when the
+/// file is unusable, rather than quietly falling back to the real catalog.
+#[cfg(debug_assertions)]
+fn load_override(path: &std::path::Path) -> Catalog {
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("MOSS_CATALOG_OVERRIDE {}: {e}", path.display()));
+    let c: Catalog = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("MOSS_CATALOG_OVERRIDE {}: {e}", path.display()));
+    for role in [CatalogRole::Default, CatalogRole::Fallback] {
+        assert_eq!(
+            c.models.iter().filter(|m| m.role == role).count(),
+            1,
+            "MOSS_CATALOG_OVERRIDE needs exactly one {role:?} entry"
+        );
+    }
+    c
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(debug_assertions)]
+    #[test]
+    fn override_file_replaces_the_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("catalog.json");
+        let mut c = load();
+        c.models[0].url = "http://127.0.0.1:9/m.gguf".parse().unwrap();
+        c.models[0].file = "m.gguf".into();
+        std::fs::write(&path, serde_json::to_string(&c).unwrap()).unwrap();
+        let got = load_override(&path);
+        assert_eq!(got.models[0].url.host_str(), Some("127.0.0.1"));
+        assert_eq!(got.models.len(), c.models.len());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "exactly one")]
+    fn override_needs_both_roles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("catalog.json");
+        let mut c = load();
+        c.models.truncate(1);
+        std::fs::write(&path, serde_json::to_string(&c).unwrap()).unwrap();
+        load_override(&path);
+    }
+
     use super::*;
 
     #[test]

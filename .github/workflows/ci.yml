@@ -23,6 +23,15 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # The database library (SQLCipher with a vendored OpenSSL) builds with
+      # Perl. Put Strawberry Perl, which the runner image has, ahead of the
+      # Perl that comes with Git.
+      - name: Use Strawberry Perl
+        shell: pwsh
+        run: |
+          "C:\Strawberry\c\bin" >> $env:GITHUB_PATH
+          "C:\Strawberry\perl\bin" >> $env:GITHUB_PATH
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -79,3 +88,89 @@ jobs:
         working-directory: src-tauri
         env:
           MOSS_TEST_MODEL: ${{ steps.testmodel.outputs.path }}
+
+  # Drives the real app through its window (WebdriverIO, tauri-driver and
+  # msedgedriver). The first run downloads the test model from a local server,
+  # so nothing here depends on the internet except the tool downloads.
+  e2e:
+    runs-on: windows-latest
+    needs: check
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # The database library (SQLCipher with a vendored OpenSSL) builds with
+      # Perl. Put Strawberry Perl, which the runner image has, ahead of the
+      # Perl that comes with Git.
+      - name: Use Strawberry Perl
+        shell: pwsh
+        run: |
+          "C:\Strawberry\c\bin" >> $env:GITHUB_PATH
+          "C:\Strawberry\perl\bin" >> $env:GITHUB_PATH
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/cache@v4
+        with:
+          path: src-tauri/binaries/.cache
+          key: llama-engine-${{ hashFiles('src-tauri/engine.lock') }}
+
+      - name: Fetch llama-server sidecar
+        run: ./scripts/fetch-engine.ps1
+        shell: pwsh
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/localchat-test-models
+          key: smollm2-135m-q8-5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83
+
+      - name: Fetch test model (SmolLM2-135M-Instruct Q8_0, Apache-2.0)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $HOME 'localchat-test-models'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $file = Join-Path $dir 'SmolLM2-135M-Instruct-Q8_0.gguf'
+          $sha = '5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83'
+          $url = 'https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q8_0.gguf'
+          if ((Test-Path $file) -and ((Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant() -ne $sha)) { Remove-Item -Force $file }
+          if (-not (Test-Path $file)) {
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
+          }
+          $actual = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+          if ($actual -ne $sha) { Remove-Item -Force $file; throw "test model sha256 mismatch: $actual" }
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked
+
+      # msedgedriver must match the WebView2 runtime on the machine.
+      - name: Install msedgedriver matching WebView2
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $version = (Get-ItemProperty $key).pv
+          Write-Host "WebView2 runtime $version"
+          $dir = Join-Path $env:RUNNER_TEMP 'msedgedriver'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $zip = Join-Path $dir 'edgedriver_win64.zip'
+          Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip" -OutFile $zip -UseBasicParsing
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          "MOSS_E2E_EDGEDRIVER=$dir" >> $env:GITHUB_ENV
+
+      - name: End-to-end tests
+        run: pnpm e2e
