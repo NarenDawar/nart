@@ -259,6 +259,8 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
           files={files.chips}
           filesBlocked={files.blocked}
           fileProblem={files.problem}
+          reading={files.reading}
+          willCondense={files.willCondense}
           dropping={files.dragging}
           onAttach={() => {
             void files.pick();

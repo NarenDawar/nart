@@ -38,6 +38,11 @@ export const commands = {
 	attachFile: (path: string, conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<AttachmentInfo>("attach_file", { path, conversationId, leafId }, options),
 	/**  Forget a picked file (its chip was removed). Harmless for an unknown id. */
 	dropAttachment: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("drop_attachment", { id }, options),
+	/**
+	 *  Free tokens on a page's branch and the most one message can hold there,
+	 *  so picked files can be re-checked when the branch changes.
+	 */
+	pageRoom: (conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<PageRoom>("page_room", { conversationId, leafId }, options),
 	/**  Every page, newest first, optionally filtered by `search`. */
 	listConversations: (search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ConversationSummary[]>("list_conversations", { search }, options),
 	/**  Give a page a new name. Returns the name as saved. */
@@ -74,8 +79,13 @@ export type AttachmentInfo = {
 	/**  Tokens the file takes in the model's memory. */
 	tokens: number,
 	byteSize: number,
-	/**  Tokens still free on the page the file is for, before this file. */
+	/**  Tokens free on the page the file is for, before this file. */
 	room: number,
+	/**
+	 *  The most one message can hold on that page, even after older messages
+	 *  are condensed. A file (with the others picked) above this is too big.
+	 */
+	limit: number,
 };
 
 /**  What the webview shows of a saved file: its name and size, never its text. */
@@ -152,6 +162,12 @@ export type Message = {
 export type MessageId = number;
 
 export type MessageStatus = "complete" | "streaming" | "stopped" | "interrupted" | "error";
+
+/**  Room on a page for the next message (see `AttachmentInfo`). */
+export type PageRoom = {
+	room: number,
+	limit: number,
+};
 
 export type Role = "system" | "user" | "assistant";
 

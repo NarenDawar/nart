@@ -94,6 +94,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             chat::switch_branch,
             chat::attach_file,
             chat::drop_attachment,
+            chat::page_room,
             conversations::list_conversations,
             conversations::rename_conversation,
             conversations::delete_conversation,

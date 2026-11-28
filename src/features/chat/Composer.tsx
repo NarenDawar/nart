@@ -24,6 +24,10 @@ interface ComposerProps {
   filesBlocked?: boolean;
   /** A plain message about a file that could not be attached. */
   fileProblem?: string | null;
+  /** Names of files still being read: sending waits for them. */
+  reading?: string[];
+  /** The files fit only if older messages are condensed first. */
+  willCondense?: boolean;
   /** A file is being dragged over the composer. */
   dropping?: boolean;
   onAttach?: () => void;
@@ -59,6 +63,8 @@ export function Composer({
   files = [],
   filesBlocked = false,
   fileProblem = null,
+  reading = [],
+  willCondense = false,
   dropping = false,
   onAttach,
   onRemoveFile,
@@ -67,7 +73,13 @@ export function Composer({
 }: ComposerProps) {
   const own = useRef<HTMLTextAreaElement | null>(null);
   const box = inputRef ?? own;
-  const canSend = value.trim() !== "" && !streaming && !pending && !blocked && !filesBlocked;
+  const canSend =
+    value.trim() !== "" &&
+    !streaming &&
+    !pending &&
+    !blocked &&
+    !filesBlocked &&
+    reading.length === 0;
 
   // Grow with the text up to a limit, then scroll.
   useLayoutEffect(() => {
@@ -117,8 +129,14 @@ export function Composer({
           </button>
         </div>
       )}
-      {files.length > 0 && (
+      {(files.length > 0 || reading.length > 0) && (
         <ul className="composer__files" aria-label="Files for this message">
+          {reading.map((name, i) => (
+            <li key={`reading-${String(i)}-${name}`} className="chip" data-state="reading">
+              <Icon.Paperclip size={14} className="chip__icon" />
+              <span className="chip__name">Reading {name}&hellip;</span>
+            </li>
+          ))}
           {files.map((f) => (
             <li key={f.id} className="chip" data-state={f.tooBig ? "toobig" : "ok"}>
               <Icon.Paperclip size={14} className="chip__icon" />
@@ -142,6 +160,10 @@ export function Composer({
             </li>
           ))}
         </ul>
+      )}
+      {filesBlocked && <p className="composer__hint">Try a smaller file, or start a new page.</p>}
+      {willCondense && !filesBlocked && (
+        <p className="composer__hint">Older messages will be condensed to make room.</p>
       )}
       <div
         className="composer__field"

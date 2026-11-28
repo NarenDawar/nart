@@ -7,7 +7,7 @@
 //! before the command's result does.
 
 use crate::AppState;
-use crate::chat::attachments::{self, AttachmentInfo};
+use crate::chat::attachments::{self, AttachmentInfo, PageRoom};
 use crate::chat::service::{self, ChatStream, PreparedReply, SendResult, Thread};
 use crate::engine::Engine;
 use crate::error::AppError;
@@ -195,6 +195,20 @@ pub async fn attach_file(
         leaf_id,
     )
     .await
+}
+
+/// Free tokens on a page's branch and the most one message can hold there,
+/// so picked files can be re-checked when the branch changes.
+#[tauri::command]
+#[specta::specta]
+pub async fn page_room(
+    state: State<'_, AppState>,
+    conversation_id: Option<ConversationId>,
+    leaf_id: Option<MessageId>,
+) -> Result<PageRoom, AppError> {
+    let store = state.store()?;
+    let engine = state.engine()?;
+    service::page_room(&store, &*engine, conversation_id, leaf_id).await
 }
 
 /// Forget a picked file (its chip was removed). Harmless for an unknown id.
@@ -1158,5 +1172,45 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, AppError::Invalid(m) if m == MSG_EMPTY));
         assert_eq!(r.count("SELECT count(*) FROM attachments"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_condensation_that_keeps_only_file_names_says_so() {
+        let r = rig(1000);
+        let (c, leaf) = long_chat(&r.store, 10, 66);
+        let first = root_messages(&r.store, c).unwrap()[0].id;
+        r.store
+            .conn()
+            .execute(
+                "INSERT INTO attachments (message_id, filename, extracted_text, byte_size)
+                 VALUES (?1, 'big.txt', ?2, 1)",
+                rusqlite::params![first.0, words(700, "f")],
+            )
+            .unwrap();
+        r.engine.push_reply("notes").push_reply("answered");
+        let res = r.send(Some(c), Some(leaf), "one two").await.unwrap();
+        let notes: Vec<_> = r
+            .events()
+            .into_iter()
+            .filter(|e| e.assistant_message_id == res.assistant_message_id)
+            .filter(|e| e.kind == StreamKind::Warning)
+            .filter_map(|e| e.text)
+            .collect();
+        assert!(notes.iter().any(|t| t == MSG_FILES_TRIMMED), "{notes:?}");
+    }
+
+    #[tokio::test]
+    async fn page_room_reports_free_tokens_and_the_most_one_message_can_hold() {
+        let r = rig(1000);
+        let (c, leaf) = long_chat(&r.store, 4, 50);
+        let pr = page_room(&r.store, &r.engine, Some(c), Some(leaf))
+            .await
+            .unwrap();
+        assert_eq!(pr.limit, 750);
+        assert!(pr.room < pr.limit && pr.room > 500, "{pr:?}");
+        assert!(matches!(
+            page_room(&r.store, &r.engine, Some(ConversationId(99)), Some(leaf)).await,
+            Err(AppError::Invalid(_))
+        ));
     }
 }

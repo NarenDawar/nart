@@ -676,6 +676,17 @@
   color: var(--danger);
 }
 
+.composer__hint {
+  margin: 0 0 var(--space-2) var(--space-1);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+.chip[data-state="reading"] {
+  padding-right: var(--space-2);
+  color: var(--ink-2);
+}
+
 .composer__problem {
   display: flex;
   align-items: center;

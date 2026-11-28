@@ -16,6 +16,7 @@ vi.mock("../../ipc/bindings", () => ({
     switchBranch: vi.fn(),
     attachFile: vi.fn(),
     dropAttachment: vi.fn(),
+    pageRoom: vi.fn(),
   },
   events: {
     chatStream: {
@@ -83,6 +84,7 @@ beforeEach(() => {
   vi.mocked(commands.attachFile).mockReset();
   vi.mocked(commands.dropAttachment).mockReset().mockResolvedValue(undefined);
   vi.mocked(open).mockReset();
+  vi.mocked(commands.pageRoom).mockReset().mockResolvedValue({ room: 3100, limit: 3100 });
 });
 
 test("streaming tokens append to the last assistant message", async () => {
@@ -379,8 +381,9 @@ test("nothing is sent while a page is loading or failed to open", async () => {
   expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
 });
 
-function info(id: number, filename: string, tokens: number, room: number) {
-  return { id, filename, tokens, byteSize: 2048, room };
+/** `room` is free now; `limit` is the most one message can hold after condensing. */
+function info(id: number, filename: string, tokens: number, room: number, limit = room) {
+  return { id, filename, tokens, byteSize: 2048, room, limit };
 }
 
 async function pickFile(user: ReturnType<typeof userEvent.setup>, path: string) {
@@ -398,6 +401,7 @@ test("attachment_too_big_is_blocked", async () => {
   await pickFile(user, "/docs/report.txt");
   expect(commands.attachFile).toHaveBeenCalledWith("/docs/report.txt", 1, null);
   expect(await screen.findByText("Too big: needs 9,400, room for 3,100")).toBeInTheDocument();
+  expect(screen.getByText("Try a smaller file, or start a new page.")).toBeInTheDocument();
 
   await user.type(screen.getByRole("textbox", { name: "Message" }), "Summarize this");
   expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
@@ -408,7 +412,69 @@ test("attachment_too_big_is_blocked", async () => {
   await user.click(screen.getByRole("button", { name: "Remove report.txt" }));
   expect(commands.dropAttachment).toHaveBeenCalledWith(5);
   expect(screen.queryByText(/Too big/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/smaller file/)).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+});
+
+test("a file that fits only after condensing is not blocked and says so", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(thread([]));
+  // 2,000 tokens, only 500 free now, but a message can hold 3,100
+  vi.mocked(commands.attachFile).mockResolvedValue(info(5, "long.txt", 2000, 500, 3100));
+  render(<ChatView conversationId={1} />);
+  await screen.findByRole("textbox", { name: "Message" });
+  await pickFile(user, "long.txt");
+  expect(await screen.findByText("2,000 tokens")).toBeInTheDocument();
+  expect(screen.getByText("Older messages will be condensed to make room.")).toBeInTheDocument();
+  expect(screen.queryByText(/Too big/)).not.toBeInTheDocument();
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Summarize");
+  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+});
+
+test("removing a file frees room for the one after it", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(thread([]));
+  vi.mocked(commands.attachFile)
+    .mockResolvedValueOnce(info(1, "a.txt", 2000, 3100))
+    .mockResolvedValueOnce(info(2, "b.txt", 1500, 3100));
+  render(<ChatView conversationId={1} />);
+  await screen.findByRole("textbox", { name: "Message" });
+  await pickFile(user, "a.txt");
+  await screen.findByText("2,000 tokens");
+  await pickFile(user, "b.txt");
+  await screen.findByText("Too big: needs 1,500, room for 1,100");
+  await user.click(screen.getByRole("button", { name: "Remove a.txt" }));
+  expect(await screen.findByText("1,500 tokens")).toBeInTheDocument();
+  expect(screen.queryByText(/Too big/)).not.toBeInTheDocument();
+});
+
+test("send waits while a file is being read and the chip says so", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(thread([]));
+  let finish: (v: ReturnType<typeof info>) => void = () => undefined;
+  vi.mocked(commands.attachFile).mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  vi.mocked(commands.sendMessage).mockResolvedValue({
+    conversationId: 1,
+    userMessageId: 3,
+    assistantMessageId: 4,
+  });
+  render(<ChatView conversationId={1} />);
+  await screen.findByRole("textbox", { name: "Message" });
+  await pickFile(user, "/docs/budget.pdf");
+  expect(await screen.findByText(/Reading budget\.pdf/)).toBeInTheDocument();
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Summarize{Enter}");
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  expect(commands.sendMessage).not.toHaveBeenCalled();
+
+  finish(info(9, "budget.pdf", 800, 3100));
+  expect(await screen.findByText("800 tokens")).toBeInTheDocument();
+  expect(screen.queryByText(/Reading/)).not.toBeInTheDocument();
+  await user.keyboard("{Enter}");
+  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "Summarize", [9]);
 });
 
 test("a picked file shows its tokens, is sent by id and then clears", async () => {

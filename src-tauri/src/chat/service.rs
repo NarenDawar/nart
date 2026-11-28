@@ -15,7 +15,7 @@
 //! the new text is counted on its own; a message that can never fit is refused
 //! before anything is written. Condensing happens at most once per send.
 
-use crate::chat::attachments::{self, Files};
+use crate::chat::attachments::{self, Files, PageRoom};
 use crate::chat::memory::{self, MemoryState, MemoryUsage};
 use crate::chat::titles::{self, DEFAULT_TITLE};
 use crate::chat::{prompt, tree};
@@ -42,6 +42,9 @@ pub const FLUSH_EVERY: Duration = Duration::from_millis(250);
 /// Sampling until presets exist (Plan 2).
 pub const REPLY_TEMPERATURE: f32 = 0.7;
 pub const REPLY_TOP_P: f32 = 0.9;
+/// Said when a condensation kept only the names of attached files.
+pub const MSG_FILES_TRIMMED: &str =
+    "File contents in the condensed part were too long to keep; only their names were kept.";
 pub const MSG_EMPTY: &str = "Write a message first.";
 /// A first message sent to a page that already has one (the view was out of date).
 pub const MSG_STALE_PAGE: &str =
@@ -295,14 +298,15 @@ async fn measure_branch(
     .await
 }
 
-/// Tokens a new message could still use on the branch ending at `base`
-/// (usable window minus what the branch already takes).
-pub(crate) async fn branch_room(
+/// Room on the branch ending at `base`: tokens free now, and the most one
+/// message can ever be (the usable window; `memory::check` refuses above it
+/// and condenses between the two).
+pub(crate) async fn page_room(
     store: &Store,
     engine: &dyn Engine,
     conversation: Option<ConversationId>,
     base: Option<MessageId>,
-) -> Result<u32> {
+) -> Result<PageRoom> {
     if let (Some(c), Some(b)) = (conversation, base)
         && conversations::get_message(store, b)?.conversation_id != c
     {
@@ -310,9 +314,11 @@ pub(crate) async fn branch_room(
             "That message is on a different page. Open its page and try again.".into(),
         ));
     }
-    Ok(free(
-        &measure_branch(store, engine, conversation, base).await?,
-    ))
+    let usage = measure_branch(store, engine, conversation, base).await?;
+    Ok(PageRoom {
+        room: free(&usage),
+        limit: usage.usable(),
+    })
 }
 
 /// What is being replied to.
@@ -371,16 +377,26 @@ async fn prepare(
         MemoryState::NeedsCondense => {
             let condensed = match (conversation, base) {
                 (Some(c), Some(leaf)) => {
-                    memory::condense(store, engine, c, leaf, DEFAULT_SYSTEM_PROMPT, new_tokens)
-                        .await
+                    memory::condense_detailed(
+                        store,
+                        engine,
+                        c,
+                        leaf,
+                        DEFAULT_SYSTEM_PROMPT,
+                        new_tokens,
+                    )
+                    .await
                 }
                 _ => Err(AppError::CannotCondense(
                     crate::error::CondenseReason::NotEnough,
                 )),
             };
             match condensed {
-                Ok(cond) => {
+                Ok((cond, files_trimmed)) => {
                     notices.push((StreamKind::Condensed, cond.summary));
+                    if files_trimmed {
+                        notices.push((StreamKind::Warning, MSG_FILES_TRIMMED.to_string()));
+                    }
                     // Re-measure once; never condense twice for one send.
                     let after = measure_branch(store, engine, conversation, base).await?;
                     if new_tokens > free(&after) {

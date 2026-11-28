@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
@@ -6,6 +6,7 @@ import {
   type AttachmentInfo,
   type ConversationId,
   type MessageId,
+  type PageRoom,
 } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 
@@ -15,8 +16,37 @@ export interface Chip {
   filename: string;
   tokens: number;
   byteSize: number;
-  /** Set when the file cannot fit the room left on the page. */
+  /** Set when the message could not hold this file even after older messages are condensed. */
   tooBig: { needs: number; room: number } | null;
+}
+
+type PickedFile = Omit<Chip, "tooBig">;
+
+/**
+ * Marks which files cannot fit and whether the rest need condensing.
+ * `limit` is the most one message can hold on the page (the backend's own
+ * threshold); `room` is what is free now. A file fits if, with the files
+ * before it, it stays within `limit`; if the total passes `room`, older
+ * messages are condensed when the message is sent.
+ */
+export function judge(
+  picked: PickedFile[],
+  space: PageRoom | null,
+): { chips: Chip[]; willCondense: boolean } {
+  let used = 0;
+  const chips = picked.map((c): Chip => {
+    if (space !== null && used + c.tokens > space.limit) {
+      return { ...c, tooBig: { needs: c.tokens, room: Math.max(0, space.limit - used) } };
+    }
+    used += c.tokens;
+    return { ...c, tooBig: null };
+  });
+  return { chips, willCondense: space !== null && used > space.room };
+}
+
+/** The file name at the end of a path, for "Reading ...". */
+export function baseName(path: string): string {
+  return path.split(/[/\\]/).pop() ?? path;
 }
 
 /** "9,400": thousands separators that do not depend on the computer's locale. */
@@ -77,10 +107,12 @@ export interface AttachmentsApi {
   chips: Chip[];
   /** A plain message about a file that could not be attached. */
   problem: string | null;
-  /** A file is being read. */
-  reading: boolean;
+  /** Names of the files being read right now. */
+  reading: string[];
   /** Some file is too big for the page: nothing can be sent until it is removed. */
   blocked: boolean;
+  /** The files fit only if older messages are condensed first. */
+  willCondense: boolean;
   /** A file is being dragged over the composer. */
   dragging: boolean;
   pick: () => Promise<void>;
@@ -95,7 +127,9 @@ export interface AttachmentsApi {
 
 /**
  * The files picked for the next message. They are read when picked (the
- * command counts their tokens and holds them) and sent by id.
+ * command counts their tokens and holds them) and sent by id. Which ones are
+ * too big is worked out from the picked files and the page's room every time
+ * either changes, so removing a file or switching branch updates the rest.
  *
  * `dropZone` is the composer: a file dropped on the window lands here only
  * when it is released over that element.
@@ -106,20 +140,24 @@ export function useAttachments(
   enabled: boolean,
   dropZone: RefObject<HTMLElement | null>,
 ): AttachmentsApi {
-  const [chips, setChips] = useState<Chip[]>([]);
+  const [picked, setPicked] = useState<PickedFile[]>([]);
+  const [space, setSpace] = useState<PageRoom | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
-  const chipsRef = useRef(chips);
+  const pickedRef = useRef(picked);
   const where = useRef({ conversationId, leafId, enabled });
   /** Bumped on a page change, so a file read for the old page is dropped. */
   const gen = useRef(0);
-  /** Files are read one after another, so each sees the room the last one left. */
+  const roomSeq = useRef(0);
+  /** Files are read one after another. */
   const queue = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
-    chipsRef.current = chips;
+    pickedRef.current = picked;
     where.current = { conversationId, leafId, enabled };
   });
+
+  const { chips, willCondense } = useMemo(() => judge(picked, space), [picked, space]);
 
   // Another page: its files do not follow.
   const prevPage = useRef(conversationId);
@@ -127,13 +165,31 @@ export function useAttachments(
     if (prevPage.current === conversationId) return;
     prevPage.current = conversationId;
     gen.current++;
-    for (const c of chipsRef.current) void commands.dropAttachment(c.id).catch(() => undefined);
-    setChips([]);
+    for (const c of pickedRef.current) void commands.dropAttachment(c.id).catch(() => undefined);
+    pickedRef.current = [];
+    setPicked([]);
+    setSpace(null);
     setProblem(null);
+    setReading([]);
   }, [conversationId]);
 
+  // Another branch of the same page: the room changes, so ask again.
+  const prevLeaf = useRef(leafId);
+  useEffect(() => {
+    if (prevLeaf.current === leafId) return;
+    prevLeaf.current = leafId;
+    if (pickedRef.current.length === 0) return;
+    const seq = ++roomSeq.current;
+    void Promise.resolve()
+      .then(() => commands.pageRoom(conversationId, leafId))
+      .then((r) => {
+        if (seq === roomSeq.current) setSpace(r);
+      })
+      .catch(() => undefined);
+  }, [conversationId, leafId]);
+
   const readOne = useCallback(async (path: string, myGen: number) => {
-    setReading(true);
+    const name = baseName(path);
     try {
       const w = where.current;
       const info: AttachmentInfo = await commands.attachFile(path, w.conversationId, w.leafId);
@@ -141,22 +197,22 @@ export function useAttachments(
         void commands.dropAttachment(info.id).catch(() => undefined);
         return;
       }
-      // Room is what the page had before this file, less the files already chosen.
-      const taken = chipsRef.current.reduce((n, c) => n + (c.tooBig ? 0 : c.tokens), 0);
-      const room = Math.max(0, info.room - taken);
-      const chip: Chip = {
-        id: info.id,
-        filename: info.filename,
-        tokens: info.tokens,
-        byteSize: info.byteSize,
-        tooBig: info.tokens > room ? { needs: info.tokens, room } : null,
-      };
-      chipsRef.current = [...chipsRef.current, chip];
-      setChips(chipsRef.current);
+      roomSeq.current++;
+      setSpace({ room: info.room, limit: info.limit });
+      pickedRef.current = [
+        ...pickedRef.current,
+        { id: info.id, filename: info.filename, tokens: info.tokens, byteSize: info.byteSize },
+      ];
+      setPicked(pickedRef.current);
     } catch (e) {
       if (myGen === gen.current) setProblem(errorText(e));
     } finally {
-      setReading(false);
+      if (myGen === gen.current) {
+        setReading((cur) => {
+          const i = cur.indexOf(name);
+          return i < 0 ? cur : [...cur.slice(0, i), ...cur.slice(i + 1)];
+        });
+      }
     }
   }, []);
 
@@ -165,6 +221,7 @@ export function useAttachments(
       if (!where.current.enabled || paths.length === 0) return Promise.resolve();
       setProblem(null);
       const myGen = gen.current;
+      setReading((cur) => [...cur, ...paths.map(baseName)]);
       const run = queue.current.then(async () => {
         for (const p of paths) await readOne(p, myGen);
       });
@@ -225,21 +282,27 @@ export function useAttachments(
   }, [add, dropZone]);
 
   const remove = useCallback((id: number) => {
-    chipsRef.current = chipsRef.current.filter((c) => c.id !== id);
-    setChips(chipsRef.current);
+    pickedRef.current = pickedRef.current.filter((c) => c.id !== id);
+    setPicked(pickedRef.current);
     void commands.dropAttachment(id).catch(() => undefined);
   }, []);
 
   const take = useCallback(() => {
-    const out = chipsRef.current;
-    chipsRef.current = [];
-    setChips([]);
+    const out = judge(pickedRef.current, null).chips;
+    pickedRef.current = [];
+    setPicked([]);
     return out;
   }, []);
 
   const restore = useCallback((back: Chip[]) => {
-    chipsRef.current = [...back, ...chipsRef.current];
-    setChips(chipsRef.current);
+    const plain = back.map((c) => ({
+      id: c.id,
+      filename: c.filename,
+      tokens: c.tokens,
+      byteSize: c.byteSize,
+    }));
+    pickedRef.current = [...plain, ...pickedRef.current];
+    setPicked(pickedRef.current);
   }, []);
 
   return {
@@ -247,6 +310,7 @@ export function useAttachments(
     problem,
     reading,
     blocked: chips.some((c) => c.tooBig !== null),
+    willCondense,
     dragging,
     pick,
     add,

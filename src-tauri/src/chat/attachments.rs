@@ -15,6 +15,7 @@ use crate::store::conversations::{
 };
 use serde::Serialize;
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -44,7 +45,9 @@ pub fn extract(path: &Path) -> Result<Extracted> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| AppError::UnsupportedFile("That is not a file.".into()))?;
-    let meta = std::fs::metadata(path).map_err(|e| {
+    // One handle for the check and the read, and the read stops one byte past
+    // the limit, so a file that grows meanwhile cannot slip through.
+    let read_problem = |e: &std::io::Error| {
         let why = match e.kind() {
             std::io::ErrorKind::NotFound => "It no longer exists. Pick the file again.",
             std::io::ErrorKind::PermissionDenied => {
@@ -53,25 +56,32 @@ pub fn extract(path: &Path) -> Result<Extracted> {
             _ => "It could not be read. Check that it is not open elsewhere and try again.",
         };
         unsupported(&filename, why)
-    })?;
+    };
+    let mut file = std::fs::File::open(path).map_err(|e| read_problem(&e))?;
+    let meta = file.metadata().map_err(|e| read_problem(&e))?;
     if !meta.is_file() {
         return Err(unsupported(
             &filename,
             "Only files can be attached, not folders.",
         ));
     }
-    if meta.len() > MAX_FILE_BYTES {
-        return Err(unsupported(
-            &filename,
-            "Files over 20 MB are too large. Attach a smaller file, or a part of it.",
-        ));
-    }
-    let bytes = std::fs::read(path).map_err(|_| {
+    let too_large = || {
         unsupported(
             &filename,
-            "It could not be read. Check that it is not open elsewhere and try again.",
+            "Files over 20 MB are too large. Attach a smaller file, or a part of it.",
         )
-    })?;
+    };
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::take(&mut file, MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| read_problem(&e))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(too_large());
+    }
+    let bytes_len = bytes.len() as u64;
     let is_pdf = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
@@ -86,7 +96,7 @@ pub fn extract(path: &Path) -> Result<Extracted> {
     Ok(Extracted {
         filename,
         text,
-        byte_size: meta.len(),
+        byte_size: bytes_len,
     })
 }
 
@@ -209,8 +219,29 @@ pub struct AttachmentInfo {
     /// Tokens the file takes in the model's memory.
     pub tokens: u32,
     pub byte_size: u32,
-    /// Tokens still free on the page the file is for, before this file.
+    /// Tokens free on the page the file is for, before this file.
     pub room: u32,
+    /// The most one message can hold on that page, even after older messages
+    /// are condensed. A file (with the others picked) above this is too big.
+    pub limit: u32,
+}
+
+/// Room on a page for the next message (see `AttachmentInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PageRoom {
+    pub room: u32,
+    pub limit: u32,
+}
+
+pub const MSG_NETWORK_PATH: &str = "Files on a network share cannot be attached directly. Copy the file to this computer, then attach the copy.";
+
+/// Windows UNC and device paths (starting with two backslashes, which covers
+/// network shares and the question-mark and dot device prefixes), which would
+/// reach the network or a device instead of a file on this computer.
+pub fn is_remote_or_device_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.starts_with("\\\\") || s.starts_with("//")
 }
 
 pub const MSG_UNKNOWN_ATTACHMENT: &str =
@@ -315,6 +346,9 @@ pub async fn attach(
     conversation: Option<ConversationId>,
     leaf: Option<MessageId>,
 ) -> Result<AttachmentInfo> {
+    if is_remote_or_device_path(path) {
+        return Err(AppError::UnsupportedFile(MSG_NETWORK_PATH.into()));
+    }
     let owned = path.to_path_buf();
     let extracted = tokio::task::spawn_blocking(move || extract(&owned))
         .await
@@ -326,7 +360,7 @@ pub async fn attach(
     let tokens = engine
         .count_tokens(&file_block(&extracted.filename, &extracted.text))
         .await?;
-    let room = service::branch_room(store, engine, conversation, leaf).await?;
+    let PageRoom { room, limit } = service::page_room(store, engine, conversation, leaf).await?;
     let byte_size = extracted.byte_size.min(u32::MAX as u64) as u32;
     let id = pending.add(Pending {
         filename: extracted.filename.clone(),
@@ -340,6 +374,7 @@ pub async fn attach(
         tokens,
         byte_size,
         room,
+        limit,
     })
 }
 
@@ -592,5 +627,40 @@ mod tests {
             "<file name=\"a.txt\">\nfirst\n</file>\n\n<file name=\"b.txt\">\nsecond\n</file>\n\nlook"
         );
         assert_eq!(get_message(&store, u).unwrap().content, "look");
+    }
+
+    #[tokio::test]
+    async fn network_and_device_paths_are_refused_before_anything_is_read() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let held = PendingAttachments::default();
+        for p in [
+            r"\\host\share\a.txt",
+            r"\\?\C:\a.txt",
+            r"\\.\PhysicalDrive0",
+            "//host/share/a.txt",
+        ] {
+            let err = attach(&store, &engine, &held, Path::new(p), None, None)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, AppError::UnsupportedFile(m) if m == MSG_NETWORK_PATH),
+                "{p}: {err:?}"
+            );
+        }
+        assert!(held.is_empty());
+        assert!(!is_remote_or_device_path(Path::new(r"C:\Users\me\a.txt")));
+    }
+
+    #[tokio::test]
+    async fn attach_reports_the_limit_for_one_message() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let held = PendingAttachments::default();
+        let info = attach(&store, &engine, &held, &fixture("notes.md"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(info.limit, 4096 - crate::chat::memory::reply_reserve(4096));
+        assert!(info.room <= info.limit);
     }
 }

@@ -99,12 +99,13 @@ pub fn check(usage: &MemoryUsage, next_input_tokens: u32) -> MemoryState {
     }
 }
 
-/// The text the summary is written from: what was typed, plus the names of
-/// attached files (their contents are not copied into the summary request).
+/// The text the summary is written from: what was typed, plus attached files:
+/// their text when `with_text`, otherwise only their names.
 fn transcript(
     msgs: &[conversations::Message],
     earlier_summary: Option<&str>,
     files: &Files,
+    with_text: bool,
 ) -> String {
     let mut out = String::new();
     if let Some(s) = earlier_summary.filter(|s| !s.trim().is_empty()) {
@@ -117,13 +118,21 @@ fn transcript(
         .filter(|m| prompt::is_sendable(m))
         .filter_map(|m| match m.role {
             Role::User => {
-                let names = files
-                    .get(&m.id)
-                    .map(|f| f.iter().map(|a| a.filename.as_str()).collect::<Vec<_>>())
-                    .unwrap_or_default();
-                let note = if names.is_empty() {
+                let attached = files.get(&m.id).map(Vec::as_slice).unwrap_or_default();
+                let note = if attached.is_empty() {
                     String::new()
+                } else if with_text {
+                    attached
+                        .iter()
+                        .map(|a| {
+                            format!(
+                                "\n{}",
+                                attachments::file_block(&a.filename, &a.extracted_text)
+                            )
+                        })
+                        .collect::<String>()
                 } else {
+                    let names: Vec<&str> = attached.iter().map(|a| a.filename.as_str()).collect();
                     format!("\n(Attached files: {})", names.join(", "))
                 };
                 Some(format!("User: {}{}", m.content, note))
@@ -200,6 +209,32 @@ pub async fn condense(
     system_prompt: &str,
     pending_input_tokens: u32,
 ) -> Result<Condensation> {
+    condense_detailed(
+        store,
+        engine,
+        conversation,
+        leaf,
+        system_prompt,
+        pending_input_tokens,
+    )
+    .await
+    .map(|(c, _)| c)
+}
+
+/// `condense`, also saying whether file contents were left out.
+///
+/// Attached files go into the summary request when the request still fits the
+/// context, so the summary can keep their facts. When it does not fit, only
+/// their names are given and the second value is `true`: the caller must tell
+/// the user that file contents were not kept.
+pub async fn condense_detailed(
+    store: &Store,
+    engine: &dyn Engine,
+    conversation: ConversationId,
+    leaf: MessageId,
+    system_prompt: &str,
+    pending_input_tokens: u32,
+) -> Result<(Condensation, bool)> {
     let path = tree::path_to(store, leaf)?;
     let files = attachments::files_for(store, &path)?;
     let conds = conversations::condensations_for(store, conversation)?;
@@ -240,26 +275,42 @@ pub async fn condense(
 
     // Largest range whose summary request fits the context (binary search:
     // the request only grows with the range).
-    let fits = |k: usize| {
-        let req = summary_request(transcript(&path[start..start + k], earlier, &files));
+    let fits = |k: usize, with_text: bool| {
+        let req = summary_request(transcript(
+            &path[start..start + k],
+            earlier,
+            &files,
+            with_text,
+        ));
         async move {
             let n = engine.count_chat_tokens(&req.messages).await?;
             Ok::<bool, AppError>(n.saturating_add(SUMMARY_MAX_TOKENS) <= capacity)
         }
     };
-    if !fits(1).await? {
+    // Names only is the floor: if even one message does not fit that way, stop.
+    if !fits(1, false).await? {
         return Err(AppError::CannotCondense(CondenseReason::TooLong));
     }
-    let (mut lo, mut hi) = (1, kmax);
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if fits(mid).await? {
-            lo = mid;
-        } else {
-            hi = mid - 1;
+    let largest = |with_text: bool| {
+        let fits = &fits;
+        async move {
+            if !fits(1, with_text).await? {
+                return Ok::<usize, AppError>(0);
+            }
+            let (mut lo, mut hi) = (1, kmax);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if fits(mid, with_text).await? {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            Ok(lo)
         }
-    }
-    let k_fit = lo;
+    };
+    let k_fit = largest(false).await?;
+    let k_fit_text = largest(true).await?;
 
     // Smallest range whose projected use reaches the target (else the most we can take).
     let before = measure(
@@ -308,10 +359,17 @@ pub async fn condense(
     let k = round_down(k_target.min(k_fit));
 
     let range = &path[start..start + k];
-    if transcript(range, None, &files).trim().is_empty() {
+    if transcript(range, None, &files, false).trim().is_empty() {
         return Err(AppError::CannotCondense(CondenseReason::NotEnough));
     }
-    let summary = summarize(engine, summary_request(transcript(range, earlier, &files))).await?;
+    // File text goes in when the whole request still fits; otherwise names only.
+    let with_text = k <= k_fit_text;
+    let files_trimmed = !with_text && range.iter().any(|m| files.contains_key(&m.id));
+    let summary = summarize(
+        engine,
+        summary_request(transcript(range, earlier, &files, with_text)),
+    )
+    .await?;
     let token_count = engine.count_tokens(&summary).await?;
 
     // Only now, with a complete summary in hand, write it.
@@ -325,10 +383,11 @@ pub async fn condense(
             token_count,
         },
     )?;
-    conversations::condensations_for(store, conversation)?
+    let saved = conversations::condensations_for(store, conversation)?
         .into_iter()
         .find(|c| c.id == id)
-        .ok_or(AppError::NotFound)
+        .ok_or(AppError::NotFound)?;
+    Ok((saved, files_trimmed))
 }
 
 #[cfg(test)]
@@ -715,5 +774,65 @@ mod tests {
             assert!(!m.contains('\u{2014}') && !m.contains("Moss") && !m.contains("chat"));
             assert!(m.contains("Start a new page"));
         }
+    }
+
+    fn attach_row(s: &Store, m: MessageId, name: &str, text: &str) {
+        s.conn()
+            .execute(
+                "INSERT INTO attachments (message_id, filename, extracted_text, byte_size)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![m.0, name, text, text.len() as i64],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_summary_sees_file_text_when_the_request_fits() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let ids = chat(&s, c, 12, 20);
+        attach_row(&s, ids[0], "a.txt", &words(50, "filew"));
+        let e = FakeEngine::new(1000);
+        e.push_reply("notes");
+        let (cond, trimmed) = condense_detailed(&s, &e, c, ids[11], "sys", 0)
+            .await
+            .unwrap();
+        assert!(!trimmed);
+        assert!(cond.last_message_id.0 >= ids[0].0);
+        let asked = user_text(&e.requests()[0]);
+        assert!(asked.contains("<file name=\"a.txt\">"), "{asked}");
+        assert!(asked.contains("filew49"));
+    }
+
+    #[tokio::test]
+    async fn the_summary_falls_back_to_file_names_when_text_does_not_fit() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let ids = chat(&s, c, 12, 20);
+        attach_row(&s, ids[0], "a.txt", &words(700, "filew"));
+        let e = FakeEngine::new(1000);
+        e.push_reply("notes");
+        let (_, trimmed) = condense_detailed(&s, &e, c, ids[11], "sys", 0)
+            .await
+            .unwrap();
+        assert!(trimmed, "the caller must say the contents were not kept");
+        let asked = user_text(&e.requests()[0]);
+        assert!(asked.contains("(Attached files: a.txt)"), "{asked}");
+        assert!(!asked.contains("filew100"));
+    }
+
+    #[tokio::test]
+    async fn a_range_without_files_is_never_reported_as_trimmed() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let ids = chat(&s, c, 12, 60);
+        // the only file sits in the part that is kept
+        attach_row(&s, ids[10], "late.txt", &words(900, "z"));
+        let e = FakeEngine::new(1000);
+        e.push_reply("notes");
+        let (_, trimmed) = condense_detailed(&s, &e, c, ids[11], "sys", 0)
+            .await
+            .unwrap();
+        assert!(!trimmed);
     }
 }
