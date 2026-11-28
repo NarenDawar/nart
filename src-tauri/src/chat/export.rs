@@ -27,6 +27,12 @@ pub const JSON_FORMAT_VERSION: u32 = 1;
 pub const MSG_REMOTE_DEST: &str =
     "Files can only be saved to a folder on this computer. Choose a folder on this computer.";
 pub const MSG_BAD_DEST: &str = "That location could not be used. Choose where to save it again.";
+pub fn msg_wrong_extension(format: ExportFormat) -> String {
+    format!(
+        "Give the file a name ending in .{}, then save again.",
+        format.extension()
+    )
+}
 pub const MSG_WRITE_FAILED: &str = "The file could not be saved there. Check that the folder exists and is not read-only, then try again.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
@@ -237,7 +243,7 @@ pub fn check_dest(path: &Path) -> Result<()> {
 fn write_failed(path: &Path, e: &std::io::Error) -> AppError {
     // The detail goes to the log; the screen gets plain words.
     eprintln!("export write failed for {}: {e}", path.display());
-    AppError::Io(MSG_WRITE_FAILED.into())
+    AppError::Invalid(MSG_WRITE_FAILED.into())
 }
 
 /// Writes one page to `dest`, the exact file the user picked.
@@ -250,6 +256,15 @@ pub fn write_one(
     check_dest(dest)?;
     if dest.is_dir() {
         return Err(AppError::Invalid(MSG_BAD_DEST.into()));
+    }
+    // Only a Markdown or JSON file, matching the format: never a program
+    // or a document of another kind.
+    let right_kind = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(format.extension()));
+    if !right_kind {
+        return Err(AppError::Invalid(msg_wrong_extension(format)));
     }
     let text = render(store, id, format)?;
     std::fs::write(dest, text).map_err(|e| write_failed(dest, &e))
@@ -307,7 +322,7 @@ fn new_export_folder(parent: &Path) -> Result<PathBuf> {
             Err(e) => return Err(write_failed(&p, &e)),
         }
     }
-    Err(AppError::Io(MSG_WRITE_FAILED.into()))
+    Err(AppError::Invalid(MSG_WRITE_FAILED.into()))
 }
 
 /// Writes every page, one file each, into a new folder inside `dest_dir`.
@@ -528,6 +543,21 @@ mod tests {
                 "{bad}"
             );
         }
+        // Only the right kind of file is written.
+        for (fmt, name) in [
+            (ExportFormat::Markdown, "page.exe"),
+            (ExportFormat::Markdown, "page.json"),
+            (ExportFormat::Markdown, "page"),
+            (ExportFormat::Json, "page.md"),
+        ] {
+            let e = write_one(&s, p.c, fmt, &d.path().join(name)).unwrap_err();
+            assert!(
+                matches!(e, AppError::Invalid(m) if m == msg_wrong_extension(fmt)),
+                "{name}"
+            );
+            assert!(!d.path().join(name).exists());
+        }
+        assert!(write_one(&s, p.c, ExportFormat::Markdown, &d.path().join("A.MD")).is_ok());
         // Relative paths and a folder in place of a file are refused too.
         assert!(matches!(
             write_one(&s, p.c, ExportFormat::Markdown, Path::new("page.md")),
@@ -559,7 +589,7 @@ mod tests {
             &d.path().join("nope").join("p.json"),
         )
         .unwrap_err();
-        assert!(matches!(err, AppError::Io(m) if m == MSG_WRITE_FAILED));
+        assert!(matches!(err, AppError::Invalid(m) if m == MSG_WRITE_FAILED));
     }
 
     #[test]

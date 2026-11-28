@@ -28,6 +28,7 @@ use crate::store::conversations::{
 };
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -164,10 +165,28 @@ struct Slot {
     cancel: CancellationToken,
 }
 
+/// Said when a message is sent while all data is being deleted.
+pub const MSG_DELETING: &str =
+    "Your data is being deleted. Wait until that has finished, then try again.";
+
 /// Replies being written, at most one per conversation.
 #[derive(Default)]
 pub struct ActiveStreams {
     inner: Mutex<HashMap<ConversationId, Slot>>,
+    /// Set while delete all data runs: no new reply may start, and a reply
+    /// that finishes meanwhile does not touch the database again.
+    deleting: AtomicBool,
+}
+
+/// Held while delete all data runs; sending is refused until it drops.
+pub struct DeleteGuard {
+    streams: Arc<ActiveStreams>,
+}
+
+impl Drop for DeleteGuard {
+    fn drop(&mut self) {
+        self.streams.deleting.store(false, Ordering::SeqCst);
+    }
 }
 
 impl ActiveStreams {
@@ -175,10 +194,25 @@ impl ActiveStreams {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Starts a delete: from now on no reply can start. `None` when one is
+    /// already under way.
+    pub fn begin_delete(self: &Arc<Self>) -> Option<DeleteGuard> {
+        (!self.deleting.swap(true, Ordering::SeqCst)).then(|| DeleteGuard {
+            streams: self.clone(),
+        })
+    }
+
+    pub fn is_deleting(&self) -> bool {
+        self.deleting.load(Ordering::SeqCst)
+    }
+
     /// Claims `c` for one reply. `AppError::Busy` if a reply is already
     /// being prepared or written there. The claim ends when the guard drops.
     pub(crate) fn reserve(self: &Arc<Self>, c: ConversationId) -> Result<StreamGuard> {
         let mut map = self.lock();
+        if self.is_deleting() {
+            return Err(AppError::Invalid(MSG_DELETING.into()));
+        }
         if map.contains_key(&c) {
             return Err(AppError::Busy);
         }
@@ -382,6 +416,10 @@ async fn prepare(
         ),
         Ask::Again { user } => (Some(user.conversation_id), Some(user.id), None),
     };
+    // A new page has no slot to claim yet, so the delete flag is checked first.
+    if streams.is_deleting() {
+        return Err(AppError::Invalid(MSG_DELETING.into()));
+    }
     // One reply per conversation, claimed before anything else happens.
     let mut guard = match conversation {
         Some(c) => Some(streams.reserve(c)?),
@@ -750,10 +788,12 @@ pub async fn run_reply(
             Some("This reply could not be saved. Copy it now if you need it.".into()),
         ));
     }
+    let streams = guard.streams.clone();
     // Free the page before titling, so the next message is not held up.
     drop(guard);
 
     if status == MessageStatus::Complete
+        && !streams.is_deleting()
         && let Some(user_text) = title_source
     {
         let c = result.conversation_id;
@@ -766,7 +806,9 @@ pub async fn run_reply(
             let still_untitled = conversations::get_conversation(store, c)
                 .map(|s| s.title == DEFAULT_TITLE)
                 .unwrap_or(false);
+            // Not while all data is being deleted: ids start over afterwards.
             if still_untitled
+                && !streams.is_deleting()
                 && title != DEFAULT_TITLE
                 && conversations::rename_conversation(store, c, &title).is_ok()
             {

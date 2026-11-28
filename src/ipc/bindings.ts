@@ -108,9 +108,10 @@ export const commands = {
 	 *  Deletes every page and the encryption key, and the downloaded models too
 	 *  when `also_models`. This cannot be undone. Afterwards the app shows what
 	 *  it shows at launch: first run when no model is installed, or the empty
-	 *  notebook when the kept models were registered again.
+	 *  notebook when the kept models were registered again. A `notice` in the
+	 *  result says what could not be finished (the models).
 	 */
-	deleteAllData: (alsoModels: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_all_data", { alsoModels }, options),
+	deleteAllData: (alsoModels: boolean, options?: InvokeOptions) => __TAURI_INVOKE<DeleteOutcome>("delete_all_data", { alsoModels }, options),
 };
 
 /** Events */
@@ -222,6 +223,14 @@ export type ConversationSummary = {
 	modelId: number | null,
 	activeLeafId: MessageId | null,
 	pinned: boolean,
+};
+
+/**
+ *  How a delete that went through ended. `notice` is set when the pages and
+ *  key are gone but something smaller could not be finished.
+ */
+export type DeleteOutcome = {
+	notice: string | null,
 };
 
 export type DownloadState = "running" | 

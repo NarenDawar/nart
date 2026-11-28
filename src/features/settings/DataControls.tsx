@@ -8,7 +8,7 @@ import { errorText } from "../../ipc/errors";
 /** What the person types to confirm deleting everything. */
 export const DELETE_WORD = "DELETE";
 
-function DeleteAll({ onDeleted }: { onDeleted: () => void }) {
+function DeleteAll({ onDeleted }: { onDeleted: (notice: string | null) => void }) {
   const [openDialog, setOpenDialog] = useState(false);
   const [typed, setTyped] = useState("");
   const [alsoModels, setAlsoModels] = useState(false);
@@ -26,14 +26,23 @@ function DeleteAll({ onDeleted }: { onDeleted: () => void }) {
     if (!ready) return;
     setWorking(true);
     setProblem(null);
+    const finished = (notice: string | null) => {
+      setWorking(false);
+      setOpenDialog(false);
+      reset();
+      onDeleted(notice);
+    };
     commands.deleteAllData(alsoModels).then(
-      () => {
-        setWorking(false);
-        setOpenDialog(false);
-        reset();
-        onDeleted();
+      (outcome) => {
+        finished(outcome.notice);
       },
       (e: unknown) => {
+        // "wiped": the old pages are gone (or cannot be trusted) even though
+        // it did not finish, so the screens must start over and say so.
+        if (typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === "wiped") {
+          finished(errorText(e));
+          return;
+        }
         setProblem(errorText(e));
         setWorking(false);
       },
@@ -73,7 +82,7 @@ function DeleteAll({ onDeleted }: { onDeleted: () => void }) {
             <span>Also delete downloaded models</span>
           </label>
           <p className="dialog__hint">
-            Left ticked off, the models stay and you will not need to download them again.
+            Leave it unticked and the models stay, so you will not need to download them again.
           </p>
           <label className="dialog__label" htmlFor="delete-word">
             Type {DELETE_WORD} to confirm
@@ -113,7 +122,7 @@ function DeleteAll({ onDeleted }: { onDeleted: () => void }) {
 }
 
 /** Export everything, and delete everything. */
-export function DataControls({ onDeleted }: { onDeleted: () => void }) {
+export function DataControls({ onDeleted }: { onDeleted: (notice: string | null) => void }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -187,8 +196,9 @@ export function DataControls({ onDeleted }: { onDeleted: () => void }) {
       <div className="settings-sub">
         <h3 className="settings-sub__title">Delete all data</h3>
         <p className="settings-sub__lead">
-          Removes every page, the network log and the key that unlocks them from this computer.{" "}
-          {APP_NAME} starts over as if it were new. This cannot be undone.
+          Removes every page, the network log and the key that unlocks them from this computer. If
+          you keep your models, {APP_NAME} opens with an empty notebook. If you delete them too, it
+          goes back to setup. This cannot be undone.
         </p>
         <div className="settings-actions">
           <DeleteAll onDeleted={onDeleted} />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AppShell } from "./app/AppShell";
 import { EngineNote } from "./app/EngineNote";
 import { Sidebar } from "./app/Sidebar";
@@ -14,7 +14,7 @@ import { commands, type AppStatus, type ConversationId } from "./ipc/bindings";
 import { errorText } from "./ipc/errors";
 
 /** The notebook itself: page list on the left, the page (or Settings) in the middle. */
-function Notebook({ onDeleted }: { onDeleted: () => void }) {
+function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void }) {
   const pages = useConversations();
   const [selected, setSelected] = useState<ConversationId | null>(null);
   const [inSettings, setInSettings] = useState(false);
@@ -95,6 +95,8 @@ export default function App() {
   // Bumped after delete all data, so the notebook starts over with nothing
   // left of the old pages in memory.
   const [epoch, setEpoch] = useState(0);
+  // What a delete could not finish, shown on whatever screen comes next.
+  const [notice, setNotice] = useState<string | null>(null);
 
   const check = useCallback(() => {
     commands.appStatus().then(setStatus, (e: unknown) => {
@@ -104,40 +106,63 @@ export default function App() {
 
   useEffect(check, [check]);
 
-  if (status === null) return <div className="setup" aria-busy="true" />;
-  switch (status.kind) {
-    case "key_missing":
-      return <KeyMissingScreen onReset={check} />;
-    case "needs_setup":
-      return <FirstRun onDone={check} />;
-    case "ready":
-      return (
-        <Notebook
-          key={epoch}
-          onDeleted={() => {
-            setEpoch((n) => n + 1);
-            check();
-          }}
-        />
-      );
-    case "cannot_open":
-      return (
-        <SetupFrame>
-          <section className="setup-step" aria-labelledby="open-title">
-            <h1 id="open-title" className="setup-step__title">
-              {APP_NAME} could not open your notebook
-            </h1>
-            <p className="setup-step__lead">
-              {status.message ??
-                "Your notebook could not be opened just now. Try again in a moment."}
-            </p>
-            <div className="setup-step__actions">
-              <button type="button" className="primary-button" onClick={check}>
-                Try again
-              </button>
-            </div>
-          </section>
-        </SetupFrame>
-      );
-  }
+  const screen = ((): ReactNode => {
+    if (status === null) return <div className="setup" aria-busy="true" />;
+    switch (status.kind) {
+      case "key_missing":
+        return <KeyMissingScreen onReset={check} />;
+      case "needs_setup":
+        return <FirstRun onDone={check} />;
+      case "ready":
+        return (
+          <Notebook
+            key={epoch}
+            onDeleted={(n) => {
+              setNotice(n);
+              setEpoch((e) => e + 1);
+              check();
+            }}
+          />
+        );
+      case "cannot_open":
+        return (
+          <SetupFrame>
+            <section className="setup-step" aria-labelledby="open-title">
+              <h1 id="open-title" className="setup-step__title">
+                {APP_NAME} could not open your notebook
+              </h1>
+              <p className="setup-step__lead">
+                {status.message ??
+                  "Your notebook could not be opened just now. Try again in a moment."}
+              </p>
+              <div className="setup-step__actions">
+                <button type="button" className="primary-button" onClick={check}>
+                  Try again
+                </button>
+              </div>
+            </section>
+          </SetupFrame>
+        );
+    }
+  })();
+
+  return (
+    <>
+      {notice !== null && (
+        <div className="app-notice" role="status">
+          <p>{notice}</p>
+          <button
+            type="button"
+            className="quiet-button"
+            onClick={() => {
+              setNotice(null);
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {screen}
+    </>
+  );
 }

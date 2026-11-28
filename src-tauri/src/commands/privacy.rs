@@ -4,11 +4,10 @@
 //! The logic is in plain functions over `Store` / `ActiveStreams` so it can be
 //! tested without Tauri; the commands only unwrap app state.
 
-use crate::AppState;
 use crate::catalog::{self, Catalog};
 use crate::chat::attachments::PendingAttachments;
 use crate::chat::export::{self, ExportAllResult, ExportFormat};
-use crate::chat::service::ActiveStreams;
+use crate::chat::service::{ActiveStreams, DeleteGuard};
 use crate::commands::first_run::{self, AppStatusKind, EnginePhase};
 use crate::error::{AppError, Result};
 use crate::net::NetActivity;
@@ -16,6 +15,7 @@ use crate::store::Store;
 use crate::store::conversations::ConversationId;
 use crate::store::key::KeySource;
 use crate::store::network_log::{self, NetLogEntry};
+use crate::{AppState, OpenState};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -204,7 +204,37 @@ pub const DRAIN_LIMIT: Duration = Duration::from_secs(10);
 
 pub const MSG_DELETE_BUSY: &str = "A reply could not be stopped just yet. Wait a moment, then try again. Nothing has been deleted.";
 pub const MSG_DELETE_LOADING: &str = "The model is still loading. Wait until it has finished, then try again. Nothing has been deleted.";
-pub const MSG_MODELS_STUCK: &str = "Your pages and the key are deleted, but the downloaded models could not be removed because another program is using them. Close it, then delete the Models folder yourself.";
+pub const MSG_DELETE_DOWNLOAD: &str =
+    "A download is still stopping. Try again in a moment. Nothing has been deleted.";
+pub const MSG_DELETE_RUNNING: &str = "Deleting is already under way. Wait for it to finish.";
+pub const MSG_DELETE_KEPT: &str = "Nothing was deleted. Another program, such as antivirus or a file indexer, is using the notebook file. Close it or wait a moment, then try again.";
+pub const MSG_DELETE_BROKEN: &str = "Deleting stopped part way, and Moss could not start a new, empty notebook. Some of your pages may already be gone. Close every window of Moss, then open it again.";
+pub const MSG_MODELS_STUCK: &str = "Your pages and the key are deleted. The downloaded models could not be removed because another program is using them. Close it, then delete the models folder inside the Moss data folder yourself.";
+pub const MSG_MODELS_NOT_LISTED: &str = "Your pages and the key are deleted. The downloaded models are still on this computer, but Moss could not list them again. Setup may ask you to choose a model.";
+
+/// How a delete that went through ended. `notice` is set when the pages and
+/// key are gone but something smaller could not be finished.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteOutcome {
+    pub notice: Option<String>,
+}
+
+/// The steps that touch the disk, so tests can make each one fail.
+#[derive(Clone, Copy)]
+pub struct Steps {
+    pub wipe: fn(&Path, &dyn KeySource) -> Result<()>,
+    pub remove_models: fn(&Path) -> std::io::Result<()>,
+    pub reregister: fn(&Store, &Path, &Catalog) -> Result<usize>,
+}
+
+impl Steps {
+    pub const REAL: Steps = Steps {
+        wipe: Store::wipe,
+        remove_models: remove_dir_with_retry,
+        reregister: first_run::reregister_models,
+    };
+}
 
 /// What `delete_all` works on. The key source and folder are the real ones in
 /// the app and temporary ones in tests.
@@ -234,7 +264,8 @@ fn remove_dir_with_retry(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Deletes all pages and the key, and the downloaded models too when
-/// `also_models`.
+/// `also_models`. `deleting` proves the delete flag is held, so nothing new
+/// starts meanwhile.
 ///
 /// 1. Replies being written are stopped and saved (so nothing writes to the
 ///    database mid-delete), then `stop_engine` stops the engine (so it lets
@@ -244,46 +275,72 @@ fn remove_dir_with_retry(dir: &Path) -> std::io::Result<()> {
 ///    files are registered again, as after a lost key, so they are not
 ///    orphaned and need no new download.
 ///
-/// If a reply cannot be stopped in time, nothing is deleted.
+/// Failures say what was and was not deleted: before step 2, or when step 2
+/// fails with the old database intact, nothing is deleted (`Invalid`); when
+/// step 2 fails for good the error is `Wiped`; a problem in step 3 is a
+/// `notice` on a delete that otherwise went through. The raw reason is logged.
 pub async fn delete_all(
     t: EraseTarget<'_>,
     also_models: bool,
+    deleting: &DeleteGuard,
     stop_engine: impl FnOnce() + Send,
-) -> Result<()> {
-    delete_all_within(t, also_models, stop_engine, DRAIN_LIMIT).await
+) -> Result<DeleteOutcome> {
+    delete_all_within(
+        t,
+        also_models,
+        deleting,
+        stop_engine,
+        DRAIN_LIMIT,
+        Steps::REAL,
+    )
+    .await
 }
 
 async fn delete_all_within(
     t: EraseTarget<'_>,
     also_models: bool,
+    _deleting: &DeleteGuard,
     stop_engine: impl FnOnce() + Send,
     drain_limit: Duration,
-) -> Result<()> {
+    steps: Steps,
+) -> Result<DeleteOutcome> {
     t.streams.stop_all();
     if !t.streams.wait_idle(drain_limit).await {
         return Err(AppError::Invalid(MSG_DELETE_BUSY.into()));
     }
     stop_engine();
     t.pending.clear();
-    t.store.reset(t.dir, t.keys)?;
+    if let Err(e) = t.store.reset_using(t.dir, t.keys, steps.wipe) {
+        eprintln!("delete all data failed (kept: {}): {}", e.kept, e.cause);
+        return Err(if e.kept {
+            AppError::Invalid(MSG_DELETE_KEPT.into())
+        } else {
+            AppError::Wiped(MSG_DELETE_BROKEN.into())
+        });
+    }
     let models = t.dir.join("models");
-    if also_models {
-        let dir = models.clone();
-        let removed = tauri::async_runtime::spawn_blocking(move || remove_dir_with_retry(&dir))
+    let notice = if also_models {
+        let removed = tauri::async_runtime::spawn_blocking(move || (steps.remove_models)(&models))
             .await
             .map_err(blocking_error)?;
-        if let Err(e) = removed {
+        removed.err().map(|e| {
             eprintln!("could not remove the models folder: {e}");
-            return Err(AppError::Io(MSG_MODELS_STUCK.into()));
-        }
+            MSG_MODELS_STUCK.to_string()
+        })
     } else {
-        first_run::reregister_models(t.store, &models, t.catalog)?;
-    }
-    Ok(())
+        (steps.reregister)(t.store, &models, t.catalog)
+            .err()
+            .map(|e| {
+                eprintln!("could not register the kept models again: {e}");
+                MSG_MODELS_NOT_LISTED.to_string()
+            })
+    };
+    Ok(DeleteOutcome { notice })
 }
 
-/// Waits for a model download to stop, up to a few seconds.
-async fn wait_download_stopped(state: &AppState) {
+/// Waits for a model download to stop. Returns whether it did, within a few
+/// seconds.
+async fn wait_download_stopped(state: &AppState) -> bool {
     for _ in 0..200 {
         let running = state
             .download
@@ -291,23 +348,29 @@ async fn wait_download_stopped(state: &AppState) {
             .unwrap_or_else(|e| e.into_inner())
             .is_some();
         if !running {
-            return;
+            return true;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    false
 }
 
 /// Deletes every page and the encryption key, and the downloaded models too
 /// when `also_models`. This cannot be undone. Afterwards the app shows what
 /// it shows at launch: first run when no model is installed, or the empty
-/// notebook when the kept models were registered again.
+/// notebook when the kept models were registered again. A `notice` in the
+/// result says what could not be finished (the models).
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_all_data(
     app: AppHandle,
     state: State<'_, AppState>,
     also_models: bool,
-) -> Result<()> {
+) -> Result<DeleteOutcome> {
+    // One delete at a time; no reply can start from here until it ends.
+    let Some(deleting) = state.active_streams.begin_delete() else {
+        return Err(AppError::Invalid(MSG_DELETE_RUNNING.into()));
+    };
     if matches!(state.engine_slot.get(), EnginePhase::Starting) {
         return Err(AppError::Invalid(MSG_DELETE_LOADING.into()));
     }
@@ -324,7 +387,9 @@ pub async fn delete_all_data(
         t.cancel();
     }
     state.calibration.cancel();
-    wait_download_stopped(&state).await;
+    if !wait_download_stopped(&state).await {
+        return Err(AppError::Invalid(MSG_DELETE_DOWNLOAD.into()));
+    }
 
     let catalog = catalog::load();
     let result = delete_all(
@@ -337,6 +402,7 @@ pub async fn delete_all_data(
             catalog: &catalog,
         },
         also_models,
+        &deleting,
         || {
             if let Some(sup) = state.take_supervisor() {
                 sup.stop();
@@ -345,6 +411,10 @@ pub async fn delete_all_data(
         },
     )
     .await;
+    if matches!(result, Err(AppError::Wiped(_))) {
+        // The store cannot be used: the launch screen says to restart.
+        state.set_open_state(OpenState::Failed("delete stopped part way".into()));
+    }
     if first_run::status(&state).kind == AppStatusKind::Ready {
         first_run::start_engine(app);
     }
@@ -571,7 +641,9 @@ mod tests {
         let old_key = r.keys.load().unwrap().unwrap();
         let file = r.model_file();
 
-        delete_all(r.target(), false, || {}).await.unwrap();
+        delete_all(r.target(), false, &r.streams.begin_delete().unwrap(), || {})
+            .await
+            .unwrap();
         assert!(list_conversations(&r.store, None).unwrap().is_empty());
         assert_ne!(r.keys.load().unwrap().unwrap(), old_key);
         let bytes = std::fs::read(r.dir.path().join(crate::store::DB_FILE)).unwrap();
@@ -585,7 +657,9 @@ mod tests {
         let r = rig();
         create_conversation(&r.store, "x", None).unwrap();
         r.model_file();
-        delete_all(r.target(), true, || {}).await.unwrap();
+        delete_all(r.target(), true, &r.streams.begin_delete().unwrap(), || {})
+            .await
+            .unwrap();
         assert!(list_conversations(&r.store, None).unwrap().is_empty());
         assert!(!r.dir.path().join("models").exists());
         assert!(
@@ -603,7 +677,9 @@ mod tests {
         let sibling = tempfile::tempdir().unwrap();
         std::fs::write(sibling.path().join("keep.txt"), "mine").unwrap();
         r.model_file();
-        delete_all(r.target(), true, || {}).await.unwrap();
+        delete_all(r.target(), true, &r.streams.begin_delete().unwrap(), || {})
+            .await
+            .unwrap();
         assert!(sibling.path().join("keep.txt").is_file());
     }
 
@@ -645,9 +721,14 @@ mod tests {
             assert!(r.streams.is_active(page));
             let saved_before = get_message(&r.store, reply_id).unwrap();
             assert_eq!(saved_before.status, MessageStatus::Streaming);
-            delete_all(r.target(), false, move || {
-                flag.store(streams.is_idle(), Ordering::SeqCst);
-            })
+            delete_all(
+                r.target(),
+                false,
+                &r.streams.begin_delete().unwrap(),
+                move || {
+                    flag.store(streams.is_idle(), Ordering::SeqCst);
+                },
+            )
             .await
         };
         let (_outcome, erased) = tokio::join!(writer, eraser);
@@ -680,9 +761,14 @@ mod tests {
         assert_eq!(r.pending.len(), 1);
         let stops = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let s = stops.clone();
-        delete_all(r.target(), false, move || {
-            s.fetch_add(1, Ordering::SeqCst);
-        })
+        delete_all(
+            r.target(),
+            false,
+            &r.streams.begin_delete().unwrap(),
+            move || {
+                s.fetch_add(1, Ordering::SeqCst);
+            },
+        )
         .await
         .unwrap();
         assert_eq!(stops.load(Ordering::SeqCst), 1);
@@ -701,8 +787,10 @@ mod tests {
         let err = delete_all_within(
             r.target(),
             true,
+            &r.streams.begin_delete().unwrap(),
             move || flag.store(true, Ordering::SeqCst),
             Duration::from_millis(100),
+            Steps::REAL,
         )
         .await
         .unwrap_err();
@@ -710,5 +798,159 @@ mod tests {
         assert!(!stopped.load(Ordering::SeqCst));
         assert_eq!(list_conversations(&r.store, None).unwrap().len(), 1);
         assert_eq!(r.keys.load().unwrap().unwrap(), old_key);
+    }
+
+    // ------------------------------------------------ failures and guards
+
+    fn failing_steps() -> Steps {
+        Steps {
+            wipe: |_, _| Err(AppError::Io("Access is denied. (os error 5)".into())),
+            ..Steps::REAL
+        }
+    }
+
+    async fn run_with(r: &Rig, also_models: bool, steps: Steps) -> Result<DeleteOutcome> {
+        let guard = r.streams.begin_delete().unwrap();
+        delete_all_within(
+            r.target(),
+            also_models,
+            &guard,
+            || {},
+            Duration::from_millis(200),
+            steps,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_locked_database_file_deletes_nothing_and_says_so() {
+        let r = rig();
+        let c = create_conversation(&r.store, "keep me", None).unwrap();
+        insert_message(&r.store, NewMessage::user(c, None, "still here")).unwrap();
+        let key = r.keys.load().unwrap().unwrap();
+
+        let err = run_with(&r, false, failing_steps()).await.unwrap_err();
+        // Plain words, never the operating system text.
+        assert!(matches!(&err, AppError::Invalid(m) if m == MSG_DELETE_KEPT));
+        assert!(!err.to_string().contains("os error"));
+        // The old notebook is open again: same data, same key, still writable.
+        assert_eq!(list_conversations(&r.store, None).unwrap().len(), 1);
+        assert_eq!(r.keys.load().unwrap().unwrap(), key);
+        create_conversation(&r.store, "writable", None).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_delete_that_cannot_start_a_new_notebook_says_to_restart() {
+        let r = rig();
+        create_conversation(&r.store, "x", None).unwrap();
+        let steps = Steps {
+            wipe: |dir, _| {
+                std::fs::remove_file(dir.join(crate::store::DB_FILE)).unwrap();
+                Err(AppError::KeyStore("credential store busy".into()))
+            },
+            ..Steps::REAL
+        };
+        let err = run_with(&r, false, steps).await.unwrap_err();
+        assert!(matches!(&err, AppError::Wiped(m) if m == MSG_DELETE_BROKEN));
+        assert_eq!(err.kind(), "wiped");
+        assert!(!err.to_string().contains("credential store busy"));
+    }
+
+    #[tokio::test]
+    async fn models_that_cannot_be_removed_are_a_notice_on_a_finished_delete() {
+        let r = rig();
+        create_conversation(&r.store, "x", None).unwrap();
+        r.model_file();
+        let steps = Steps {
+            remove_models: |_| Err(std::io::Error::other("Access is denied. (os error 5)")),
+            ..Steps::REAL
+        };
+        let out = run_with(&r, true, steps).await.unwrap();
+        assert_eq!(out.notice.as_deref(), Some(MSG_MODELS_STUCK));
+        assert!(list_conversations(&r.store, None).unwrap().is_empty());
+        // And a clean delete has no notice.
+        let r = rig();
+        assert_eq!(run_with(&r, true, Steps::REAL).await.unwrap().notice, None);
+    }
+
+    #[tokio::test]
+    async fn kept_models_that_cannot_be_listed_are_a_notice_too() {
+        let r = rig();
+        create_conversation(&r.store, "x", None).unwrap();
+        let steps = Steps {
+            reregister: |_, _, _| Err(AppError::Io("disk error".into())),
+            ..Steps::REAL
+        };
+        let out = run_with(&r, false, steps).await.unwrap();
+        assert_eq!(out.notice.as_deref(), Some(MSG_MODELS_NOT_LISTED));
+        assert!(list_conversations(&r.store, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_one_delete_runs_at_a_time() {
+        let streams = Arc::new(ActiveStreams::default());
+        let first = streams.begin_delete().unwrap();
+        assert!(streams.is_deleting());
+        assert!(streams.begin_delete().is_none());
+        drop(first);
+        assert!(!streams.is_deleting());
+        assert!(streams.begin_delete().is_some());
+    }
+
+    #[tokio::test]
+    async fn no_reply_can_start_while_a_delete_runs() {
+        let (_d, _k, store) = crate::store::testutil::fresh();
+        let streams = Arc::new(ActiveStreams::default());
+        let engine = FakeEngine::new(4096);
+        let existing = create_conversation(&store, "page", None).unwrap();
+        let guard = streams.begin_delete().unwrap();
+        // A new page (no slot to claim yet) and an existing one are both refused.
+        for conversation in [None, Some(existing)] {
+            let r =
+                service::send_message(&store, &engine, &streams, conversation, None, "hello", &[])
+                    .await;
+            assert!(
+                matches!(r, Err(AppError::Invalid(m)) if m == service::MSG_DELETING),
+                "{conversation:?}"
+            );
+        }
+        // Nothing was written.
+        assert_eq!(list_conversations(&store, None).unwrap().len(), 1);
+        drop(guard);
+        service::send_message(&store, &engine, &streams, None, None, "hello", &[])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_late_title_is_not_written_while_a_delete_runs() {
+        let (_d, _k, store) = crate::store::testutil::fresh();
+        let streams = Arc::new(ActiveStreams::default());
+        let engine = FakeEngine::new(4096);
+        let ignore = |_: service::ChatStream| {};
+
+        // Control: without a delete the page is named after its first reply.
+        let p = service::send_message(&store, &engine, &streams, None, None, "one", &[])
+            .await
+            .unwrap();
+        let named = p.result.conversation_id;
+        service::run_reply(&store, &engine, p, &ignore).await;
+        assert_ne!(
+            get_conversation(&store, named).unwrap().title,
+            crate::chat::titles::DEFAULT_TITLE
+        );
+
+        // With the flag set after the reply started, the title is left alone.
+        let p = service::send_message(&store, &engine, &streams, None, None, "two", &[])
+            .await
+            .unwrap();
+        let page = p.result.conversation_id;
+        let guard = streams.begin_delete().unwrap();
+        service::run_reply(&store, &engine, p, &ignore).await;
+        assert_eq!(
+            get_conversation(&store, page).unwrap().title,
+            crate::chat::titles::DEFAULT_TITLE
+        );
+        drop(guard);
     }
 }

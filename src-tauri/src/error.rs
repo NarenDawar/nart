@@ -69,6 +69,10 @@ pub enum AppError {
     /// message names the file and what to do instead.
     #[error("{0}")]
     UnsupportedFile(String),
+    /// Delete all data stopped part way: the old database is gone or cannot
+    /// be trusted, and a new one could not be started. The message says so.
+    #[error("{0}")]
+    Wiped(String),
     /// The request itself is not valid (empty message, wrong kind of message, ...).
     /// The message says what to change.
     #[error("{0}")]
@@ -116,6 +120,7 @@ impl AppError {
             AppError::TooBig { .. } => "too_big",
             AppError::Busy => "busy",
             AppError::UnsupportedFile(_) => "unsupported_file",
+            AppError::Wiped(_) => "wiped",
             AppError::Invalid(_) => "invalid",
         }
     }

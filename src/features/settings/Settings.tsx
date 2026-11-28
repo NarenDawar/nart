@@ -146,9 +146,9 @@ function ContextSize({
       </label>
       <p className="setting__help" id={helpId}>
         How much a page can hold before older messages are condensed. Automatic picks the largest
-        size this computer can handle. A larger size lets pages grow longer, but uses more memory
-        and can stop the model from loading. This applies the next time the model starts, so close
-        and reopen {APP_NAME} after changing it.
+        size that fits this computer's memory, up to 32768. A larger size lets pages grow longer,
+        but uses more memory and can stop the model from loading. This applies the next time the
+        model starts, so close and reopen {APP_NAME} after changing it.
       </p>
       <div className="advanced-field__row">
         <input
@@ -193,7 +193,7 @@ function ContextSize({
 }
 
 /** The Settings page: appearance, privacy, your data, advanced. */
-export function Settings({ onDeleted }: { onDeleted: () => void }) {
+export function Settings({ onDeleted }: { onDeleted: (notice: string | null) => void }) {
   const { settings, error, update, reload } = useSettings();
 
   if (settings === null) {

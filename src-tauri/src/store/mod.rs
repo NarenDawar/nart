@@ -35,6 +35,15 @@ impl std::fmt::Debug for Store {
     }
 }
 
+/// Why `Store::reset` failed.
+#[derive(Debug)]
+pub struct ResetError {
+    /// Nothing was deleted and the store still works.
+    pub kept: bool,
+    /// The raw reason, for the log only.
+    pub cause: AppError,
+}
+
 #[derive(Debug)]
 pub enum OpenOutcome {
     Opened(Store),
@@ -114,18 +123,50 @@ impl Store {
     ///
     /// The connection lock is held throughout, so nobody sees the stand-in.
     /// The open file is closed first because Windows will not delete a file
-    /// that is open. If the new database cannot be created, the store stays
-    /// unusable (every call fails) and the error says so; the next launch
-    /// creates a fresh database.
-    pub fn reset(&self, dir: &Path, keys: &dyn KeySource) -> Result<()> {
+    /// that is open. If the delete fails while the database file and its key
+    /// are still there, the original database is opened again and the error
+    /// says `kept`: nothing was deleted and the store works as before.
+    /// Otherwise (`kept` false) the store stays unusable until the app is
+    /// restarted, and the next launch creates a fresh database if needed.
+    pub fn reset(&self, dir: &Path, keys: &dyn KeySource) -> std::result::Result<(), ResetError> {
+        self.reset_using(dir, keys, Self::wipe)
+    }
+
+    pub(crate) fn reset_using(
+        &self,
+        dir: &Path,
+        keys: &dyn KeySource,
+        wipe: impl FnOnce(&Path, &dyn KeySource) -> Result<()>,
+    ) -> std::result::Result<(), ResetError> {
         let mut conn = self.conn();
-        *conn = Connection::open_in_memory()?;
-        Self::wipe(dir, keys)?;
-        let key = DbKey::generate()?;
-        keys.store(&key)?;
-        std::fs::create_dir_all(dir)?;
-        *conn = Self::open_connection(&db_path(dir), &key)?;
-        Ok(())
+        let old_key = keys.load().ok().flatten();
+        *conn = Connection::open_in_memory().map_err(|e| ResetError {
+            kept: false,
+            cause: e.into(),
+        })?;
+        if let Err(cause) = wipe(dir, keys) {
+            let path = db_path(dir);
+            if path.try_exists().unwrap_or(false)
+                && let Some(key) = &old_key
+                && let Ok(original) = Self::open_connection(&path, key)
+            {
+                *conn = original;
+                return Err(ResetError { kept: true, cause });
+            }
+            return Err(ResetError { kept: false, cause });
+        }
+        let fresh = DbKey::generate().and_then(|key| {
+            keys.store(&key)?;
+            std::fs::create_dir_all(dir)?;
+            Self::open_connection(&db_path(dir), &key)
+        });
+        match fresh {
+            Ok(c) => {
+                *conn = c;
+                Ok(())
+            }
+            Err(cause) => Err(ResetError { kept: false, cause }),
+        }
     }
 
     /// Delete the database files and the stored key.
@@ -306,6 +347,46 @@ mod tests {
         assert!(!bytes.windows(11).any(|w| w == b"secret text"));
         let reopened = open(d.path(), &k);
         assert_eq!(list_conversations(&reopened, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_delete_with_the_files_still_there_keeps_the_store_working() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        let s = open(d.path(), &k);
+        let c = create_conversation(&s, "keep me", None).unwrap();
+        insert_message(&s, NewMessage::user(c, None, "still here")).unwrap();
+        let key = k.load().unwrap().unwrap();
+
+        // The main file cannot be removed (an indexer holds it).
+        let err = s
+            .reset_using(d.path(), &k, |_, _| {
+                Err(AppError::Io("Access is denied. (os error 5)".into()))
+            })
+            .unwrap_err();
+        assert!(err.kept);
+        assert!(matches!(err.cause, AppError::Io(_)));
+        // Same handle, same data, same key.
+        assert_eq!(list_conversations(&s, None).unwrap().len(), 1);
+        assert_eq!(k.load().unwrap().unwrap(), key);
+        create_conversation(&s, "and writable", None).unwrap();
+    }
+
+    #[test]
+    fn a_failed_delete_after_the_file_is_gone_says_the_store_is_broken() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        let s = open(d.path(), &k);
+        create_conversation(&s, "x", None).unwrap();
+        // The file goes, then removing the key fails.
+        let err = s
+            .reset_using(d.path(), &k, |dir, _| {
+                std::fs::remove_file(db_path(dir)).unwrap();
+                Err(AppError::KeyStore("credential store busy".into()))
+            })
+            .unwrap_err();
+        assert!(!err.kept);
+        assert!(list_conversations(&s, None).is_err());
     }
 
     #[test]
