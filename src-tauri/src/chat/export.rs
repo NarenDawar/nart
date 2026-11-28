@@ -72,6 +72,10 @@ pub struct ExportedMessage {
     pub created_at: i64,
     pub token_count: Option<u32>,
     pub attachments: Vec<ExportedFile>,
+    /// For a note that the model was switched here: its data, for example
+    /// `{"switch":"model","to":"Qwen3.5 9B","where":"remote"}`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +127,10 @@ pub fn page_data(store: &Store, id: ConversationId) -> Result<ExportedPage> {
             created_at: m.created_at,
             token_count: m.token_count,
             attachments,
+            marker: m
+                .marker
+                .as_deref()
+                .and_then(|raw| serde_json::from_str(raw).ok()),
         });
     }
     let condensations = conversations::condensations_for(store, id)?
@@ -189,6 +197,22 @@ pub fn export_markdown(store: &Store, id: ConversationId) -> Result<String> {
         out.push_str("\nThis page is empty.\n");
     }
     for m in &path {
+        if m.marker.is_some() {
+            // A switch is one quiet line, with no speaker and none of the
+            // marker's stored text.
+            if let Some(sw) = m.switch_marker() {
+                let place = if sw.place == "remote" {
+                    "your remote engine"
+                } else {
+                    "this computer"
+                };
+                out.push_str(&format!(
+                    "\n*Switched to {} on {place}.*\n",
+                    one_line(&sw.to)
+                ));
+            }
+            continue;
+        }
         let who = match m.role {
             Role::User => "You",
             Role::Assistant => "Assistant",
@@ -468,6 +492,68 @@ mod tests {
         let md = export_markdown(&s, c).unwrap();
         assert!(md.contains("Half a rep"));
         assert!(md.contains("*This reply was interrupted before it finished.*"));
+    }
+
+    fn switch_to(to: &str, place: &str) -> conversations::SwitchMarker {
+        conversations::SwitchMarker {
+            switch: "model".into(),
+            to: to.into(),
+            place: place.into(),
+        }
+    }
+
+    #[test]
+    fn markdown_shows_a_switch_as_one_quiet_line() {
+        let (_d, _k, s) = fresh();
+        let p = page(&s);
+        let k = conversations::insert_switch_marker(&s, p.c, &switch_to("Qwen3.5 9B", "remote"))
+            .unwrap()
+            .unwrap();
+        msg(&s, p.c, Some(k), Role::User, "And now?");
+        set_active_leaf(&s, p.c, children(&s, k).unwrap()[0].id).unwrap();
+        let md = export_markdown(&s, p.c).unwrap();
+        assert!(md.contains("\n*Switched to Qwen3.5 9B on your remote engine.*\n"));
+        // No speaker label and no raw marker text.
+        assert!(!md.contains("**Note**"));
+        assert!(!md.contains(conversations::MARKER_CONTENT));
+        assert!(!md.contains("\"switch\""));
+        // It sits between the messages it came between.
+        assert!(md.find("Under four hours.").unwrap() < md.find("Switched to").unwrap());
+        assert!(md.find("Switched to").unwrap() < md.find("And now?").unwrap());
+        // The same page, switched to this computer.
+        let k2 = conversations::insert_switch_marker(&s, p.c, &switch_to("Llama 3", "local"))
+            .unwrap()
+            .unwrap();
+        set_active_leaf(&s, p.c, k2).unwrap();
+        let md = export_markdown(&s, p.c).unwrap();
+        assert!(md.contains("*Switched to Llama 3 on this computer.*"));
+    }
+
+    #[test]
+    fn json_keeps_a_switch_as_data() {
+        let (_d, _k, s) = fresh();
+        let p = page(&s);
+        let k = conversations::insert_switch_marker(&s, p.c, &switch_to("Qwen3.5 9B", "remote"))
+            .unwrap()
+            .unwrap();
+        let text = export_json(&s, p.c).unwrap();
+        let back: ExportedPage = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, page_data(&s, p.c).unwrap());
+        assert_eq!(back.messages.len(), 7);
+        let row = back.messages.iter().find(|m| m.id == k.0).unwrap();
+        assert_eq!(row.role, Role::System);
+        assert_eq!(
+            row.marker,
+            Some(serde_json::json!({"switch":"model","to":"Qwen3.5 9B","where":"remote"}))
+        );
+        assert_eq!(back.active_leaf_id, Some(k.0));
+        // Ordinary messages carry no marker.
+        assert!(
+            back.messages
+                .iter()
+                .filter(|m| m.id != k.0)
+                .all(|m| m.marker.is_none())
+        );
     }
 
     #[test]

@@ -160,6 +160,7 @@ function tm(message: Message, siblings?: ThreadMessage["siblings"]): ThreadMessa
     message,
     siblings: siblings ?? { index: 0, count: 1, ids: [message.id] },
     attachments: [],
+    marker: null,
   };
 }
 

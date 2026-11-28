@@ -436,6 +436,19 @@ export type StreamKind =
 /**  The conversation got its title; `text` is the title. */
 "title";
 
+/**
+ *  A note in the page that the engine answering it changed. Stored as JSON in
+ *  `messages.marker`, for example `{"switch":"model","to":"Qwen3.5 9B","where":"remote"}`.
+ */
+export type SwitchMarker = {
+	/**  What was switched; always `"model"` for now. */
+	switch: string,
+	/**  The display name of the model the page now uses. */
+	to: string,
+	/**  `"local"` (this computer) or `"remote"` (the remote engine). */
+	where: string,
+};
+
 export type TextSize = "small" | "medium" | "large";
 
 export type ThemeChoice = "light" | "dark" | 
@@ -459,6 +472,11 @@ export type ThreadMessage = {
 	siblings: SiblingInfo,
 	/**  Files sent with this message (names and sizes, never their text). */
 	attachments: AttachmentRef[],
+	/**
+	 *  Set when this row is a note that the model was switched here. Draw it
+	 *  as a quiet line from this data, not from `message.content`.
+	 */
+	marker: SwitchMarker | null,
 };
 
 /* Tauri Specta runtime */

@@ -69,6 +69,7 @@ function thread(messages: Message[], extra: Partial<Thread> = {}): Thread {
       message: m,
       siblings: { index: 0, count: 1, ids: [m.id] },
       attachments: [],
+      marker: null,
     })),
     condensations: [],
     memory: { used: 46, capacity: 100, state: { kind: "ok" } },

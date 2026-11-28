@@ -42,13 +42,28 @@ pub fn path_to(store: &Store, leaf: MessageId) -> Result<Vec<Message>> {
 }
 
 /// Where `id` sits among the messages that share its parent (for "2 of 3").
+///
+/// Switch markers are not alternatives to anything: a marker is always alone
+/// ("1 of 1"), and it is left out of every other message's group, so it can
+/// never turn a plain message into a fork or shift the numbering.
 pub fn siblings(store: &Store, id: MessageId) -> Result<SiblingInfo> {
     let m = conversations::get_message(store, id)?;
+    if m.marker.is_some() {
+        return Ok(SiblingInfo {
+            index: 0,
+            count: 1,
+            ids: vec![id],
+        });
+    }
     let group = match m.parent_id {
         Some(p) => conversations::children(store, p)?,
         None => conversations::root_messages(store, m.conversation_id)?,
     };
-    let ids: Vec<MessageId> = group.iter().map(|g| g.id).collect();
+    let ids: Vec<MessageId> = group
+        .iter()
+        .filter(|g| g.marker.is_none())
+        .map(|g| g.id)
+        .collect();
     let index = ids
         .iter()
         .position(|&i| i == id)
@@ -122,6 +137,88 @@ mod tests {
         let first = siblings(&s, ids[2]).unwrap();
         assert_eq!((first.index, first.count), (0, 2));
         // an edited first message is a sibling of the original root
+        let r2 = add(&s, c, None, Role::User);
+        let root = siblings(&s, r2).unwrap();
+        assert_eq!((root.index, root.count), (1, 2));
+        assert_eq!(root.ids, vec![ids[0], r2]);
+    }
+
+    fn mark(s: &Store, c: ConversationId) -> MessageId {
+        conversations::insert_switch_marker(
+            s,
+            c,
+            &conversations::SwitchMarker {
+                switch: "model".into(),
+                to: "Qwen3.5 9B".into(),
+                place: "remote".into(),
+            },
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_marker_sits_on_the_path_and_the_page_continues_below_it() {
+        let (_d, _k, s) = fresh();
+        let (c, ids) = chain(&s);
+        conversations::set_active_leaf(&s, c, ids[3]).unwrap();
+        let k = mark(&s, c);
+        // The next message goes under the marker (the active leaf).
+        let u3 = add(&s, c, Some(k), Role::User);
+        let path = path_to(&s, u3).unwrap();
+        let order: Vec<MessageId> = path.iter().map(|m| m.id).collect();
+        assert_eq!(order, vec![ids[0], ids[1], ids[2], ids[3], k, u3]);
+        assert_eq!(latest_leaf_under(&s, ids[0]).unwrap(), u3);
+        // A marker is its own group: "1 of 1", never a fork.
+        let info = siblings(&s, k).unwrap();
+        assert_eq!((info.index, info.count, info.ids), (0, 1, vec![k]));
+        // The message after it has no siblings either.
+        assert_eq!(siblings(&s, u3).unwrap().count, 1);
+    }
+
+    #[test]
+    fn markers_are_never_counted_as_siblings() {
+        let (_d, _k, s) = fresh();
+        let (c, ids) = chain(&s);
+        conversations::set_active_leaf(&s, c, ids[1]).unwrap();
+        // A marker hangs off a1, next to the existing reply u2 (a stale leaf).
+        let k = mark(&s, c);
+        assert_eq!(conversations::children(&s, ids[1]).unwrap().len(), 2);
+        let first = siblings(&s, ids[2]).unwrap();
+        assert_eq!((first.index, first.count, first.ids), (0, 1, vec![ids[2]]));
+        // An edit of u2 is still "2 of 2", not "3 of 3".
+        let u2b = add(&s, c, Some(ids[1]), Role::User);
+        let edited = siblings(&s, u2b).unwrap();
+        assert_eq!((edited.index, edited.count), (1, 2));
+        assert_eq!(edited.ids, vec![ids[2], u2b]);
+        assert!(!edited.ids.contains(&k));
+    }
+
+    #[test]
+    fn a_regenerated_reply_keeps_its_marker_and_its_switcher() {
+        let (_d, _k, s) = fresh();
+        let (c, ids) = chain(&s);
+        conversations::set_active_leaf(&s, c, ids[3]).unwrap();
+        let k = mark(&s, c);
+        // Regenerate a2: a sibling under u2, so the marker stays on a2's branch.
+        let a2b = add(&s, c, Some(ids[2]), Role::Assistant);
+        let sib = siblings(&s, a2b).unwrap();
+        assert_eq!((sib.index, sib.count), (1, 2));
+        assert_eq!(sib.ids, vec![ids[3], a2b]);
+        s.conn()
+            .execute(
+                "UPDATE messages SET created_at = id * 10 WHERE conversation_id = ?1",
+                [c.0],
+            )
+            .unwrap();
+        // Going to the older reply follows it down to the marker.
+        assert_eq!(latest_leaf_under(&s, ids[3]).unwrap(), k);
+    }
+
+    #[test]
+    fn a_marker_at_the_root_level_is_ignored_by_root_siblings() {
+        let (_d, _k, s) = fresh();
+        let (c, ids) = chain(&s);
         let r2 = add(&s, c, None, Role::User);
         let root = siblings(&s, r2).unwrap();
         assert_eq!((root.index, root.count), (1, 2));

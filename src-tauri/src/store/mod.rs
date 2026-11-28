@@ -14,7 +14,10 @@ use std::sync::{Mutex, MutexGuard};
 pub const DB_FILE: &str = "localchat.db";
 
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(include_str!("migrations/001_init.sql"))])
+    Migrations::new(vec![
+        M::up(include_str!("migrations/001_init.sql")),
+        M::up(include_str!("migrations/002_library_presets_remote.sql")),
+    ])
 }
 
 /// Current time in milliseconds since the Unix epoch.
@@ -448,5 +451,275 @@ mod tests {
         assert!(k.load().unwrap().is_none());
         // wiping again is fine
         Store::wipe(d.path(), &k).unwrap();
+    }
+
+    /// A database exactly as Plan 1 left it (migration 001 only), with data in
+    /// every table, closed again.
+    fn plan1_database(dir: &Path, keys: &MemoryKeySource) {
+        let key = DbKey::generate().unwrap();
+        keys.store(&key).unwrap();
+        let mut conn = Connection::open(dir.join(DB_FILE)).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))
+            .unwrap();
+        Migrations::new(vec![M::up(include_str!("migrations/001_init.sql"))])
+            .to_latest(&mut conn)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO conversations (id, title, created_at, updated_at, model_id, preset_id, active_leaf_id, pinned)
+               VALUES (1, 'Old page', 10, 20, 5, 9, 3, 1);
+             INSERT INTO messages (id, conversation_id, parent_id, role, content, status, model_id, token_count, created_at)
+               VALUES (1, 1, NULL, 'user', 'zebra question', 'complete', NULL, 4, 11),
+                      (2, 1, 1, 'assistant', 'zebra answer', 'stopped', 5, 6, 12),
+                      (3, 1, 2, 'user', 'follow up', 'complete', NULL, NULL, 13),
+                      (4, 1, 2, 'user', 'edited follow up', 'complete', NULL, NULL, 14);
+             INSERT INTO attachments (id, message_id, filename, extracted_text, byte_size)
+               VALUES (1, 1, 'notes.txt', 'file text', 9);
+             INSERT INTO condensations (id, conversation_id, first_message_id, last_message_id, summary, token_count, created_at)
+               VALUES (1, 1, 1, 2, 'a summary', 3, 15);
+             INSERT INTO models (id, source, repo, file, quant, size_bytes, license, path, sha256, installed_at, last_used)
+               VALUES (5, 'huggingface', 'org/repo', 'm.gguf', 'Q4_K_M', 100, 'mit', 'models/m.gguf', 'ab', 1, 2);
+             INSERT INTO settings (key, value_json) VALUES ('ctx', '4096');
+             INSERT INTO network_log (id, at, host, purpose, method, bytes_in, bytes_out, status)
+               VALUES (1, 1, 'huggingface.co', 'Model download', 'GET', 1, 2, 200);
+             INSERT INTO presets (id, name, system_prompt, params_json, builtin)
+               VALUES (1, 'Mine', 'Be brief.', '{\"temperature\":0.3}', 0);",
+        )
+        .unwrap();
+    }
+
+    fn count(s: &Store, sql: &str) -> i64 {
+        s.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn plan1_database_migrates_without_loss() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        plan1_database(d.path(), &k);
+        let s = open(d.path(), &k);
+
+        // Every row survived, byte for byte.
+        assert_eq!(count(&s, "SELECT count(*) FROM conversations"), 1);
+        assert_eq!(count(&s, "SELECT count(*) FROM messages"), 4);
+        assert_eq!(count(&s, "SELECT count(*) FROM attachments"), 1);
+        assert_eq!(count(&s, "SELECT count(*) FROM condensations"), 1);
+        assert_eq!(count(&s, "SELECT count(*) FROM models"), 1);
+        assert_eq!(count(&s, "SELECT count(*) FROM settings"), 1);
+        assert_eq!(count(&s, "SELECT count(*) FROM network_log"), 1);
+        let (title, model, preset, leaf, pinned, updated): (String, i64, i64, i64, i64, i64) = s
+            .conn()
+            .query_row(
+                "SELECT title, model_id, preset_id, active_leaf_id, pinned, updated_at FROM conversations WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (title.as_str(), model, preset, leaf, pinned, updated),
+            ("Old page", 5, 9, 3, 1, 20)
+        );
+        let m2 = get_message(&s, MessageId(2)).unwrap();
+        assert_eq!(m2.content, "zebra answer");
+        assert_eq!(m2.status, MessageStatus::Stopped);
+        assert_eq!(m2.parent_id, Some(MessageId(1)));
+        assert_eq!(m2.token_count, Some(6));
+        assert_eq!(
+            attachments_for(&s, MessageId(1)).unwrap()[0].extracted_text,
+            "file text"
+        );
+        assert_eq!(
+            condensations_for(&s, ConversationId(1)).unwrap()[0].summary,
+            "a summary"
+        );
+        assert_eq!(
+            crate::store::models::list_installed(&s).unwrap()[0].last_used,
+            Some(2)
+        );
+
+        // The new columns have their defaults.
+        let choice = get_engine_choice(&s, ConversationId(1)).unwrap();
+        assert_eq!(choice.model_kind, ModelKind::Local);
+        assert_eq!(choice.remote_engine_id, None);
+        assert_eq!(choice.remote_model, None);
+        assert_eq!((choice.model_id, choice.preset_id), (Some(5), Some(9)));
+        assert_eq!(
+            count(&s, "SELECT count(*) FROM messages WHERE marker IS NOT NULL"),
+            0
+        );
+        assert_eq!(count(&s, "SELECT count(*) FROM remote_engines"), 0);
+
+        // Search still finds the old text.
+        assert_eq!(list_conversations(&s, Some("zebra")).unwrap().len(), 1);
+        // A preset a user made in Plan 1 is kept next to the built-ins.
+        let (prompt, builtin): (String, i64) = s
+            .conn()
+            .query_row(
+                "SELECT system_prompt, builtin FROM presets WHERE name = 'Mine'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((prompt.as_str(), builtin), ("Be brief.", 0));
+        assert_eq!(
+            count(&s, "SELECT count(*) FROM presets WHERE builtin = 1"),
+            3
+        );
+    }
+
+    #[test]
+    fn builtin_presets_seeded_once() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        drop(open(d.path(), &k));
+        // Reopening migrates again; so does running the migrations by hand.
+        drop(open(d.path(), &k));
+        let s = open(d.path(), &k);
+        migrations().to_latest(&mut s.conn()).unwrap();
+        assert_eq!(
+            count(&s, "SELECT count(*) FROM presets WHERE builtin = 1"),
+            3
+        );
+        assert_eq!(count(&s, "SELECT count(*) FROM presets"), 3);
+        let row = |name: &str| -> (f64, f64) {
+            s.conn()
+                .query_row(
+                    "SELECT temperature, top_p FROM presets WHERE name = ?1",
+                    [name],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(row("Balanced"), (0.7, 0.9));
+        assert_eq!(row("Precise"), (0.2, 0.8));
+        assert_eq!(row("Creative"), (1.0, 0.95));
+    }
+
+    #[test]
+    fn seeded_values_are_inside_the_allowed_ranges() {
+        let (_d, _k, s) = fresh();
+        let bad = count(
+            &s,
+            "SELECT count(*) FROM presets WHERE NOT (
+                temperature BETWEEN 0 AND 2 AND top_p BETWEEN 0 AND 1
+                AND (top_k IS NULL OR top_k BETWEEN 0 AND 200)
+                AND (min_p IS NULL OR min_p BETWEEN 0 AND 1)
+                AND (repeat_penalty IS NULL OR repeat_penalty BETWEEN 1 AND 2)
+                AND (max_tokens IS NULL OR max_tokens >= 16)
+                AND (context_size IS NULL OR context_size BETWEEN 512 AND 131072))",
+        );
+        assert_eq!(bad, 0);
+    }
+
+    #[test]
+    fn deleting_remote_engine_nulls_page_reference() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        s.conn()
+            .execute(
+                "INSERT INTO remote_engines (id, label, url, secret, created_at) VALUES (1, 'Home', 'https://x.test', 'abc', 1)",
+                [],
+            )
+            .unwrap();
+        set_engine_choice(
+            &s,
+            c,
+            &EngineChoice {
+                model_kind: ModelKind::Remote,
+                model_id: None,
+                remote_engine_id: Some(1),
+                remote_model: Some("qwen".into()),
+                preset_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(get_engine_choice(&s, c).unwrap().remote_engine_id, Some(1));
+        s.conn()
+            .execute("DELETE FROM remote_engines WHERE id = 1", [])
+            .unwrap();
+        let after = get_engine_choice(&s, c).unwrap();
+        assert_eq!(after.remote_engine_id, None);
+        // The page itself survives, and still says it was a remote page.
+        assert_eq!(after.model_kind, ModelKind::Remote);
+        assert_eq!(after.remote_model.as_deref(), Some("qwen"));
+        assert_eq!(list_conversations(&s, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn model_kind_only_accepts_local_or_remote() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let r = s.conn().execute(
+            "UPDATE conversations SET model_kind = 'cloud' WHERE id = ?1",
+            [c.0],
+        );
+        assert!(r.is_err());
+    }
+
+    fn exchange(s: &Store, c: ConversationId) -> (MessageId, MessageId) {
+        let (u, a) = insert_exchange(
+            s,
+            Some(NewMessage::user(c, None, "hello")),
+            NewMessage {
+                role: Role::Assistant,
+                ..NewMessage::user(c, None, "hi there")
+            },
+        )
+        .unwrap();
+        (u.unwrap(), a)
+    }
+
+    fn a_marker() -> SwitchMarker {
+        SwitchMarker {
+            switch: "model".into(),
+            to: "Qwen3.5 9B".into(),
+            place: "remote".into(),
+        }
+    }
+
+    #[test]
+    fn marker_rows_stay_out_of_search() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let (_, a) = exchange(&s, c);
+        let k = insert_switch_marker(&s, c, &a_marker()).unwrap().unwrap();
+        assert_eq!(get_message(&s, k).unwrap().parent_id, Some(a));
+        assert_eq!(get_conversation(&s, c).unwrap().active_leaf_id, Some(k));
+        // Neither the fixed text nor the model name is searchable...
+        assert_eq!(count(&s, "SELECT count(*) FROM messages_fts"), 2);
+        assert!(list_conversations(&s, Some("switched")).unwrap().is_empty());
+        assert!(list_conversations(&s, Some("Qwen3")).unwrap().is_empty());
+        // ...even if the marker row's text is edited later.
+        update_message_content(&s, k, "zebra", MessageStatus::Complete).unwrap();
+        assert!(list_conversations(&s, Some("zebra")).unwrap().is_empty());
+        assert_eq!(count(&s, "SELECT count(*) FROM messages_fts"), 2);
+        // Ordinary messages are still found.
+        assert_eq!(list_conversations(&s, Some("hello")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn no_marker_on_an_empty_page() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        assert_eq!(insert_switch_marker(&s, c, &a_marker()).unwrap(), None);
+        assert!(matches!(
+            insert_switch_marker(&s, ConversationId(99), &a_marker()),
+            Err(AppError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn marker_json_has_the_documented_shape() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        exchange(&s, c);
+        let k = insert_switch_marker(&s, c, &a_marker()).unwrap().unwrap();
+        let row = get_message(&s, k).unwrap();
+        assert_eq!(row.role, Role::System);
+        assert_eq!(row.content, MARKER_CONTENT);
+        assert_eq!(
+            row.marker.as_deref(),
+            Some(r#"{"switch":"model","to":"Qwen3.5 9B","where":"remote"}"#)
+        );
+        assert_eq!(row.switch_marker(), Some(a_marker()));
     }
 }

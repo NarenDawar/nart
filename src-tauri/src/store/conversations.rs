@@ -82,6 +82,36 @@ pub struct Message {
     pub model_id: Option<i64>,
     pub token_count: Option<u32>,
     pub created_at: i64,
+    /// The raw switch-marker JSON, `None` for an ordinary message. Not sent to
+    /// the webview as is; `ThreadMessage` carries it parsed.
+    #[serde(skip)]
+    pub marker: Option<String>,
+}
+
+impl Message {
+    /// The parsed marker, when this row is a switch marker the app can read.
+    pub fn switch_marker(&self) -> Option<SwitchMarker> {
+        self.marker
+            .as_deref()
+            .and_then(|m| serde_json::from_str(m).ok())
+    }
+}
+
+/// Fixed text of a marker row. It is never shown or sent to a model; the
+/// interface draws the marker from its data.
+pub const MARKER_CONTENT: &str = "The model was switched here.";
+
+/// A note in the page that the engine answering it changed. Stored as JSON in
+/// `messages.marker`, for example `{"switch":"model","to":"Qwen3.5 9B","where":"remote"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SwitchMarker {
+    /// What was switched; always `"model"` for now.
+    pub switch: String,
+    /// The display name of the model the page now uses.
+    pub to: String,
+    /// `"local"` (this computer) or `"remote"` (the remote engine).
+    #[serde(rename = "where")]
+    pub place: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,8 +209,7 @@ pub struct ConversationSummary {
     pub pinned: bool,
 }
 
-const MESSAGE_COLS: &str =
-    "id, conversation_id, parent_id, role, content, status, model_id, token_count, created_at";
+const MESSAGE_COLS: &str = "id, conversation_id, parent_id, role, content, status, model_id, token_count, created_at, marker";
 
 fn message_from_row(r: &Row) -> rusqlite::Result<Result<Message>> {
     let role: String = r.get(3)?;
@@ -198,6 +227,7 @@ fn message_from_row(r: &Row) -> rusqlite::Result<Result<Message>> {
             model_id: r.get(6)?,
             token_count: tokens.map(|t| t.max(0) as u32),
             created_at: r.get(8)?,
+            marker: r.get(9)?,
         })
     };
     Ok(build())
@@ -242,6 +272,134 @@ pub fn insert_message(store: &Store, m: NewMessage) -> Result<MessageId> {
     )?;
     tx.commit()?;
     Ok(id)
+}
+
+/// Note on the page that its model changed. The marker is a plain message
+/// (role `system`, fixed text, `marker` set) added as the child of the active
+/// leaf, and it becomes the new active leaf, so the next message continues
+/// below it. That keeps the page one path, so `path_to` needs no special case.
+///
+/// Returns `None` for a page with no messages yet: nothing was said with the
+/// old model, so there is nothing to mark.
+///
+/// Markers are not part of what a model reads (`prompt::is_sendable`), are not
+/// indexed for search (the FTS triggers), and never count as a sibling
+/// (`tree::siblings`).
+pub fn insert_switch_marker(
+    store: &Store,
+    c: ConversationId,
+    marker: &SwitchMarker,
+) -> Result<Option<MessageId>> {
+    let json = serde_json::to_string(marker)?;
+    let now = now_ms();
+    let conn = store.conn();
+    let tx = conn.unchecked_transaction()?;
+    let leaf: Option<i64> = tx
+        .query_row(
+            "SELECT active_leaf_id FROM conversations WHERE id = ?1",
+            params![c.0],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(AppError::NotFound)?;
+    let Some(leaf) = leaf else {
+        return Ok(None);
+    };
+    tx.execute(
+        "INSERT INTO messages (conversation_id, parent_id, role, content, status, created_at, marker)
+         VALUES (?1, ?2, 'system', ?3, 'complete', ?4, ?5)",
+        params![c.0, leaf, MARKER_CONTENT, now, json],
+    )?;
+    let id = MessageId(tx.last_insert_rowid());
+    tx.execute(
+        "UPDATE conversations SET active_leaf_id = ?1, updated_at = ?2 WHERE id = ?3",
+        params![id.0, now, c.0],
+    )?;
+    tx.commit()?;
+    Ok(Some(id))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelKind {
+    Local,
+    Remote,
+}
+
+impl ModelKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModelKind::Local => "local",
+            ModelKind::Remote => "remote",
+        }
+    }
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "local" => Ok(ModelKind::Local),
+            "remote" => Ok(ModelKind::Remote),
+            other => Err(AppError::Data(format!("unknown model kind {other}"))),
+        }
+    }
+}
+
+/// Which engine and settings answer a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineChoice {
+    pub model_kind: ModelKind,
+    /// The installed model, for a local page.
+    pub model_id: Option<i64>,
+    /// The remote engine, for a remote page. `None` after that engine is deleted.
+    pub remote_engine_id: Option<i64>,
+    pub remote_model: Option<String>,
+    pub preset_id: Option<i64>,
+}
+
+pub fn get_engine_choice(store: &Store, c: ConversationId) -> Result<EngineChoice> {
+    let conn = store.conn();
+    let row = conn
+        .query_row(
+            "SELECT model_kind, model_id, remote_engine_id, remote_model, preset_id
+             FROM conversations WHERE id = ?1",
+            params![c.0],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let (kind, model_id, remote_engine_id, remote_model, preset_id) =
+        row.ok_or(AppError::NotFound)?;
+    Ok(EngineChoice {
+        model_kind: ModelKind::parse(&kind)?,
+        model_id,
+        remote_engine_id,
+        remote_model,
+        preset_id,
+    })
+}
+
+pub fn set_engine_choice(store: &Store, c: ConversationId, e: &EngineChoice) -> Result<()> {
+    let n = store.conn().execute(
+        "UPDATE conversations
+         SET model_kind = ?1, model_id = ?2, remote_engine_id = ?3, remote_model = ?4, preset_id = ?5
+         WHERE id = ?6",
+        params![
+            e.model_kind.as_str(),
+            e.model_id,
+            e.remote_engine_id,
+            e.remote_model,
+            e.preset_id,
+            c.0
+        ],
+    )?;
+    if n == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
 }
 
 /// Replace a message's text and status. Also bumps the conversation's

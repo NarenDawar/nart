@@ -24,7 +24,7 @@ use crate::error::{AppError, Result};
 use crate::store::Store;
 use crate::store::conversations::{
     self, AttachmentRef, ConversationId, Message, MessageId, MessageStatus, NewAttachment,
-    NewMessage,
+    NewMessage, SwitchMarker,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -124,6 +124,9 @@ pub struct ThreadMessage {
     pub siblings: tree::SiblingInfo,
     /// Files sent with this message (names and sizes, never their text).
     pub attachments: Vec<AttachmentRef>,
+    /// Set when this row is a note that the model was switched here. Draw it
+    /// as a quiet line from this data, not from `message.content`.
+    pub marker: Option<SwitchMarker>,
 }
 
 /// A condensation on this branch: the summary replaces every message up to
@@ -886,10 +889,17 @@ pub async fn get_thread(
             .get(&m.id)
             .map(|f| f.iter().map(AttachmentRef::from).collect())
             .unwrap_or_default();
+        let marker = m.switch_marker();
+        if m.marker.is_some() && marker.is_none() {
+            // A marker this version cannot read: leave it out rather than
+            // show its fixed text as if someone had said it.
+            continue;
+        }
         messages.push(ThreadMessage {
             message: m,
             siblings,
             attachments,
+            marker,
         });
     }
     Ok(Thread {

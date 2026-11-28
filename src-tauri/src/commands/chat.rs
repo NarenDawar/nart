@@ -925,6 +925,46 @@ mod tests {
         assert_eq!(t.title, DEFAULT_TITLE);
     }
 
+    #[tokio::test]
+    async fn thread_shows_a_switch_marker_and_memory_ignores_it() {
+        let r = rig(4096);
+        r.engine.push_reply("a").push_reply("T");
+        let sent = r.send(None, None, "hello there").await.unwrap();
+        let c = sent.conversation_id;
+        let before = get_thread(&r.store, Some(&r.engine), c, None)
+            .await
+            .unwrap();
+        assert!(before.messages.iter().all(|m| m.marker.is_none()));
+        let k = insert_switch_marker(
+            &r.store,
+            c,
+            &SwitchMarker {
+                switch: "model".into(),
+                to: "Qwen3.5 9B".into(),
+                place: "remote".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let after = get_thread(&r.store, Some(&r.engine), c, None)
+            .await
+            .unwrap();
+        assert_eq!(after.leaf_id, Some(k));
+        assert_eq!(after.messages.len(), before.messages.len() + 1);
+        let last = after.messages.last().unwrap();
+        assert_eq!(last.message.id, k);
+        let m = last.marker.as_ref().unwrap();
+        assert_eq!((m.to.as_str(), m.place.as_str()), ("Qwen3.5 9B", "remote"));
+        assert_eq!((last.siblings.index, last.siblings.count), (0, 1));
+        // Earlier messages show no marker, and the marker costs no memory.
+        assert!(
+            after.messages[..after.messages.len() - 1]
+                .iter()
+                .all(|m| m.marker.is_none())
+        );
+        assert_eq!(after.memory.unwrap().used, before.memory.unwrap().used);
+    }
+
     fn file(name: &str, text: &str) -> NewAttachment {
         NewAttachment {
             filename: name.into(),
