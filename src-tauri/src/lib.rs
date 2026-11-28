@@ -284,6 +284,7 @@ fn location(app: &tauri::App) -> Option<(PathBuf, SharedKeys)> {
 /// `KeyMissing` leads to the recovery screen and touches nothing.
 fn open_store(app: &tauri::App, state: &AppState) {
     let Some((dir, keys)) = location(app) else {
+        log_error!("the app's data folder could not be found; no log file");
         state.set_open_state(OpenState::Failed(
             "The app's data folder could not be found.".into(),
         ));

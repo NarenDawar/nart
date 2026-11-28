@@ -195,7 +195,15 @@ impl From<keyring::Error> for AppError {
 
 impl From<serde_json::Error> for AppError {
     fn from(e: serde_json::Error) -> Self {
-        AppError::Data(e.to_string())
+        // Serde's own text can quote the offending value (which may be a
+        // message or a key), and this text reaches the log. Keep only where
+        // and what kind of problem it was.
+        AppError::Data(format!(
+            "invalid data ({:?}) at line {} column {}",
+            e.classify(),
+            e.line(),
+            e.column()
+        ))
     }
 }
 

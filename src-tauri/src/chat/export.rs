@@ -242,7 +242,13 @@ pub fn check_dest(path: &Path) -> Result<()> {
 
 fn write_failed(path: &Path, e: &std::io::Error) -> AppError {
     // The detail goes to the log; the screen gets plain words.
-    crate::log_error!("export write failed for {}: {e}", path.display());
+    // Only the kind of target: the path can hold a user name or a title.
+    let what = if path.extension().is_some() {
+        format!("a file (.{})", path.extension().unwrap().to_string_lossy())
+    } else {
+        "a folder".to_string()
+    };
+    crate::log_error!("export write failed for {what}: {e}");
     AppError::Invalid(MSG_WRITE_FAILED.into())
 }
 

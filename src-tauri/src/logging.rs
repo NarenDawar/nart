@@ -80,8 +80,10 @@ impl Logger {
     /// Appends one line, rotating first when it would pass the cap.
     pub fn write_line(&mut self, line: &str) -> std::io::Result<()> {
         let bytes = line.len() as u64 + 1;
-        if self.size > 0 && self.size + bytes > self.cap {
-            self.rotate()?;
+        if self.size > 0 && self.size + bytes > self.cap && self.rotate().is_err() {
+            // The old file is locked or cannot move: keep writing to this
+            // one rather than retrying the rename on every line.
+            self.size = 0;
         }
         let mut f: File = OpenOptions::new()
             .create(true)
@@ -94,13 +96,23 @@ impl Logger {
 }
 
 static LOGGER: Mutex<Option<Logger>> = Mutex::new(None);
+/// Lines written before `init` (the data folder is not known yet). Written
+/// out by `init`; dropped if it never runs.
+static EARLY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+const EARLY_MAX: usize = 200;
 
 /// Starts logging to `nart.log` in `data_dir`. Call it as early as possible.
 /// A folder that cannot be written leaves logging off (debug builds still
 /// print to the console).
 pub fn init(data_dir: &Path) {
     match Logger::new(data_dir, MAX_BYTES, KEEP_FILES) {
-        Ok(l) => *LOGGER.lock().unwrap_or_else(|e| e.into_inner()) = Some(l),
+        Ok(mut l) => {
+            let early = std::mem::take(&mut *EARLY.lock().unwrap_or_else(|e| e.into_inner()));
+            for line in early {
+                let _ = l.write_line(&line);
+            }
+            *LOGGER.lock().unwrap_or_else(|e| e.into_inner()) = Some(l);
+        }
         Err(e) => {
             #[cfg(debug_assertions)]
             eprintln!("log file could not be opened: {e}");
@@ -151,8 +163,16 @@ pub fn log(level: Level, msg: &str) {
     let line = format_line(level, msg);
     #[cfg(debug_assertions)]
     eprintln!("{line}");
-    if let Some(l) = LOGGER.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        let _ = l.write_line(&line);
+    match LOGGER.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        Some(l) => {
+            let _ = l.write_line(&line);
+        }
+        None => {
+            let mut early = EARLY.lock().unwrap_or_else(|e| e.into_inner());
+            if early.len() < EARLY_MAX {
+                early.push(line);
+            }
+        }
     }
 }
 
@@ -175,6 +195,14 @@ macro_rules! log_info {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tests that touch the process-wide logger run one at a time.
+    static GLOBAL: Mutex<()> = Mutex::new(());
+
+    fn reset() {
+        *LOGGER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        EARLY.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 
     #[test]
     fn log_rotates_at_cap() {
@@ -210,10 +238,11 @@ mod tests {
         assert!(line.ends_with("ERROR a b  c"), "{line}");
     }
 
-    /// The only test that uses the process-wide logger.
     #[test]
     fn app_error_logs_raw_cause() {
         use crate::error::AppError;
+        let _g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
         let dir = tempfile::tempdir().unwrap();
         init(dir.path());
         let e = AppError::Database("database is locked".into());
@@ -223,6 +252,67 @@ mod tests {
         assert!(!e.to_string().contains("locked"));
         let text = fs::read_to_string(dir.path().join(LOG_NAME)).unwrap();
         assert!(text.contains("database is locked"), "{text}");
-        *LOGGER.lock().unwrap() = None;
+        reset();
+    }
+
+    #[test]
+    fn early_lines_are_kept_until_init() {
+        let _g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
+        log(Level::Error, "data folder unknown");
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        log(Level::Info, "later");
+        let text = fs::read_to_string(dir.path().join(LOG_NAME)).unwrap();
+        let (a, b) = (
+            text.find("data folder unknown").unwrap(),
+            text.find("later").unwrap(),
+        );
+        assert!(a < b, "{text}");
+        // Bounded.
+        reset();
+        for i in 0..EARLY_MAX + 50 {
+            log(Level::Info, &format!("n{i}"));
+        }
+        assert_eq!(EARLY.lock().unwrap().len(), EARLY_MAX);
+        reset();
+    }
+
+    #[test]
+    fn serde_values_never_reach_the_log() {
+        use crate::error::AppError;
+        let _g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        let err = serde_json::from_str::<bool>("\"sk-secret-hunter2\"").unwrap_err();
+        assert!(
+            err.to_string().contains("sk-secret"),
+            "premise: serde quotes it"
+        );
+        let e: AppError = err.into();
+        assert!(!format!("{e:?}").contains("sk-secret"));
+        let _ = serde_json::to_value(&e).unwrap();
+        crate::log_error!("{e:?}");
+        let text = fs::read_to_string(dir.path().join(LOG_NAME)).unwrap();
+        assert!(text.contains("line 1"), "{text}");
+        assert!(
+            !text.contains("sk-secret") && !text.contains("hunter2"),
+            "{text}"
+        );
+        reset();
+    }
+
+    #[test]
+    fn a_failed_rotation_does_not_stop_logging() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = Logger::new(dir.path(), 50, 3).unwrap();
+        // A directory where nart.log.1 must go makes the rename fail.
+        fs::create_dir(dir.path().join("nart.log.1")).unwrap();
+        fs::write(dir.path().join("nart.log.1").join("x"), "x").unwrap();
+        for _ in 0..10 {
+            l.write_line(&"y".repeat(30)).unwrap();
+        }
+        assert!(fs::metadata(dir.path().join(LOG_NAME)).unwrap().len() >= 60);
     }
 }
