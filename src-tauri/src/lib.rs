@@ -12,30 +12,64 @@ pub mod store;
 
 use chat::attachments::PendingAttachments;
 use chat::service::{ActiveStreams, ChatStream};
+use commands::first_run::{EnginePhase, EngineSlot, SetupDownload};
 use engine::Engine;
 use engine::sidecar::Supervisor;
 use error::{AppError, Result};
 use net::NetDoor;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use store::Store;
+use store::key::KeySource;
+use tokio_util::sync::CancellationToken;
 
 /// Shown when a chat command runs before a model has been started.
 pub const MSG_NO_MODEL: &str = "No model is running yet. Choose a model, then try again.";
+/// Shown when a chat command runs while the model is still loading.
+pub const MSG_LOADING: &str = "The model is still loading. Try again in a moment.";
+
+/// How opening the database at launch went.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OpenState {
+    /// Not tried yet (only before launch finishes, and in tests).
+    #[default]
+    NotOpened,
+    Opened,
+    /// The database exists but its key is gone. Nothing was touched.
+    KeyMissing,
+    /// Opening failed for another reason. The message is for people.
+    Failed(String),
+}
+
+/// A key source the commands can share across threads.
+pub type SharedKeys = Arc<dyn KeySource + Send + Sync>;
 
 /// Everything the commands share.
 ///
-/// The store and the network door are set once, when the database opens
-/// (it may stay closed, for example when its key is missing; Task 12 routes
-/// that to the recovery screen). The supervisor is set once a model is chosen
-/// and started (first run, Task 12); nothing starts a model at launch here.
+/// The store and the network door are set once, when the database opens. It
+/// may stay closed at launch (its key is missing); `reset_after_key_loss`
+/// then opens a fresh one. The supervisor is set once a model is started:
+/// at launch when a default model is installed, or at the end of first run.
 #[derive(Default)]
 pub struct AppState {
     store: OnceLock<Arc<Store>>,
     door: OnceLock<Arc<NetDoor>>,
+    open_state: RwLock<OpenState>,
+    /// The folder holding the database (and `models/`).
+    data_dir: OnceLock<PathBuf>,
+    keys: OnceLock<SharedKeys>,
     supervisor: RwLock<Option<Arc<Supervisor>>>,
+    /// Starting / ready / failed, for the status line and first run.
+    pub engine_slot: EngineSlot,
+    /// Set by the debug-only dev hook (`MOSS_DEV_MODEL`).
+    pub dev_model: std::sync::atomic::AtomicBool,
     pub active_streams: Arc<ActiveStreams>,
     /// Files picked for a message that has not been sent yet (memory only).
     pub pending: PendingAttachments,
+    /// The model download in progress, if any (cancel = pause).
+    pub download: Mutex<Option<CancellationToken>>,
+    /// The speed check in progress, if any (cancel = skip).
+    pub calibration: Mutex<Option<CancellationToken>>,
 }
 
 impl AppState {
@@ -48,6 +82,7 @@ impl AppState {
         let door = Arc::new(NetDoor::new(store.clone())?);
         let _ = self.door.set(door);
         let _ = self.store.set(store);
+        self.set_open_state(OpenState::Opened);
         Ok(())
     }
 
@@ -63,17 +98,57 @@ impl AppState {
         })
     }
 
+    pub fn open_state(&self) -> OpenState {
+        self.open_state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_open_state(&self, s: OpenState) {
+        *self.open_state.write().unwrap_or_else(|e| e.into_inner()) = s;
+    }
+
+    /// Where the database lives. Set once at launch.
+    pub fn set_location(&self, dir: PathBuf, keys: SharedKeys) {
+        let _ = self.data_dir.set(dir);
+        let _ = self.keys.set(keys);
+    }
+
+    pub fn data_dir(&self) -> Result<&Path> {
+        self.data_dir
+            .get()
+            .map(PathBuf::as_path)
+            .ok_or_else(|| AppError::Io("the app's data folder could not be found".into()))
+    }
+
+    pub fn keys(&self) -> Result<SharedKeys> {
+        self.keys
+            .get()
+            .cloned()
+            .ok_or_else(|| AppError::KeyStore("not set up yet".into()))
+    }
+
+    /// Downloaded model files live here, next to the database.
+    pub fn models_dir(&self) -> Result<PathBuf> {
+        Ok(self.data_dir()?.join("models"))
+    }
+
     /// Installs (or replaces) the running engine's supervisor.
     pub fn set_supervisor(&self, sup: Option<Arc<Supervisor>>) {
         *self.supervisor.write().unwrap_or_else(|e| e.into_inner()) = sup;
     }
 
-    /// The running engine, or `EngineUnavailable` when no model is started.
+    /// The running engine, or `EngineUnavailable` saying why there is none.
     pub fn engine(&self) -> Result<Arc<dyn Engine>> {
         let guard = self.supervisor.read().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
             Some(sup) => Ok(sup.engine() as Arc<dyn Engine>),
-            None => Err(AppError::EngineUnavailable(MSG_NO_MODEL.into())),
+            None => Err(match self.engine_slot.get() {
+                EnginePhase::Starting => AppError::EngineUnavailable(MSG_LOADING.into()),
+                EnginePhase::Failed { message, .. } => AppError::EngineUnavailable(message),
+                _ => AppError::EngineUnavailable(MSG_NO_MODEL.into()),
+            }),
         }
     }
 }
@@ -81,9 +156,9 @@ impl AppState {
 /// Commands and events exposed to the webview, with their TypeScript types.
 ///
 /// Integer ids are exported as `number`: they are SQLite row ids, far below
-/// 2^53, so the cast is exact.
+/// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    use commands::{chat, conversations};
+    use commands::{chat, conversations, first_run};
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             chat::send_message,
@@ -98,29 +173,58 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             conversations::list_conversations,
             conversations::rename_conversation,
             conversations::delete_conversation,
+            first_run::app_status,
+            first_run::hardware_report,
+            first_run::start_model_download,
+            first_run::cancel_model_download,
+            first_run::get_update_checks,
+            first_run::set_update_checks,
+            first_run::run_calibration,
+            first_run::cancel_calibration,
+            first_run::engine_status,
+            first_run::retry_engine,
+            first_run::reset_after_key_loss,
         ])
-        .events(tauri_specta::collect_events![ChatStream])
+        .events(tauri_specta::collect_events![ChatStream, SetupDownload])
         .dangerously_cast_bigints_to_number()
         // Every exported type is only ever sent from Rust, so one shape each.
         .disable_serde_phases()
 }
 
-/// Opens the database in the per-user data folder. Leaves the store unset when
-/// the key is missing or opening fails; Task 12 shows the recovery screen.
-fn open_store(app: &tauri::App, state: &AppState) {
+/// The per-user data folder and key source. Debug builds can point both
+/// elsewhere for testing: `MOSS_DEV_DATA_DIR` (a folder) and
+/// `MOSS_DEV_KEY=memory` (a key kept in memory only, so the Windows
+/// Credential Manager is never touched and the key is gone after exit).
+fn location(app: &tauri::App) -> Option<(PathBuf, SharedKeys)> {
     use tauri::Manager;
-    let Ok(base) = app.path().local_data_dir() else {
+    #[cfg(debug_assertions)]
+    {
+        if let Some(found) = dev::location() {
+            return Some(found);
+        }
+    }
+    let base = app.path().local_data_dir().ok()?;
+    Some((base.join("localchat"), Arc::new(store::key::KeyringSource)))
+}
+
+/// Opens the database in the data folder and records how it went:
+/// `KeyMissing` leads to the recovery screen and touches nothing.
+fn open_store(app: &tauri::App, state: &AppState) {
+    let Some((dir, keys)) = location(app) else {
+        state.set_open_state(OpenState::Failed(
+            "The app's data folder could not be found.".into(),
+        ));
         return;
     };
-    let dir = base.join("localchat");
-    match Store::open_or_create(&dir, &store::key::KeyringSource) {
+    state.set_location(dir.clone(), keys.clone());
+    match Store::open_or_create(&dir, &*keys) {
         Ok(store::OpenOutcome::Opened(s)) => {
             if let Err(e) = state.set_store(Arc::new(s)) {
-                eprintln!("network setup failed: {e}");
+                state.set_open_state(OpenState::Failed(e.to_string()));
             }
         }
-        Ok(store::OpenOutcome::KeyMissing) => eprintln!("database key is missing"),
-        Err(e) => eprintln!("database could not be opened: {e}"),
+        Ok(store::OpenOutcome::KeyMissing) => state.set_open_state(OpenState::KeyMissing),
+        Err(e) => state.set_open_state(OpenState::Failed(e.to_string())),
     }
 }
 
@@ -135,9 +239,17 @@ pub fn run() {
         .setup(move |app| {
             use tauri::Manager;
             builder.mount_events(app);
-            open_store(app, &app.state::<AppState>());
+            let state = app.state::<AppState>();
+            open_store(app, &state);
             #[cfg(debug_assertions)]
             dev::start_dev_model(app.handle());
+            // A model is already installed: load it now, in the background.
+            if !state.dev_model.load(std::sync::atomic::Ordering::SeqCst)
+                && commands::first_run::status(&state).kind
+                    == commands::first_run::AppStatusKind::Ready
+            {
+                commands::first_run::start_engine(app.handle().clone());
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

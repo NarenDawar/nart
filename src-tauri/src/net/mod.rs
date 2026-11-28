@@ -156,7 +156,7 @@ impl NetDoor {
 const MAX_REDIRECTS: usize = 10;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::store::testutil::fresh;
     use httpmock::prelude::*;

@@ -49,11 +49,49 @@ export const commands = {
 	renameConversation: (conversationId: ConversationId, title: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("rename_conversation", { conversationId, title }, options),
 	/**  Delete a page and everything on it. This cannot be undone. */
 	deleteConversation: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_conversation", { conversationId }, options),
+	/**  What to show at launch: the recovery screen, first run, or the chat. */
+	appStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AppStatus>("app_status", undefined, options),
+	/**  Reads this PC's hardware and suggests a model. */
+	hardwareReport: (options?: InvokeOptions) => __TAURI_INVOKE<HardwareView>("hardware_report", undefined, options),
+	/**
+	 *  Starts (or resumes) downloading `model_id`. Progress and the outcome
+	 *  arrive as `setup://download` events; listen before calling. Calling it
+	 *  while a download runs does nothing.
+	 */
+	startModelDownload: (modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_model_download", { modelId }, options),
+	/**
+	 *  Pauses the download. The part already on disk is kept; starting the
+	 *  download again picks up from there.
+	 */
+	cancelModelDownload: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_model_download", undefined, options),
+	getUpdateChecks: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("get_update_checks", undefined, options),
+	/**
+	 *  Saves the answer to "Check for updates automatically?". Only the setting
+	 *  is stored here; the checking itself comes later.
+	 */
+	setUpdateChecks: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_update_checks", { enabled }, options),
+	/**
+	 *  Loads the default model if needed, then times a short reply (about
+	 *  10 s). `cancel_calibration` skips it; the model keeps loading.
+	 */
+	runCalibration: (options?: InvokeOptions) => __TAURI_INVOKE<Calibration>("run_calibration", undefined, options),
+	/**  Skips the speed check. */
+	cancelCalibration: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_calibration", undefined, options),
+	/**  Whether the model is loading, ready (and on what) or failed. */
+	engineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<EngineStatus>("engine_status", undefined, options),
+	/**  Tries to load the default model again after a failure. */
+	retryEngine: (options?: InvokeOptions) => __TAURI_INVOKE<void>("retry_engine", undefined, options),
+	/**
+	 *  "Start fresh" on the key-missing screen. `confirmation` must be RESET.
+	 *  Downloaded models are kept.
+	 */
+	resetAfterKeyLoss: (confirmation: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset_after_key_loss", { confirmation }, options),
 };
 
 /** Events */
 export const events = {
 	chatStream: makeEvent<ChatStream, ChatStream>("chat://stream"),
+	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
 };
 
 /* Types */
@@ -71,6 +109,22 @@ export type AppErrorShape = {
 	kind: string,
 	message: string,
 };
+
+export type AppStatus = {
+	kind: AppStatusKind,
+	/**  For `cannot_open`: what went wrong, in plain words. */
+	message: string | null,
+};
+
+export type AppStatusKind = 
+/**  The database exists but its key is gone: show the recovery screen. */
+"key_missing" | 
+/**  No model is installed yet: show first run. */
+"needs_setup" | 
+/**  A default model is installed (or the dev hook is set): show the chat. */
+"ready" | 
+/**  The database could not be opened for another reason. */
+"cannot_open";
 
 /**  What the webview learns when a file is picked. */
 export type AttachmentInfo = {
@@ -93,6 +147,17 @@ export type AttachmentRef = {
 	id: number,
 	filename: string,
 	byteSize: number,
+};
+
+export type Calibration = {
+	/**  Tokens written per second, after the first token arrived. */
+	tokensPerSec: number | null,
+	/**  Tokens written during the check. */
+	tokens: number,
+	/**  How long the check took, first request to last token, in milliseconds. */
+	millis: number,
+	/**  The engine runs on the processor only (the graphics start failed). */
+	cpuOnly?: boolean,
 };
 
 /**
@@ -133,6 +198,33 @@ export type ConversationSummary = {
 	pinned: boolean,
 };
 
+export type DownloadState = "running" | 
+/**  Paused by the user; the partial file is kept for resuming. */
+"paused" | "done" | "error";
+
+export type EnginePhaseKind = "none" | "starting" | "ready" | "failed";
+
+export type EngineStatus = {
+	phase: EnginePhaseKind,
+	/**  A plain line to show: why it failed, or that it runs on the processor. */
+	message: string | null,
+	cpuOnly: boolean,
+	/**  Failed because the engine program was missing or refused (antivirus). */
+	blocked: boolean,
+};
+
+export type HardwareView = {
+	/**  One plain sentence about this PC. */
+	summary: string,
+	recommendation: Recommendation,
+	/**  The recommended model's card. */
+	recommended: ModelCard,
+	/**  The other models, for "Choose another". */
+	alternatives: ModelCard[],
+	/**  Free space where models are saved; null when it could not be read. */
+	freeDiskBytes: number | null,
+};
+
 export type MemoryState = { kind: "ok" } | { kind: "warn" } | { kind: "needsCondense" } | { kind: "tooBig"; needed: number; available: number };
 
 /**
@@ -163,10 +255,25 @@ export type MessageId = number;
 
 export type MessageStatus = "complete" | "streaming" | "stopped" | "interrupted" | "error";
 
+/**  A catalog entry as the first-run screens show it. */
+export type ModelCard = {
+	id: string,
+	name: string,
+	blurb: string,
+	sizeBytes: number,
+	license: string,
+	paramsB: number | null,
+};
+
 /**  Room on a page for the next message (see `AttachmentInfo`). */
 export type PageRoom = {
 	room: number,
 	limit: number,
+};
+
+export type Recommendation = {
+	modelId: string,
+	reason: string,
 };
 
 export type Role = "system" | "user" | "assistant";
@@ -176,6 +283,17 @@ export type SendResult = {
 	conversationId: ConversationId,
 	userMessageId: MessageId,
 	assistantMessageId: MessageId,
+};
+
+/**  The `setup://download` event. */
+export type SetupDownload = {
+	modelId: string,
+	downloaded: number,
+	total: number | null,
+	bytesPerSec: number | null,
+	state: DownloadState,
+	/**  For `error`: what happened and what to do, in plain words. */
+	message: string | null,
 };
 
 export type SiblingInfo = {

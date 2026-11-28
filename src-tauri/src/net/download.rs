@@ -17,7 +17,7 @@ pub struct DownloadProgress {
     pub bytes_per_sec: f64,
 }
 
-fn human_bytes(n: u64) -> String {
+pub(crate) fn human_bytes(n: u64) -> String {
     const GB: f64 = 1_073_741_824.0;
     const MB: f64 = 1_048_576.0;
     if n as f64 >= GB {

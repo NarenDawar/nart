@@ -1,12 +1,18 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "./app/AppShell";
+import { EngineNote } from "./app/EngineNote";
 import { Sidebar } from "./app/Sidebar";
 import { StatusBar } from "./app/StatusBar";
+import { APP_NAME } from "./brand";
 import { ChatView } from "./features/chat/ChatView";
 import { ConversationList, useConversations } from "./features/conversations/ConversationList";
-import type { ConversationId } from "./ipc/bindings";
+import { FirstRun, SetupFrame } from "./features/first-run/FirstRun";
+import { KeyMissingScreen } from "./features/first-run/KeyMissingScreen";
+import { commands, type AppStatus, type ConversationId } from "./ipc/bindings";
+import { errorText } from "./ipc/errors";
 
-export default function App() {
+/** The notebook itself: page list on the left, the page in the middle. */
+function Notebook() {
   const pages = useConversations();
   const [selected, setSelected] = useState<ConversationId | null>(null);
   const refresh = pages.refresh;
@@ -43,6 +49,7 @@ export default function App() {
           <h1 className="page-title" title={title}>
             {title}
           </h1>
+          <EngineNote />
           <StatusBar state="idle" />
         </>
       }
@@ -58,4 +65,40 @@ export default function App() {
       }
     />
   );
+}
+
+/** Picks the screen for launch: recovery, first run, or the notebook. */
+export default function App() {
+  const [status, setStatus] = useState<AppStatus | null>(null);
+
+  const check = useCallback(() => {
+    commands.appStatus().then(setStatus, (e: unknown) => {
+      setStatus({ kind: "cannot_open", message: errorText(e) });
+    });
+  }, []);
+
+  useEffect(check, [check]);
+
+  if (status === null) return <div className="setup" aria-busy="true" />;
+  switch (status.kind) {
+    case "key_missing":
+      return <KeyMissingScreen onReset={check} />;
+    case "needs_setup":
+      return <FirstRun onDone={check} />;
+    case "ready":
+      return <Notebook />;
+    case "cannot_open":
+      return (
+        <SetupFrame>
+          <section className="setup-step" aria-labelledby="open-title">
+            <h1 id="open-title" className="setup-step__title">
+              {APP_NAME} could not open your notebook
+            </h1>
+            <p className="setup-step__lead">
+              {status.message ?? "Close the app and open it again."}
+            </p>
+          </section>
+        </SetupFrame>
+      );
+  }
 }

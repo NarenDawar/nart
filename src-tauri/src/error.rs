@@ -43,6 +43,10 @@ pub enum AppError {
     /// and could not be restarted. The message names the recovery.
     #[error("{0}")]
     EngineUnavailable(String),
+    /// The engine program is missing or Windows refused to run it, which
+    /// almost always means antivirus software quarantined or blocked it.
+    #[error("{0}")]
+    EngineBlocked(String),
     /// A request to the running model engine failed.
     #[error("{0}")]
     Engine(String),
@@ -106,6 +110,7 @@ impl AppError {
             AppError::Cancelled => "cancelled",
             AppError::NotFound => "not_found",
             AppError::EngineUnavailable(_) => "engine_unavailable",
+            AppError::EngineBlocked(_) => "engine_blocked",
             AppError::Engine(_) => "engine",
             AppError::CannotCondense(_) => "cannot_condense",
             AppError::TooBig { .. } => "too_big",

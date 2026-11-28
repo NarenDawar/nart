@@ -38,7 +38,8 @@ pub struct HardwareInfo {
     pub cpu_threads: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct Recommendation {
     pub model_id: String,
     pub reason: String,
@@ -76,7 +77,7 @@ pub fn detect(models_dir: &Path) -> HardwareInfo {
 
 /// Free space on the drive holding `dir` (or its nearest existing parent).
 /// `None` when the drive cannot be identified (never reported as zero).
-fn free_disk_bytes(dir: &Path) -> Option<u64> {
+pub fn free_disk_bytes(dir: &Path) -> Option<u64> {
     let mut probe = dir;
     let resolved = loop {
         match probe.canonicalize() {

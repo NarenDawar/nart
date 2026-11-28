@@ -3,7 +3,8 @@
 // `@tauri-apps/api/core` and `@tauri-apps/api/event` only when the dev server
 // runs with MOSS_MOCK_IPC=1 (see vite.config.ts); it is never in a build.
 //
-// Pick a scene with `?scene=` (chat, empty, warn, long) and a theme with
+// Pick a scene with `?scene=` (chat, empty, warn, long, setup, setup-error,
+// setup-blocked, setup-cpu, keymissing; `&hold=1` freezes setup progress) and a theme with
 // `?theme=dark` or `?theme=light`.
 import type {
   ChatStream,
@@ -230,8 +231,152 @@ function emptyThread(id: number): Thread {
 const clone = <T>(v: T): T => structuredClone(v);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// ---- first run (scenes: setup, setup-error, setup-blocked, setup-cpu, keymissing) ----
+
+const setupScene = scene.startsWith("setup");
+let setupDone = false;
+const MODEL_SIZE = 2740937888;
+let dlTimer: ReturnType<typeof setTimeout> | undefined;
+let dlBytes = Number(params.get("dl") ?? "0");
+
+function emitSetup(payload: Record<string, unknown>) {
+  for (const h of handlers.get("setup://download") ?? [])
+    h({ event: "setup://download", id: 0, payload });
+}
+
+function setupEvent(state: string, extra: Record<string, unknown> = {}) {
+  emitSetup({
+    modelId: "qwen3.5-4b-q4km",
+    downloaded: dlBytes,
+    total: MODEL_SIZE,
+    bytesPerSec: state === "running" ? 11.6 * 1024 * 1024 : 0,
+    state,
+    message: null,
+    ...extra,
+  });
+}
+
+function startDownload() {
+  if (scene === "setup-error") {
+    setTimeout(() => {
+      setupEvent("error", {
+        message:
+          "There is not enough free space on this drive. Qwen3.5 4B needs about 2.6 GB of free space and this drive has 1.4 GB. Free up some space, then try again.",
+      });
+    }, 300);
+    return;
+  }
+  const step = () => {
+    dlBytes = Math.min(MODEL_SIZE, dlBytes + 9_000_000);
+    setupEvent("running");
+    if (params.get("hold") === "1") return;
+    if (dlBytes >= MODEL_SIZE) {
+      setupDone = true;
+      setupEvent("done");
+      return;
+    }
+    dlTimer = setTimeout(step, 120);
+  };
+  dlTimer = setTimeout(step, 200);
+}
+
+function setupInvoke(cmd: string): { handled: boolean; value?: unknown; reject?: unknown } {
+  switch (cmd) {
+    case "app_status":
+      if (scene === "keymissing")
+        return { handled: true, value: { kind: "key_missing", message: null } };
+      return {
+        handled: true,
+        value: { kind: setupScene && !setupDone ? "needs_setup" : "ready", message: null },
+      };
+    case "hardware_report":
+      return {
+        handled: true,
+        value: {
+          summary:
+            "Your PC has an NVIDIA GeForce RTX 3050 Laptop GPU with 4 GB of graphics memory, which is good for small and medium models.",
+          recommendation: {
+            modelId: "qwen3.5-4b-q4km",
+            reason:
+              "Qwen3.5 4B fits this PC's memory and free space and gives the best answers it can run well.",
+          },
+          recommended: {
+            id: "qwen3.5-4b-q4km",
+            name: "Qwen3.5 4B",
+            blurb:
+              "A well-rounded everyday model. Writes, summarizes and answers questions well on most computers.",
+            sizeBytes: MODEL_SIZE,
+            license: "Apache-2.0",
+            paramsB: 4,
+          },
+          alternatives: [
+            {
+              id: "qwen3.5-2b-q4km",
+              name: "Qwen3.5 2B",
+              blurb:
+                "A smaller, faster model for computers with less memory. Fine for short notes and simple questions.",
+              sizeBytes: 1280835840,
+              license: "Apache-2.0",
+              paramsB: 2,
+            },
+          ],
+          freeDiskBytes: 180 * 1024 ** 3,
+        },
+      };
+    case "start_model_download":
+      startDownload();
+      return { handled: true, value: null };
+    case "cancel_model_download":
+      clearTimeout(dlTimer);
+      setTimeout(() => {
+        setupEvent("paused");
+      }, 150);
+      return { handled: true, value: null };
+    case "get_update_checks":
+      return { handled: true, value: false };
+    case "set_update_checks":
+    case "cancel_calibration":
+    case "retry_engine":
+    case "reset_after_key_loss":
+      return { handled: true, value: null };
+    case "engine_status":
+      return {
+        handled: true,
+        value: {
+          phase: scene === "setup-blocked" ? "failed" : "ready",
+          message:
+            scene === "setup-cpu" ? "Running on the processor. Replies will be slower." : null,
+          cpuOnly: scene === "setup-cpu",
+          blocked: scene === "setup-blocked",
+        },
+      };
+    default:
+      return { handled: false };
+  }
+}
+
 export async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   await wait(scene === "loading" && cmd === "get_thread" ? 60_000 : 40);
+  if (cmd === "run_calibration") {
+    await wait(params.get("hold") === "1" ? 600_000 : 2500);
+    if (scene === "setup-blocked")
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
+      return Promise.reject(
+        appError(
+          "engine_blocked",
+          "Moss could not start the part of the app that runs models. Antivirus software may have moved or blocked it. Open your antivirus, restore or allow the file named llama-server from the Moss folder, then try again. If that does not help, reinstall Moss.",
+        ),
+      );
+    setupDone = true;
+    return {
+      tokensPerSec: scene === "setup-cpu" ? 9.4 : 31.2,
+      tokens: 64,
+      millis: 2400,
+      cpuOnly: scene === "setup-cpu",
+    } as T;
+  }
+  const s = setupInvoke(cmd);
+  if (s.handled) return s.value as T;
   switch (cmd) {
     case "list_conversations": {
       const q = typeof args["search"] === "string" ? args["search"].toLowerCase() : "";

@@ -30,6 +30,53 @@ use tokio_util::sync::CancellationToken;
 /// Default `-ngl`: offload every layer; llama.cpp keeps on the CPU whatever
 /// does not fit.
 pub const DEFAULT_GPU_LAYERS: i32 = 99;
+/// `-ngl` for the processor-only fallback.
+pub const CPU_ONLY_LAYERS: i32 = 0;
+/// Shown when the graphics start failed and the model runs on the processor.
+pub const MSG_CPU_ONLY: &str = "Running on the processor. Replies will be slower.";
+
+/// The engine program is missing or Windows would not run it. Antivirus
+/// software quarantining the unsigned server is the usual cause.
+pub fn msg_engine_blocked() -> String {
+    let app = crate::brand::APP_NAME;
+    format!(
+        "{app} could not start the part of the app that runs models. Antivirus software may have moved or blocked it. Open your antivirus, restore or allow the file named llama-server from the {app} folder, then try again. If that does not help, reinstall {app}."
+    )
+}
+
+/// Maps a failed spawn to a plain error: a missing file or a refusal
+/// (access denied, flagged as a virus, blocked by policy) is `EngineBlocked`.
+pub(crate) fn spawn_error(e: &std::io::Error) -> AppError {
+    use std::io::ErrorKind;
+    // 5 access denied, 225 ERROR_VIRUS_INFECTED, 226 ERROR_VIRUS_DELETED,
+    // 1260 blocked by group policy, 4551 blocked by application control.
+    let refused = matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied)
+        || matches!(e.raw_os_error(), Some(2 | 3 | 5 | 225 | 226 | 1260 | 4551));
+    if refused {
+        AppError::EngineBlocked(msg_engine_blocked())
+    } else {
+        AppError::EngineUnavailable(
+            "The program that runs models could not start. Restart the computer and try again."
+                .into(),
+        )
+    }
+}
+
+/// Starts with every layer on the graphics chip and, if that start fails,
+/// tries once more on the processor only. Returns the started value and
+/// whether it is running on the processor. A blocked or missing engine is
+/// not retried: the processor start would fail the same way.
+pub async fn with_cpu_fallback<T, F, Fut>(mut start: F) -> Result<(T, bool)>
+where
+    F: FnMut(i32) -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    match start(DEFAULT_GPU_LAYERS).await {
+        Ok(v) => Ok((v, false)),
+        Err(e @ (AppError::EngineBlocked(_) | AppError::Cancelled)) => Err(e),
+        Err(_) => start(CPU_ONLY_LAYERS).await.map(|v| (v, true)),
+    }
+}
 /// How long a (re)start may take for the model to load.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(120);
 /// Bad launches in a row before giving up.
@@ -156,9 +203,7 @@ impl Launcher for ServerLauncher {
         .spawn()
         .map_err(|e| {
             push_log(log, format!("engine spawn failed: {e}"));
-            AppError::EngineUnavailable(
-                "The program that runs models could not start. Reinstall the app, or check whether antivirus software blocked it.".into(),
-            )
+            spawn_error(&e)
         })?;
         let pipes: [Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>; 2] = [
             child.stdout.take().map(|s| Box::new(s) as _),
@@ -349,13 +394,22 @@ impl Supervisor {
         gpu_layers: i32,
     ) -> Result<Supervisor> {
         use tauri_plugin_shell::ShellExt;
-        let cmd = app.shell().sidecar(SIDECAR_NAME).map_err(|_| {
-            AppError::EngineUnavailable(
-                "The program that runs models is missing. Reinstall the app.".into(),
-            )
-        })?;
+        let cmd = app
+            .shell()
+            .sidecar(SIDECAR_NAME)
+            .map_err(|_| AppError::EngineBlocked(msg_engine_blocked()))?;
         let binary = PathBuf::from(std::process::Command::from(cmd).get_program());
         Self::start_with_binary(&binary, model_path, ctx, gpu_layers).await
+    }
+
+    /// `start` on the graphics chip, falling back once to the processor
+    /// (`-ngl 0`). The flag is true when it runs on the processor.
+    pub async fn start_auto<R: Runtime>(
+        app: &AppHandle<R>,
+        model_path: &Path,
+        ctx: u32,
+    ) -> Result<(Supervisor, bool)> {
+        with_cpu_fallback(|layers| Self::start(app, model_path, ctx, layers)).await
     }
 
     /// Starts llama-server from an explicit binary path. `start` uses this
@@ -366,6 +420,9 @@ impl Supervisor {
         ctx: u32,
         gpu_layers: i32,
     ) -> Result<Supervisor> {
+        if !binary.is_file() {
+            return Err(AppError::EngineBlocked(msg_engine_blocked()));
+        }
         let key = random_key()?;
         let launcher = Arc::new(ServerLauncher {
             binary: binary.to_path_buf(),
@@ -583,7 +640,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_binary_is_engine_unavailable() {
+    async fn missing_binary_says_antivirus_may_have_blocked_it() {
         let r = Supervisor::start_with_binary(
             Path::new("no-such-llama-server.exe"),
             Path::new("m.gguf"),
@@ -591,7 +648,111 @@ mod tests {
             0,
         )
         .await;
-        assert!(matches!(r, Err(AppError::EngineUnavailable(_))));
+        let Err(AppError::EngineBlocked(m)) = r else {
+            panic!("expected EngineBlocked");
+        };
+        assert!(m.contains("Antivirus"));
+        assert!(m.contains("try again"));
+        // Plain words: no paths, commands or error codes.
+        assert!(!m.contains('\\') && !m.contains("os error") && !m.contains(".exe"));
+    }
+
+    #[test]
+    fn refused_or_missing_spawn_is_blocked_other_failures_are_not() {
+        use std::io::{Error, ErrorKind};
+        for e in [
+            Error::from(ErrorKind::NotFound),
+            Error::from(ErrorKind::PermissionDenied),
+            Error::from_raw_os_error(5),    // access denied
+            Error::from_raw_os_error(225),  // ERROR_VIRUS_INFECTED
+            Error::from_raw_os_error(1260), // blocked by group policy
+        ] {
+            assert!(
+                matches!(spawn_error(&e), AppError::EngineBlocked(_)),
+                "{e:?}"
+            );
+        }
+        assert!(matches!(
+            spawn_error(&Error::from(ErrorKind::OutOfMemory)),
+            AppError::EngineUnavailable(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn gpu_start_failure_retries_once_on_the_processor() {
+        let tried = Mutex::new(vec![]);
+        let r = with_cpu_fallback(|layers| {
+            tried.lock().unwrap().push(layers);
+            async move {
+                if layers == DEFAULT_GPU_LAYERS {
+                    Err(AppError::EngineUnavailable(
+                        "The model closed while loading.".into(),
+                    ))
+                } else {
+                    Ok("started")
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(r, ("started", true));
+        assert_eq!(
+            *tried.lock().unwrap(),
+            vec![DEFAULT_GPU_LAYERS, CPU_ONLY_LAYERS]
+        );
+    }
+
+    #[tokio::test]
+    async fn gpu_start_success_does_not_fall_back() {
+        let tried = Mutex::new(vec![]);
+        let r = with_cpu_fallback(|layers| {
+            tried.lock().unwrap().push(layers);
+            async move { Ok::<_, AppError>(layers) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(r, (DEFAULT_GPU_LAYERS, false));
+        assert_eq!(tried.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn blocked_engine_is_not_retried_and_second_failure_is_reported() {
+        let tried = Mutex::new(0);
+        let r = with_cpu_fallback(|_| {
+            *tried.lock().unwrap() += 1;
+            async { Err::<(), _>(AppError::EngineBlocked(msg_engine_blocked())) }
+        })
+        .await;
+        assert!(matches!(r, Err(AppError::EngineBlocked(_))));
+        assert_eq!(*tried.lock().unwrap(), 1);
+
+        let r = with_cpu_fallback(|layers| async move {
+            Err::<(), _>(AppError::EngineUnavailable(format!("failed at {layers}")))
+        })
+        .await;
+        assert!(matches!(r, Err(AppError::EngineUnavailable(m)) if m == "failed at 0"));
+    }
+
+    /// The supervisor path end to end: the graphics launches exit while
+    /// loading (twice, with the built-in retry), the processor launch works.
+    #[tokio::test]
+    async fn supervisor_falls_back_to_the_processor() {
+        let gpu = FakeLauncher::new(&[Plan::ExitBeforeReady, Plan::ExitBeforeReady]);
+        let cpu = FakeLauncher::new(&[Plan::Healthy]);
+        let (sup, cpu_only) = with_cpu_fallback(|layers| {
+            let l: Arc<dyn Launcher> = if layers == CPU_ONLY_LAYERS {
+                cpu.clone()
+            } else {
+                gpu.clone()
+            };
+            Supervisor::start_with_launcher(l, engine())
+        })
+        .await
+        .unwrap();
+        assert!(cpu_only);
+        assert_eq!(gpu.count(), 2);
+        assert_eq!(cpu.count(), 1);
+        assert_eq!(sup.engine().state(), EngineState::Ready);
     }
 
     // ---- fake launcher ----

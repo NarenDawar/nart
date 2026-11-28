@@ -1,10 +1,12 @@
 //! The model engine: a llama.cpp server run as a sidecar, behind the `Engine` trait.
 //!
+//! - `calibrate` times a short reply to measure speed on this PC.
 //! - `context` picks the context size for this PC.
 //! - `sidecar` starts llama-server on 127.0.0.1 and restarts it if it dies.
 //! - `llama` talks to the running server (localhost only).
 //! - `FakeEngine` is a scripted stand-in for tests.
 
+pub mod calibrate;
 pub mod context;
 pub mod llama;
 pub mod sidecar;

@@ -1,0 +1,87 @@
+import { useState } from "react";
+import { APP_NAME } from "../../brand";
+import { commands } from "../../ipc/bindings";
+import { errorText } from "../../ipc/errors";
+import { SetupFrame } from "./FirstRun";
+import "../conversations/conversations.css";
+
+const WORD = "RESET";
+
+/**
+ * Shown when the database exists but Windows no longer has its key. Nothing
+ * is deleted unless the user types RESET and chooses Start fresh.
+ */
+export function KeyMissingScreen({ onReset }: { onReset: () => void }) {
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ready = typed.trim() === WORD && !busy;
+
+  const reset = () => {
+    if (!ready) return;
+    setBusy(true);
+    setError(null);
+    commands.resetAfterKeyLoss(WORD).then(onReset, (e: unknown) => {
+      setError(errorText(e));
+      setBusy(false);
+    });
+  };
+
+  return (
+    <SetupFrame>
+      <section className="setup-step" aria-labelledby="key-title">
+        <h1 id="key-title" className="setup-step__title">
+          {APP_NAME} can&rsquo;t unlock your notebook
+        </h1>
+        <p className="setup-step__lead">
+          Your pages are kept in a locked notebook on this computer. Windows holds the key that
+          unlocks it, and that key is gone.
+        </p>
+        <p className="setup-step__body">
+          This can happen after Windows was reset or reinstalled, after a change of user account, or
+          when the {APP_NAME} folder was copied from another computer. Without the key, the old
+          pages can&rsquo;t be read, by {APP_NAME} or by anyone else.
+        </p>
+        <p className="setup-step__body">
+          If you can put things back the way they were, for example by signing in to the Windows
+          account you used before, do that and open {APP_NAME} again. Your pages will be there.
+        </p>
+
+        <div className="fresh">
+          <h2 className="fresh__title">Start fresh</h2>
+          <p className="fresh__body">
+            {APP_NAME} deletes the locked notebook and makes a new, empty one. This can&rsquo;t be
+            undone. Models you downloaded stay, so you won&rsquo;t need to download them again.
+          </p>
+          <label className="fresh__label" htmlFor="reset-word">
+            Type {WORD} to delete the locked notebook
+          </label>
+          <div className="fresh__row">
+            <input
+              id="reset-word"
+              className="fresh__input"
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={typed}
+              onChange={(e) => {
+                setTyped(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") reset();
+              }}
+            />
+            <button type="button" className="danger-button" disabled={!ready} onClick={reset}>
+              Start fresh
+            </button>
+          </div>
+          {error !== null && (
+            <p className="fresh__problem" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+      </section>
+    </SetupFrame>
+  );
+}
