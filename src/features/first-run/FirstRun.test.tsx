@@ -207,10 +207,11 @@ test("download error explains and offers Try again", async () => {
 test("a download that cannot start says why", async () => {
   vi.mocked(commands.startModelDownload).mockRejectedValue({
     kind: "database",
-    message: "The notebook database could not be opened or written: locked",
+    message:
+      "Your notebook could not be read or saved just now. Try again in a moment. If it keeps happening, close the app and open it again.",
   });
   await toDownload();
-  expect(await screen.findByRole("alert")).toHaveTextContent(/could not be opened/);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/could not be read or saved/);
   expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
 });
 

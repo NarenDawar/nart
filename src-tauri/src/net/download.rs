@@ -188,8 +188,10 @@ pub async fn download_file(
         };
         let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|e| {
+            // The raw reason (it names the address) is for the log only.
+            eprintln!("download from {host} dropped: {e}");
             AppError::Network(format!(
-                "The connection to {host} dropped. Try again to resume. ({e})"
+                "The connection to {host} dropped. Try again to resume."
             ))
         })?;
         hasher.update(&chunk);
@@ -528,7 +530,7 @@ mod tests {
                 when.method(GET).path("/m.gguf");
                 then.status(206)
                     .header("content-range", "bytes 300-1999/2000")
-                    .delay(Duration::from_secs(5))
+                    .delay(Duration::from_secs(60))
                     .body(&all[300..]);
             })
             .await;
@@ -541,7 +543,10 @@ mod tests {
         let started = Instant::now();
         let err = download_file(&door, &url(&server), &dest, &sha(&all), |_| {}, token).await;
         assert!(matches!(err, Err(AppError::Cancelled)));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        // The server holds its answer for a minute, so ending well before
+        // that proves the cancel did not wait for the headers. The bound is
+        // loose so a busy test machine cannot make it flake.
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert_eq!(std::fs::read(&part).unwrap(), &all[..300]);
     }
 }

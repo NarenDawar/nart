@@ -72,7 +72,13 @@ impl NetDoor {
             .connect_timeout(std::time::Duration::from_secs(15))
             .read_timeout(std::time::Duration::from_secs(60))
             .build()
-            .map_err(|e| AppError::Network(e.to_string()))?;
+            .map_err(|e| {
+                eprintln!("network client could not be set up: {e}");
+                AppError::Network(
+                    "The app could not get ready to go online. Close the app and open it again."
+                        .into(),
+                )
+            })?;
         let (events, _) = broadcast::channel(64);
         Ok(NetDoor {
             client,
@@ -147,8 +153,10 @@ impl NetDoor {
                 },
             )?;
             let resp = result.map_err(|e| {
+                // The raw reason names the full address; it is for the log only.
+                eprintln!("request to {host} failed: {e}");
                 AppError::Network(format!(
-                    "Could not reach {host}. Check the internet connection and try again. ({e})"
+                    "Could not reach {host}. Check the internet connection and try again."
                 ))
             })?;
             if resp.status().is_redirection()
@@ -158,6 +166,15 @@ impl NetDoor {
                     .and_then(|v| v.to_str().ok())
                     .and_then(|loc| current.join(loc).ok())
             {
+                if let Err(why) = hop_allowed(url, &current, &next) {
+                    eprintln!(
+                        "refused a redirect from {host} to {}: {why}",
+                        next.host_str().unwrap_or("an unknown host")
+                    );
+                    return Err(AppError::Network(format!(
+                        "{host} sent the download somewhere this app will not follow. Try again later."
+                    )));
+                }
                 current = next;
                 continue;
             }
@@ -170,6 +187,56 @@ impl NetDoor {
 }
 
 const MAX_REDIRECTS: usize = 10;
+
+/// Whether a redirect from `prev` to `next` may be followed, for a request
+/// that started at `start`. Refused, with the reason for the log:
+/// - anything but http or https;
+/// - https to plain http (a downgrade anyone on the network could read or change);
+/// - a public server pointing at this computer or the local network
+///   (loopback, private, link-local addresses, `localhost`). A request that
+///   started on such an address may stay there (the tests do).
+fn hop_allowed(start: &Url, prev: &Url, next: &Url) -> std::result::Result<(), &'static str> {
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err("not a web address");
+    }
+    if prev.scheme() == "https" && next.scheme() == "http" {
+        return Err("https to plain http");
+    }
+    if is_local_host(next) && !is_local_host(start) {
+        return Err("a public server pointed at this computer or the local network");
+    }
+    Ok(())
+}
+
+/// Loopback, private, link-local or unspecified addresses, and `localhost`.
+fn is_local_host(u: &Url) -> bool {
+    fn v4(ip: std::net::Ipv4Addr) -> bool {
+        let o = ip.octets();
+        ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || ip.is_broadcast()
+            // 100.64.0.0/10, shared address space
+            || (o[0] == 100 && (o[1] & 0xc0) == 64)
+    }
+    match u.host() {
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d == "localhost" || d.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => v4(ip),
+        Some(url::Host::Ipv6(ip)) => {
+            let first = ip.segments()[0];
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (first & 0xfe00) == 0xfc00 // unique local
+                || (first & 0xffc0) == 0xfe80 // link-local
+                || ip.to_ipv4_mapped().is_some_and(v4)
+        }
+        None => true,
+    }
+}
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -271,6 +338,74 @@ pub(crate) mod tests {
         let dead = Url::parse("http://127.0.0.1:1/").unwrap();
         assert!(door.get(&dead, Purpose::UpdateCheck).await.is_err());
         assert_eq!(door.active(), 0);
+    }
+
+    #[test]
+    fn redirects_never_downgrade_or_turn_inward() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        let hf = u("https://huggingface.co/a/resolve/x/m.gguf");
+        assert!(hop_allowed(&hf, &hf, &u("https://cdn-lfs.hf.co/m.gguf")).is_ok());
+        assert_eq!(
+            hop_allowed(&hf, &hf, &u("http://cdn-lfs.hf.co/m.gguf")),
+            Err("https to plain http")
+        );
+        for inward in [
+            "https://127.0.0.1:8080/x",
+            "https://localhost/x",
+            "https://api.localhost/x",
+            "https://10.0.0.5/x",
+            "https://172.16.3.4/x",
+            "https://192.168.1.1/x",
+            "https://169.254.169.254/latest/meta-data",
+            "https://0.0.0.0/x",
+            "https://[::1]/x",
+            "https://[fd00::1]/x",
+            "https://[fe80::1]/x",
+            "https://[::ffff:127.0.0.1]/x",
+        ] {
+            assert!(hop_allowed(&hf, &hf, &u(inward)).is_err(), "{inward}");
+        }
+        assert!(hop_allowed(&hf, &hf, &u("ftp://example.com/x")).is_err());
+        // Plain http to http on public hosts is not a downgrade.
+        let plain = u("http://example.com/x");
+        assert!(hop_allowed(&plain, &plain, &u("http://example.org/x")).is_ok());
+        // A request that started on this computer may stay there.
+        let local = u("http://127.0.0.1:5000/start");
+        assert!(hop_allowed(&local, &local, &u("http://localhost:5001/file")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_refused_redirect_is_logged_and_plain() {
+        let (_d, store, door) = door();
+        let a = MockServer::start_async().await;
+        a.mock_async(|when, then| {
+            when.method(GET).path("/start");
+            then.status(302)
+                .header("location", "ftp://example.com/m.gguf");
+        })
+        .await;
+        let url = Url::parse(&a.url("/start")).unwrap();
+        let err = door.get(&url, Purpose::ModelDownload).await.unwrap_err();
+        let AppError::Network(m) = &err else {
+            panic!("expected Network, got {err:?}");
+        };
+        assert!(m.contains("will not follow"), "{m}");
+        assert!(!m.contains("ftp") && !m.contains("example.com"), "{m}");
+        // The redirect itself is in the network log; nothing was fetched after it.
+        let rows = network_log::list(&store, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, 302);
+        assert_eq!(door.active(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_host_is_named_without_the_raw_error() {
+        let (_d, _s, door) = door();
+        let url = Url::parse("http://127.0.0.1:1/secret/path?q=1").unwrap();
+        let err = door.get(&url, Purpose::UpdateCheck).await.unwrap_err();
+        let m = err.to_string();
+        assert!(m.contains("127.0.0.1") && m.contains("try again"), "{m}");
+        assert!(!m.contains("secret") && !m.contains('('), "{m}");
     }
 
     #[tokio::test]

@@ -75,8 +75,9 @@ test("a request that never connected says so, and a failed load says what to do"
 
   vi.mocked(commands.networkLog).mockRejectedValueOnce({
     kind: "database",
-    message: "The notebook database could not be opened or written: busy",
+    message:
+      "Your notebook could not be read or saved just now. Try again in a moment. If it keeps happening, close the app and open it again.",
   });
   render(<NetworkLog now={NOW} />);
-  expect(await screen.findByRole("alert")).toHaveTextContent(/could not be opened/);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/could not be read or saved/);
 });

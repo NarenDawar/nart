@@ -86,7 +86,7 @@ export function Calibrate({ onDone }: { onDone: () => void }) {
         <p className="calibrate__state" role="status">
           <span className="calibrate__pulse" aria-hidden="true" />
           {phase === "loading"
-            ? "Loading the model. The first time can take up to a minute."
+            ? "Loading the model. This usually takes under a minute, but on some PCs it takes a few minutes. You can skip this check."
             : "Writing a few lines to time them."}
         </p>
       )}

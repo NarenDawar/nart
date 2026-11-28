@@ -152,10 +152,7 @@ pub fn start_dev_model(app: &AppHandle) {
         let state = app.state::<AppState>();
         match Supervisor::start(&app, &path, ctx, DEFAULT_GPU_LAYERS).await {
             Ok(sup) => {
-                state.set_supervisor(Some(Arc::new(sup)));
-                state
-                    .engine_slot
-                    .set(EnginePhase::Ready { cpu_only: false });
+                crate::commands::first_run::install_engine(&app, sup, false);
                 eprintln!("dev: model ready");
             }
             Err(e) => {

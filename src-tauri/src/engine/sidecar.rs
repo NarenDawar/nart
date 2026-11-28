@@ -123,6 +123,12 @@ pub fn server_args(model: &Path, ctx: u32, gpu_layers: i32, port: u16) -> Vec<St
         ENGINE_HOST.into(),
         "--port".into(),
         port.to_string(),
+        // One slot holding the whole `-c` context. The b12329 default is
+        // `-np -1` (auto: several slots sharing one unified cache), which lets
+        // a title or condense request eat into the room a reply was sized for.
+        // `LlamaEngine` sends one generation at a time to match.
+        "-np".into(),
+        "1".into(),
         "--jinja".into(),
         "--no-webui".into(),
     ]
@@ -250,6 +256,13 @@ impl Launcher for ServerLauncher {
             push_log(log, format!("engine spawn failed: {e}"));
             spawn_error(&e)
         })?;
+        // Dies with the app, even if the app itself is killed.
+        #[cfg(windows)]
+        if let Some(h) = child.raw_handle()
+            && let Err(e) = super::job::tie_to_app(h)
+        {
+            push_log(log, format!("engine could not be tied to the app: {e}"));
+        }
         let pipes: [Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>; 2] = [
             child.stdout.take().map(|s| Box::new(s) as _),
             child.stderr.take().map(|s| Box::new(s) as _),
@@ -312,12 +325,16 @@ struct Shared {
     launcher: Arc<dyn Launcher>,
     inner: Mutex<Inner>,
     stop: CancellationToken,
+    /// Cancelled once the watcher gives up for good (never by `stop()`).
+    gave_up: CancellationToken,
+    /// The give-up came from a silent death (antivirus).
+    gave_up_silent: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
     /// Stores a new child unless stopped; a child spawned after `stop()` is killed.
     fn install(&self, mut proc: Box<dyn Proc>) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.stopped {
             proc.kill();
             return false;
@@ -330,7 +347,7 @@ impl Shared {
 
     /// Sets the engine state unless stopped.
     fn set_state_live(&self, s: EngineState) -> bool {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.stopped {
             return false;
         }
@@ -339,7 +356,13 @@ impl Shared {
     }
 
     fn kill_child(&self) {
-        if let Some(mut c) = self.inner.lock().unwrap().child.take() {
+        if let Some(mut c) = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .child
+            .take()
+        {
             c.kill();
         }
     }
@@ -347,7 +370,7 @@ impl Shared {
     /// `Some(status)` if the current child has exited (or there is none).
     /// `None` while it runs or once stopped.
     fn child_exited(&self) -> Option<String> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.stopped {
             return None;
         }
@@ -358,22 +381,23 @@ impl Shared {
     }
 
     fn child_had_output(&self) -> bool {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.child.as_ref().is_none_or(|c| c.had_output())
     }
 
-    fn stop(&self) {
-        let mut g = self.inner.lock().unwrap();
+    /// Stops for good and returns the killed child, if there was one.
+    fn stop(&self) -> Option<Box<dyn Proc>> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.stopped = true;
         self.stop.cancel();
         self.engine.set_state(EngineState::Unavailable);
-        if let Some(mut c) = g.child.take() {
-            c.kill();
-        }
+        let mut c = g.child.take()?;
+        c.kill();
+        Some(c)
     }
 
     fn give_up(&self) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.engine.set_state(EngineState::Unavailable);
         if let Some(mut c) = g.child.take() {
             c.kill();
@@ -514,6 +538,8 @@ impl Supervisor {
                 stopped: false,
             }),
             stop: CancellationToken::new(),
+            gave_up: CancellationToken::new(),
+            gave_up_silent: std::sync::atomic::AtomicBool::new(false),
         });
         let mut retried = false;
         loop {
@@ -552,12 +578,54 @@ impl Supervisor {
         self.shared.stop();
     }
 
+    /// `stop`, then waits up to `within` for the killed server to exit, so
+    /// its memory and its file are released before the app goes away.
+    /// Returns false if it was still running when the time was up.
+    pub fn stop_and_wait(&self, within: Duration) -> bool {
+        let Some(mut child) = self.shared.stop() else {
+            return true;
+        };
+        let deadline = Instant::now() + within;
+        loop {
+            if child.exit_status().is_some() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Resolves once the watcher has given up restarting the server (true),
+    /// or once the supervisor was stopped (false).
+    pub async fn gave_up_or_stopped(&self) -> bool {
+        tokio::select! {
+            biased;
+            _ = self.shared.gave_up.cancelled() => true,
+            _ = self.shared.stop.cancelled() => false,
+        }
+    }
+
+    /// Why the watcher gave up, as the error to show.
+    pub fn give_up_error(&self) -> AppError {
+        if self
+            .shared
+            .gave_up_silent
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            AppError::EngineBlocked(msg_engine_silent())
+        } else {
+            AppError::EngineUnavailable(MSG_GAVE_UP.into())
+        }
+    }
+
     /// Process id of the running server, if any.
     pub fn child_pid(&self) -> Option<u32> {
         self.shared
             .inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .child
             .as_ref()
             .and_then(|c| c.pid())
@@ -571,7 +639,7 @@ impl Supervisor {
 
 impl Drop for Supervisor {
     fn drop(&mut self) {
-        self.stop();
+        self.shared.stop();
     }
 }
 
@@ -584,6 +652,15 @@ async fn watch(shared: Arc<Shared>) {
             _ = shared.stop.cancelled() => return,
             _ = tokio::time::sleep(WATCH_EVERY) => {}
         }
+        if shared.engine.take_hang() {
+            // A reply went silent while it was the only request: the server
+            // is alive but stuck. Kill it; the check below restarts it.
+            push_log(
+                shared.engine.log(),
+                "engine stopped answering; restarting it",
+            );
+            shared.kill_child();
+        }
         let Some(status) = shared.child_exited() else {
             continue;
         };
@@ -595,6 +672,8 @@ async fn watch(shared: Arc<Shared>) {
         while !give_up {
             match launch_once(&shared).await {
                 Ok(()) => {
+                    // A hang reported against the old server is history.
+                    shared.engine.take_hang();
                     // Re-checks the stop flag under the lock.
                     if !shared.set_state_live(EngineState::Ready) {
                         shared.kill_child();
@@ -611,19 +690,25 @@ async fn watch(shared: Arc<Shared>) {
                     give_up = policy.launch_failed();
                 }
                 // Stopped from outside: relaunching would trigger it again.
-                Err(LaunchFail::Silent) => give_up = true,
+                Err(LaunchFail::Silent) => {
+                    shared
+                        .gave_up_silent
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    give_up = true;
+                }
             }
         }
         if give_up {
             push_log(shared.engine.log(), "engine kept failing; giving up");
             shared.give_up();
+            shared.gave_up.cancel();
             return;
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::engine::Engine;
     use std::collections::VecDeque;
@@ -1057,5 +1142,124 @@ mod tests {
         assert!(l.proc(1).killed.load(Ordering::SeqCst));
         assert_eq!(l.count(), 2);
         assert!(sup.child_pid().is_none());
+    }
+
+    #[test]
+    fn server_args_ask_for_one_slot() {
+        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234);
+        assert!(a.windows(2).any(|w| w == ["-np", "1"]), "{a:?}");
+    }
+
+    /// A reply that went silent on a live server: the watcher kills the
+    /// stuck server and starts a new one.
+    #[tokio::test]
+    async fn a_reported_hang_restarts_the_server() {
+        let l = FakeLauncher::new(&[Plan::Healthy, Plan::Healthy]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        sup.engine().report_hang();
+        wait_for("restart", || {
+            l.count() == 2 && sup.engine().state() == EngineState::Ready
+        })
+        .await;
+        assert!(l.proc(0).killed.load(Ordering::SeqCst));
+        assert!(!l.proc(1).killed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn giving_up_is_announced_with_its_reason() {
+        let l = FakeLauncher::new(&[Plan::Healthy, Plan::ExitBeforeReady, Plan::ExitBeforeReady]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        l.crash_latest();
+        let gave_up = tokio::time::timeout(Duration::from_secs(10), sup.gave_up_or_stopped())
+            .await
+            .unwrap();
+        assert!(gave_up);
+        assert!(matches!(sup.give_up_error(), AppError::EngineUnavailable(m) if m == MSG_GAVE_UP));
+
+        // A silent death (antivirus) names antivirus.
+        let l = FakeLauncher::new(&[Plan::Healthy, Plan::SilentExit]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        l.crash_latest();
+        assert!(sup.gave_up_or_stopped().await);
+        assert!(matches!(sup.give_up_error(), AppError::EngineBlocked(_)));
+    }
+
+    #[tokio::test]
+    async fn stopping_is_not_giving_up() {
+        let l = FakeLauncher::new(&[Plan::Healthy]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        assert!(sup.stop_and_wait(Duration::from_secs(1)));
+        assert!(l.proc(0).killed.load(Ordering::SeqCst));
+        assert!(!sup.gave_up_or_stopped().await);
+        // Nothing left to stop.
+        assert!(sup.stop_and_wait(Duration::from_millis(10)));
+    }
+
+    /// Spawns a real sleeping helper (ping on the loopback address for about
+    /// a minute) in place of llama-server.
+    #[cfg(windows)]
+    struct SleeperLauncher;
+
+    #[cfg(windows)]
+    #[async_trait]
+    impl Launcher for SleeperLauncher {
+        fn spawn(&self, _port: u16, _log: &DiagLog) -> Result<Box<dyn Proc>> {
+            let child = Command::new("ping")
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()?;
+            Ok(Box::new(child))
+        }
+        async fn healthy(&self, _engine: &LlamaEngine) -> bool {
+            true
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stop_and_wait_ends_a_real_child_process() {
+        let sup = Supervisor::start_with_launcher(Arc::new(SleeperLauncher), engine())
+            .await
+            .unwrap();
+        let pid = sup.child_pid().unwrap();
+        assert!(sup.stop_and_wait(Duration::from_secs(5)));
+        assert!(sup.child_pid().is_none());
+        // The process is gone: Windows no longer lists it.
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        let listed = String::from_utf8_lossy(&out.stdout);
+        assert!(!listed.contains(&pid.to_string()), "{listed}");
+    }
+
+    /// A started supervisor on a fake server, and a check that its process
+    /// was killed. For tests elsewhere in the crate.
+    pub(crate) async fn running_supervisor() -> (Supervisor, impl Fn() -> bool) {
+        let l = FakeLauncher::new(&[Plan::Healthy]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        (sup, move || l.proc(0).killed.load(Ordering::SeqCst))
+    }
+
+    /// A started supervisor whose server dies for good once `crash` is
+    /// called (every restart fails). For tests elsewhere in the crate.
+    pub(crate) async fn supervisor_that_will_give_up() -> (Supervisor, impl Fn()) {
+        let l = FakeLauncher::new(&[Plan::Healthy, Plan::ExitBeforeReady, Plan::ExitBeforeReady]);
+        let sup = Supervisor::start_with_launcher(l.clone(), engine())
+            .await
+            .unwrap();
+        (sup, move || l.crash_latest())
     }
 }

@@ -92,3 +92,11 @@ test("when the notebook stays, it is remounted with a fresh page list", async ()
   });
   expect(screen.queryByText(/could not be removed/)).not.toBeInTheDocument();
 });
+
+test("a notebook whose key does not match goes to the recovery screen", async () => {
+  vi.mocked(commands.appStatus).mockResolvedValue({ kind: "wrong_key", message: null });
+  render(<App />);
+  expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(/unlock/i);
+  expect(screen.getByText(/doesn.t match this notebook/i)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Start fresh" })).toBeInTheDocument();
+});

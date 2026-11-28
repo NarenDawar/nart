@@ -28,6 +28,9 @@ pub const MSG_NO_MODEL: &str = "No model is running yet. Choose a model, then tr
 /// Shown when a chat command runs while the model is still loading.
 pub const MSG_LOADING: &str = "The model is still loading. Try again in a moment.";
 
+/// Shown when a command needs the notebook while it is still locked.
+pub const MSG_LOCKED: &str = "Your notebook is still locked. Close the app and open it again.";
+
 /// How opening the database at launch went.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum OpenState {
@@ -37,6 +40,9 @@ pub enum OpenState {
     Opened,
     /// The database exists but its key is gone. Nothing was touched.
     KeyMissing,
+    /// The database exists but the stored key does not unlock it (a data
+    /// folder copied from another PC, or a damaged file). Nothing was touched.
+    WrongKey,
     /// Opening failed for another reason. The message is for people.
     Failed(String),
 }
@@ -89,15 +95,17 @@ impl AppState {
     }
 
     pub fn store(&self) -> Result<Arc<Store>> {
-        self.store.get().cloned().ok_or_else(|| {
-            AppError::Database("it is locked until its key is found. Restart the app.".into())
-        })
+        self.store
+            .get()
+            .cloned()
+            .ok_or_else(|| AppError::Failed(MSG_LOCKED.into()))
     }
 
     pub fn door(&self) -> Result<Arc<NetDoor>> {
-        self.door.get().cloned().ok_or_else(|| {
-            AppError::Database("it is locked until its key is found. Restart the app.".into())
-        })
+        self.door
+            .get()
+            .cloned()
+            .ok_or_else(|| AppError::Failed(MSG_LOCKED.into()))
     }
 
     pub fn open_state(&self) -> OpenState {
@@ -118,10 +126,11 @@ impl AppState {
     }
 
     pub fn data_dir(&self) -> Result<&Path> {
-        self.data_dir
-            .get()
-            .map(PathBuf::as_path)
-            .ok_or_else(|| AppError::Io("the app's data folder could not be found".into()))
+        self.data_dir.get().map(PathBuf::as_path).ok_or_else(|| {
+            AppError::Failed(
+                "The app's data folder could not be found. Close the app and open it again.".into(),
+            )
+        })
     }
 
     pub fn keys(&self) -> Result<SharedKeys> {
@@ -148,6 +157,10 @@ impl AppState {
                 }
             }
             Ok(store::OpenOutcome::KeyMissing) => self.set_open_state(OpenState::KeyMissing),
+            Ok(store::OpenOutcome::WrongKey) => {
+                eprintln!("database could not be opened: the stored key does not unlock it");
+                self.set_open_state(OpenState::WrongKey);
+            }
             Err(e) => {
                 eprintln!("database could not be opened: {e}");
                 self.set_open_state(OpenState::Failed(e.to_string()));
@@ -171,6 +184,17 @@ impl AppState {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .take()
+    }
+
+    /// Removes `sup` if it is still the running engine's supervisor (a newer
+    /// one is left alone). Returns whether it was.
+    pub fn retire_supervisor(&self, sup: &Arc<Supervisor>) -> bool {
+        let mut g = self.supervisor.write().unwrap_or_else(|e| e.into_inner());
+        if g.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, sup)) {
+            *g = None;
+            return true;
+        }
+        false
     }
 
     /// The running engine, or `EngineUnavailable` saying why there is none.
@@ -265,6 +289,22 @@ fn open_store(app: &tauri::App, state: &AppState) {
     state.try_open();
 }
 
+/// How long closing the app waits for the engine to exit after killing it.
+const ENGINE_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Stops the model engine and waits briefly for it to exit. Runs when the
+/// app closes: `tauri::App::run` ends the process without dropping the app
+/// state, so nothing else would stop it. Returns whether there was one.
+pub fn shutdown_engine(state: &AppState) -> bool {
+    let Some(sup) = state.take_supervisor() else {
+        return false;
+    };
+    if !sup.stop_and_wait(ENGINE_EXIT_WAIT) {
+        eprintln!("the engine did not exit in time; Windows ends it with the app");
+    }
+    true
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = specta_builder();
@@ -297,8 +337,17 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            use tauri::Manager;
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                shutdown_engine(&app.state::<AppState>());
+            }
+        });
 }
 
 #[cfg(test)]
@@ -338,10 +387,28 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn closing_the_app_stops_the_engine() {
+        let s = AppState::default();
+        assert!(!shutdown_engine(&s));
+        let (sup, proc_killed) = engine::sidecar::tests::running_supervisor().await;
+        let sup = Arc::new(sup);
+        s.set_supervisor(Some(sup.clone()));
+        assert!(shutdown_engine(&s));
+        assert!(proc_killed());
+        assert_eq!(
+            sup.engine().state(),
+            engine::llama::EngineState::Unavailable
+        );
+        assert!(s.engine().is_err());
+        // A second exit event finds nothing left to stop.
+        assert!(!shutdown_engine(&s));
+    }
+
     #[test]
     fn engine_is_unavailable_until_a_model_starts() {
         let s = AppState::default();
         assert!(matches!(s.engine(), Err(AppError::EngineUnavailable(m)) if m == MSG_NO_MODEL));
-        assert!(matches!(s.store(), Err(AppError::Database(_))));
+        assert!(matches!(s.store(), Err(AppError::Failed(m)) if m == MSG_LOCKED));
     }
 }

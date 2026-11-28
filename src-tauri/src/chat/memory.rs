@@ -75,11 +75,12 @@ pub fn check(usage: &MemoryUsage, next_input_tokens: u32) -> MemoryState {
     let available = usage.usable().saturating_sub(usage.used);
     if next_input_tokens > available {
         // Only a message bigger than the whole window can never fit. Anything
-        // smaller fits once older turns are condensed.
+        // smaller fits once older turns are condensed. `available` is then the
+        // most a page can ever hold (ruling R18), not what is free right now.
         if next_input_tokens > usage.usable() {
             return MemoryState::TooBig {
                 needed: next_input_tokens,
-                available,
+                available: usage.usable(),
             };
         }
         return MemoryState::NeedsCondense;
@@ -467,7 +468,8 @@ mod tests {
             check(&usage(100, 2024, 1024), 5000),
             MemoryState::TooBig {
                 needed: 5000,
-                available: 900
+                // The most the page can hold, not the 900 free right now.
+                available: 1000
             }
         );
     }
@@ -697,7 +699,7 @@ mod tests {
             check(&usage(2600, 4096, 1024), 3100),
             MemoryState::TooBig {
                 needed: 3100,
-                available: 472
+                available: 3072
             }
         );
     }

@@ -163,5 +163,10 @@ mod tests {
             1
         );
         assert!(c.default_model().size_bytes > c.fallback_model().size_bytes);
+        // Ids pick the model everywhere (settings, downloads): no two alike.
+        let mut ids: Vec<&str> = c.models.iter().map(|m| m.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), c.models.len(), "catalog ids must be unique");
     }
 }

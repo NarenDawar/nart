@@ -12,10 +12,18 @@ import "../conversations/conversations.css";
 const WORD = "RESET";
 
 /**
- * Shown when the database exists but Windows no longer has its key. Nothing
- * is deleted unless the user types RESET and chooses Start fresh.
+ * Shown when the database exists but can't be unlocked: Windows no longer
+ * has its key (`missing`), or the key Windows has doesn't match it
+ * (`wrong_key`, usually a folder copied from another computer). Nothing is
+ * deleted unless the user types RESET and chooses Start fresh.
  */
-export function KeyMissingScreen({ onReset }: { onReset: () => void }) {
+export function KeyMissingScreen({
+  reason = "missing",
+  onReset,
+}: {
+  reason?: "missing" | "wrong_key";
+  onReset: () => void;
+}) {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,19 +47,39 @@ export function KeyMissingScreen({ onReset }: { onReset: () => void }) {
         <h1 id="key-title" className="setup-step__title" tabIndex={-1}>
           {APP_NAME} can&rsquo;t unlock your notebook
         </h1>
-        <p className="setup-step__lead">
-          Your pages are kept in a locked notebook on this computer. Windows holds the key that
-          unlocks it, and that key is gone.
-        </p>
-        <p className="setup-step__body">
-          This can happen after Windows was reset or reinstalled, after a change of user account, or
-          when the {APP_NAME} folder was copied from another computer. Without the key, the old
-          pages can&rsquo;t be read, by {APP_NAME} or by anyone else.
-        </p>
-        <p className="setup-step__body">
-          If you can put things back the way they were, for example by signing in to the Windows
-          account you used before, do that and open {APP_NAME} again. Your pages will be there.
-        </p>
+        {reason === "wrong_key" ? (
+          <>
+            <p className="setup-step__lead">
+              Your pages are kept in a locked notebook on this computer. Windows holds a key for{" "}
+              {APP_NAME}, but that key doesn&rsquo;t match this notebook.
+            </p>
+            <p className="setup-step__body">
+              This usually means the {APP_NAME} folder was copied here from another computer, and
+              its key stayed behind. It can also mean the notebook file was damaged. Without the
+              right key, the old pages can&rsquo;t be read, by {APP_NAME} or by anyone else.
+            </p>
+            <p className="setup-step__body">
+              If the folder came from another computer, your pages are still readable there: open{" "}
+              {APP_NAME} on that computer. Trying again here won&rsquo;t help.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="setup-step__lead">
+              Your pages are kept in a locked notebook on this computer. Windows holds the key that
+              unlocks it, and that key is gone.
+            </p>
+            <p className="setup-step__body">
+              This can happen after Windows was reset or reinstalled, after a change of user
+              account, or when the {APP_NAME} folder was copied from another computer. Without the
+              key, the old pages can&rsquo;t be read, by {APP_NAME} or by anyone else.
+            </p>
+            <p className="setup-step__body">
+              If you can put things back the way they were, for example by signing in to the Windows
+              account you used before, do that and open {APP_NAME} again. Your pages will be there.
+            </p>
+          </>
+        )}
 
         <div className="fresh">
           <h2 className="fresh__title">Start fresh</h2>

@@ -50,6 +50,10 @@ pub enum OpenOutcome {
     /// The database file exists but the credential store has no key for it.
     /// Nothing was created or modified.
     KeyMissing,
+    /// The database file exists and a key is stored, but that key does not
+    /// unlock it (a data folder copied from another PC, or a damaged file).
+    /// Nothing was created or modified.
+    WrongKey,
 }
 
 fn db_path(dir: &Path) -> PathBuf {
@@ -81,24 +85,38 @@ impl Store {
                 }
             }
         };
-        let conn = Self::open_connection(&path, &key)?;
+        let Some(conn) = Self::open_keyed(&path, &key)? else {
+            return Ok(OpenOutcome::WrongKey);
+        };
         Ok(OpenOutcome::Opened(Store {
             conn: Mutex::new(conn),
         }))
     }
 
     fn open_connection(path: &Path, key: &DbKey) -> Result<Connection> {
+        Self::open_keyed(path, key)?.ok_or_else(|| {
+            AppError::Database("the database could not be unlocked with the stored key".into())
+        })
+    }
+
+    /// Opens the database with `key`. `None` when the key does not unlock
+    /// it; any other failure (the file is busy, a disk error) is an error.
+    fn open_keyed(path: &Path, key: &DbKey) -> Result<Option<Connection>> {
         let mut conn = Connection::open(path)?;
         conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))?;
-        // Reading the schema fails here if the key is wrong.
-        conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        // Reading the schema fails here with "not a database" if the key is
+        // wrong (SQLCipher cannot tell a wrong key from a damaged file).
+        match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
             r.get::<_, i64>(0)
-        })
-        .map_err(|e| {
-            AppError::Database(format!(
-                "the database could not be unlocked with the stored key ({e})"
-            ))
-        })?;
+        }) {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::NotADatabase =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        }
         conn.execute_batch(
             "PRAGMA cipher_memory_security = ON;
              PRAGMA secure_delete = ON;
@@ -110,11 +128,21 @@ impl Store {
             "UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'",
             [],
         )?;
-        Ok(conn)
+        Ok(Some(conn))
     }
 
     pub fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Rebuilds the file without its free pages and empties the write-ahead
+    /// log, so deleted text does not linger in unused space (spec 6.6,
+    /// with `secure_delete`). Holds the connection for as long as it takes,
+    /// so call it off the interface thread.
+    pub fn vacuum(&self) -> Result<()> {
+        self.conn()
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
     }
 
     /// Delete everything this store holds and start over with an empty
@@ -194,6 +222,7 @@ pub(crate) mod testutil {
         match Store::open_or_create(dir, keys).unwrap() {
             OpenOutcome::Opened(s) => s,
             OpenOutcome::KeyMissing => panic!("key missing"),
+            OpenOutcome::WrongKey => panic!("wrong key"),
         }
     }
 
@@ -267,8 +296,8 @@ mod tests {
         drop(open(d.path(), &k));
         let size = std::fs::metadata(d.path().join(DB_FILE)).unwrap().len();
         k.store(&DbKey::generate().unwrap()).unwrap();
-        let err = Store::open_or_create(d.path(), &k).unwrap_err();
-        assert!(matches!(err, AppError::Database(_)));
+        let out = Store::open_or_create(d.path(), &k).unwrap();
+        assert!(matches!(out, OpenOutcome::WrongKey));
         assert_eq!(
             std::fs::metadata(d.path().join(DB_FILE)).unwrap().len(),
             size
@@ -295,6 +324,26 @@ mod tests {
             .query_row("PRAGMA secure_delete", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, 1);
+    }
+
+    #[test]
+    fn vacuum_leaves_no_free_pages_and_keeps_the_data() {
+        let (_d, _k, s) = fresh();
+        let keep = create_conversation(&s, "keep", None).unwrap();
+        insert_message(&s, NewMessage::user(keep, None, "kept")).unwrap();
+        let gone = create_conversation(&s, "gone", None).unwrap();
+        let big = "x".repeat(200_000);
+        insert_message(&s, NewMessage::user(gone, None, &big)).unwrap();
+        delete_conversation(&s, gone).unwrap();
+        let free = |s: &Store| -> i64 {
+            s.conn()
+                .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert!(free(&s) > 0);
+        s.vacuum().unwrap();
+        assert_eq!(free(&s), 0);
+        assert_eq!(list_conversations(&s, None).unwrap().len(), 1);
     }
 
     #[test]

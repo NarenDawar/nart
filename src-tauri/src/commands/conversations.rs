@@ -76,7 +76,16 @@ pub fn delete_conversation(
     state: State<'_, AppState>,
     conversation_id: ConversationId,
 ) -> Result<()> {
-    delete(&*state.store()?, &state.active_streams, conversation_id)
+    let store = state.store()?;
+    delete(&store, &state.active_streams, conversation_id)?;
+    // Squeeze the deleted text out of the file, in the background: the
+    // page is already gone from the list.
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = store.vacuum() {
+            eprintln!("vacuum after deleting a page failed: {e}");
+        }
+    });
+    Ok(())
 }
 
 #[cfg(test)]

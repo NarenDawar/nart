@@ -3,11 +3,14 @@
 //! - `calibrate` times a short reply to measure speed on this PC.
 //! - `context` picks the context size for this PC.
 //! - `sidecar` starts llama-server on 127.0.0.1 and restarts it if it dies.
+//! - `job` (Windows) ties the server to the app's lifetime.
 //! - `llama` talks to the running server (localhost only).
 //! - `FakeEngine` is a scripted stand-in for tests.
 
 pub mod calibrate;
 pub mod context;
+#[cfg(windows)]
+pub mod job;
 pub mod llama;
 pub mod sidecar;
 

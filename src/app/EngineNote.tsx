@@ -2,10 +2,18 @@ import { useEffect, useState } from "react";
 import { commands, type EngineStatus } from "../ipc/bindings";
 import "../features/first-run/firstRun.css";
 
+/** How often the note asks again while the model loads, and otherwise. */
+const LOADING_POLL_MS = 1000;
+const IDLE_POLL_MS = 3000;
+
 /**
  * One short line in the top bar about the model engine: loading, running on
  * the processor, or could not start (with Try again). Nothing when it is
  * simply ready. The full reason also shows when a message is sent.
+ *
+ * It keeps asking the whole time: a ready engine can stop for good later
+ * (it crashed and could not be restarted), and the note must then offer
+ * Try again.
  */
 export function EngineNote() {
   const [status, setStatus] = useState<EngineStatus | null>(null);
@@ -18,11 +26,11 @@ export function EngineNote() {
         (s) => {
           if (stop) return;
           setStatus(s);
-          // Keep watching while it loads; a failure or ready state is final
-          // until the user acts.
-          if (s.phase === "starting") timer = setTimeout(tick, 1000);
+          timer = setTimeout(tick, s.phase === "starting" ? LOADING_POLL_MS : IDLE_POLL_MS);
         },
-        () => undefined,
+        () => {
+          if (!stop) timer = setTimeout(tick, IDLE_POLL_MS);
+        },
       );
     };
     tick();
@@ -50,7 +58,7 @@ export function EngineNote() {
       return (
         <p className="engine-note" data-tone="problem" role="status" title={status.message ?? ""}>
           <span>
-            {status.blocked ? "Antivirus may have blocked the model" : "The model could not start"}
+            {status.blocked ? "Antivirus may have blocked the model" : "The model is not running"}
           </span>
           <button
             type="button"
@@ -58,13 +66,6 @@ export function EngineNote() {
             onClick={() => {
               void commands.retryEngine().then(() => {
                 setStatus({ ...status, phase: "starting", message: null });
-                const poll = () => {
-                  void commands.engineStatus().then((s) => {
-                    setStatus(s);
-                    if (s.phase === "starting") setTimeout(poll, 1000);
-                  });
-                };
-                setTimeout(poll, 500);
               });
             }}
           >

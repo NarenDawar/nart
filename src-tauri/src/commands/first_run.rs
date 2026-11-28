@@ -46,6 +46,9 @@ const DISK_MARGIN: u64 = 64 * 1024 * 1024;
 pub enum AppStatusKind {
     /// The database exists but its key is gone: show the recovery screen.
     KeyMissing,
+    /// The database exists but the stored key does not unlock it: show the
+    /// recovery screen, saying the key does not match.
+    WrongKey,
     /// No model is installed yet: show first run.
     NeedsSetup,
     /// A default model is installed (or the dev hook is set): show the chat.
@@ -86,6 +89,7 @@ pub fn status(state: &AppState) -> AppStatus {
     };
     match state.open_state() {
         OpenState::KeyMissing => plain(AppStatusKind::KeyMissing),
+        OpenState::WrongKey => plain(AppStatusKind::WrongKey),
         // The raw reason is in the log (see `AppState::try_open`), not here.
         OpenState::Failed(_) => AppStatus {
             kind: AppStatusKind::CannotOpen,
@@ -602,13 +606,39 @@ pub fn start_engine<R: Runtime>(app: AppHandle<R>) {
         }
         .await;
         match r {
-            Ok((sup, cpu_only)) => {
-                state.set_supervisor(Some(Arc::new(sup)));
-                state.engine_slot.set(EnginePhase::Ready { cpu_only });
-            }
+            Ok((sup, cpu_only)) => install_engine(&app, sup, cpu_only),
             Err(e) => state.engine_slot.set(EnginePhase::failed(&e)),
         }
     });
+}
+
+/// Makes a started engine the running one and watches it: if its
+/// supervisor later gives up restarting it, the phase turns `Failed`.
+pub fn install_engine<R: Runtime>(app: &AppHandle<R>, sup: Supervisor, cpu_only: bool) {
+    let sup = Arc::new(sup);
+    let state = app.state::<AppState>();
+    state.set_supervisor(Some(sup.clone()));
+    state.engine_slot.set(EnginePhase::Ready { cpu_only });
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        follow_give_up(&app.state::<AppState>(), sup).await;
+    });
+}
+
+/// Waits until `sup` gives up (or is stopped). After a give-up the dead
+/// supervisor is taken out and the phase turns `Failed` with the reason, so
+/// the top bar shows "Try again" and `retry_engine` really starts a new one.
+/// A supervisor that was already replaced changes nothing.
+pub async fn follow_give_up(state: &AppState, sup: Arc<Supervisor>) {
+    if !sup.gave_up_or_stopped().await {
+        return;
+    }
+    if state.retire_supervisor(&sup) {
+        sup.stop();
+        state
+            .engine_slot
+            .set(EnginePhase::failed(&sup.give_up_error()));
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
@@ -784,8 +814,9 @@ pub fn start_fresh(dir: &Path, keys: &dyn KeySource, catalog: &Catalog) -> Resul
             reregister_models(&s, &dir.join("models"), catalog)?;
             Ok(s)
         }
-        OpenOutcome::KeyMissing => Err(AppError::Database(
-            "a new notebook could not be created. Restart the app and try again.".into(),
+        OpenOutcome::KeyMissing | OpenOutcome::WrongKey => Err(AppError::Failed(
+            "A new notebook could not be created. Close the app, open it again and try again."
+                .into(),
         )),
     }
 }
@@ -793,7 +824,8 @@ pub fn start_fresh(dir: &Path, keys: &dyn KeySource, catalog: &Catalog) -> Resul
 /// Shown when the locked notebook could not be replaced.
 pub const MSG_RESET_FAILED: &str = "The locked notebook could not be deleted. Close every other window of the app, then try again.";
 
-/// "Start fresh" on the key-missing screen. `confirmation` must be RESET.
+/// "Start fresh" on the recovery screen (the key is missing or does not
+/// match). `confirmation` must be RESET.
 /// Downloaded models are kept.
 #[tauri::command]
 #[specta::specta]
@@ -807,7 +839,10 @@ pub fn reset_after_key_loss(
             "Type {RESET_WORD} to confirm, then try again."
         )));
     }
-    if state.open_state() != OpenState::KeyMissing {
+    if !matches!(
+        state.open_state(),
+        OpenState::KeyMissing | OpenState::WrongKey
+    ) {
         return Err(AppError::Invalid(
             "Your notebook opened normally, so there is nothing to reset.".into(),
         ));
@@ -817,7 +852,7 @@ pub fn reset_after_key_loss(
     let store = start_fresh(&dir, &*keys, &catalog::load()).map_err(|e| {
         // The detail is for the log; the screen gets plain words.
         eprintln!("start fresh failed: {e}");
-        AppError::Io(MSG_RESET_FAILED.into())
+        AppError::Failed(MSG_RESET_FAILED.into())
     })?;
     state.set_store(Arc::new(store))?;
     crate::commands::privacy::ensure_net_forwarder(&app, &state);
@@ -971,6 +1006,31 @@ mod tests {
         assert!(m.contains("Try again"), "{m}");
         assert!(!m.contains("Error code") && !m.contains("database") && !m.contains('('));
         assert!(!m.contains("restart the computer"), "{m}");
+    }
+
+    /// A data folder copied from another PC: a key exists here but does not
+    /// unlock the file. The recovery screen shows (never "try again"
+    /// forever), and starting fresh works from there.
+    #[test]
+    fn a_key_that_does_not_match_leads_to_the_recovery_screen() {
+        let d = tempfile::tempdir().unwrap();
+        let keys = Arc::new(MemoryKeySource::default());
+        drop(open(d.path(), &*keys));
+        keys.store(&crate::store::key::DbKey::generate().unwrap())
+            .unwrap();
+        let s = AppState::default();
+        s.set_location(d.path().to_path_buf(), keys.clone());
+        s.try_open();
+        assert_eq!(s.open_state(), OpenState::WrongKey);
+        assert_eq!(refresh_status(&s).kind, AppStatusKind::WrongKey);
+        assert!(s.store().is_err());
+
+        let s2 = start_fresh(d.path(), &*keys, &catalog::load()).unwrap();
+        assert!(
+            crate::store::conversations::list_conversations(&s2, None)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1244,6 +1304,43 @@ mod tests {
         assert!(slot.wait_ready(&CancellationToken::new()).await.unwrap());
         let st = engine_status_of(&slot.get());
         assert_eq!(st.message.as_deref(), Some(MSG_CPU_ONLY));
+    }
+
+    #[tokio::test]
+    async fn a_supervisor_that_gives_up_leaves_a_retryable_failure() {
+        let s = AppState::default();
+        let (sup, crash) = crate::engine::sidecar::tests::supervisor_that_will_give_up().await;
+        let sup = Arc::new(sup);
+        s.set_supervisor(Some(sup.clone()));
+        s.engine_slot.set(EnginePhase::Ready { cpu_only: false });
+        crash();
+        tokio::time::timeout(std::time::Duration::from_secs(10), follow_give_up(&s, sup))
+            .await
+            .unwrap();
+        let st = engine_status_of(&s.engine_slot.get());
+        assert_eq!(st.phase, EnginePhaseKind::Failed);
+        assert!(st.message.unwrap().contains("Try again"));
+        // Sending fails with that reason, and Try again starts afresh.
+        assert!(
+            matches!(s.engine(), Err(AppError::EngineUnavailable(m)) if m.contains("could not be restarted"))
+        );
+        assert!(s.engine_slot.begin_start());
+    }
+
+    #[tokio::test]
+    async fn a_replaced_supervisor_giving_up_changes_nothing() {
+        let s = AppState::default();
+        let (old, crash) = crate::engine::sidecar::tests::supervisor_that_will_give_up().await;
+        let (new, _) = crate::engine::sidecar::tests::running_supervisor().await;
+        let old = Arc::new(old);
+        s.set_supervisor(Some(Arc::new(new)));
+        s.engine_slot.set(EnginePhase::Ready { cpu_only: false });
+        crash();
+        tokio::time::timeout(std::time::Duration::from_secs(10), follow_give_up(&s, old))
+            .await
+            .unwrap();
+        assert_eq!(s.engine_slot.get(), EnginePhase::Ready { cpu_only: false });
+        assert!(s.engine().is_ok());
     }
 
     #[test]

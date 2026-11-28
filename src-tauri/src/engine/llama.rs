@@ -46,7 +46,7 @@ const MSG_REPLY_FAILED: &str = "The model could not finish this reply. Try again
 pub(crate) type DiagLog = Arc<Mutex<VecDeque<String>>>;
 
 pub(crate) fn push_log(log: &DiagLog, line: impl Into<String>) {
-    let mut l = log.lock().unwrap();
+    let mut l = log.lock().unwrap_or_else(|e| e.into_inner());
     if l.len() == LOG_LINES {
         l.pop_front();
     }
@@ -74,6 +74,12 @@ pub struct LlamaEngine {
     state: watch::Sender<EngineState>,
     log: DiagLog,
     idle_timeout: Duration,
+    /// One generation at a time: the server has a single slot (`-np 1`), and
+    /// a request queued behind another must not count its wait as silence.
+    generation: tokio::sync::Semaphore,
+    /// Set when the only running reply went silent; the supervisor then
+    /// restarts the stuck server.
+    hung: std::sync::atomic::AtomicBool,
 }
 
 impl LlamaEngine {
@@ -99,7 +105,19 @@ impl LlamaEngine {
             state,
             log: Arc::new(Mutex::new(VecDeque::new())),
             idle_timeout: IDLE_TIMEOUT,
+            generation: tokio::sync::Semaphore::new(1),
+            hung: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Records that the server stopped answering a reply it was writing.
+    pub(crate) fn report_hang(&self) {
+        self.hung.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a hang was reported since the last call (and clears it).
+    pub(crate) fn take_hang(&self) -> bool {
+        self.hung.swap(false, Ordering::SeqCst)
     }
 
     pub fn port(&self) -> u16 {
@@ -112,7 +130,12 @@ impl LlamaEngine {
 
     /// The most recent diagnostic lines: server output and raw server errors.
     pub fn recent_log(&self) -> Vec<String> {
-        self.log.lock().unwrap().iter().cloned().collect()
+        self.log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn log(&self) -> &DiagLog {
@@ -219,6 +242,7 @@ impl LlamaEngine {
             Ok(Err(_)) => return Err(AppError::Engine(MSG_NOT_RESPONDING.into())),
             Err(_) => {
                 push_log(&self.log, "engine sent no response headers in time");
+                self.report_hang();
                 return Err(AppError::Engine(MSG_INTERRUPTED.into()));
             }
         };
@@ -345,6 +369,13 @@ impl Engine for LlamaEngine {
         tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<()> {
+        // Wait for any other generation to finish first. The idle timer only
+        // runs once this request is the one the server is working on.
+        let _turn = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+            p = self.generation.acquire() => p.expect("the generation semaphore is never closed"),
+        };
         let started = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(AppError::Cancelled),
@@ -383,6 +414,7 @@ impl Engine for LlamaEngine {
                 }
                 Err(_) => {
                     push_log(&self.log, "engine reply stream went silent; giving up");
+                    self.report_hang();
                     return self
                         .fail(&tx, &cancel, AppError::Engine(MSG_INTERRUPTED.into()))
                         .await;
@@ -722,6 +754,82 @@ mod tests {
             ]
         );
         assert!(matches!(r, Err(AppError::Engine(_))));
+        // The supervisor is told the server is stuck, once.
+        assert!(e.take_hang());
+        assert!(!e.take_hang());
+    }
+
+    /// A single-slot server: it serves one connection at a time, each a
+    /// reply of `tokens` tokens 100 ms apart, then the next connection.
+    async fn one_slot_server(tokens: usize) -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = l.accept().await else {
+                    return;
+                };
+                let mut buf = [0u8; 8192];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(sse_head().as_bytes()).await;
+                for i in 0..tokens {
+                    let _ = s
+                        .write_all(http_chunk(&chunk(&format!("t{i}"))).as_bytes())
+                        .await;
+                    let _ = s.flush().await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                let done = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices":[{"finish_reason":"stop","delta":{}}]})
+                );
+                let _ = s.write_all(http_chunk(&done).as_bytes()).await;
+                let _ = s.write_all(b"0\r\n\r\n").await;
+                let _ = s.flush().await;
+            }
+        });
+        port
+    }
+
+    /// A title request sent while a reply is being written waits its turn;
+    /// the wait never counts as silence (the idle limit here is 300 ms and
+    /// the reply in front takes about a second).
+    #[tokio::test]
+    async fn a_queued_request_waits_without_timing_out() {
+        let port = one_slot_server(10).await;
+        let e = Arc::new(
+            LlamaEngine::new(port, "k".into(), 4096).with_idle_timeout(Duration::from_millis(300)),
+        );
+        let first = {
+            let e = e.clone();
+            tokio::spawn(async move { collect(&e, CancellationToken::new()).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (second, r2) = collect(&e, CancellationToken::new()).await;
+        let (first, r1) = first.await.unwrap();
+        assert!(r1.is_ok(), "{first:?}");
+        assert!(r2.is_ok(), "{second:?}");
+        assert!(matches!(second.last(), Some(StreamEvent::Done { .. })));
+        assert!(!e.take_hang());
+    }
+
+    #[tokio::test]
+    async fn a_queued_request_can_be_cancelled_while_it_waits() {
+        let port = one_slot_server(30).await;
+        let e = Arc::new(LlamaEngine::new(port, "k".into(), 4096));
+        let first = {
+            let e = e.clone();
+            let c = CancellationToken::new();
+            let c2 = c.clone();
+            (tokio::spawn(async move { collect(&e, c).await }), c2)
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let (_, r) = collect(&e, cancel).await;
+        assert!(matches!(r, Err(AppError::Cancelled)));
+        first.1.cancel();
+        let _ = first.0.await;
     }
 
     #[tokio::test]

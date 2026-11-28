@@ -160,8 +160,9 @@ pub fn ensure_net_forwarder(app: &AppHandle, state: &AppState) {
 
 // --------------------------------------------------------------- export
 
-fn blocking_error(_: impl std::fmt::Display) -> AppError {
-    AppError::Io("The export did not finish. Try again.".into())
+fn blocking_error(e: impl std::fmt::Display) -> AppError {
+    eprintln!("export did not finish: {e}");
+    AppError::Failed("The export did not finish. Try again.".into())
 }
 
 /// Saves one page to the file picked in the save dialog.
@@ -335,6 +336,11 @@ async fn delete_all_within(
                 MSG_MODELS_NOT_LISTED.to_string()
             })
     };
+    // The new file is small; this only makes sure no free pages or old log
+    // remain in it.
+    if let Err(e) = t.store.vacuum() {
+        eprintln!("vacuum after delete all failed: {e}");
+    }
     Ok(DeleteOutcome { notice })
 }
 

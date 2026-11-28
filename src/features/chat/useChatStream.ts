@@ -49,7 +49,7 @@ const nextFrame: (cb: () => void) => void =
  * here and read back once the result is in. Views re-render at most once a
  * frame while tokens stream.
  */
-class StreamStore {
+export class StreamStore {
   private live = new Map<MessageId, LiveReply>();
   private listeners = new Set<StreamListener>();
   private watchers = new Set<() => void>();
@@ -57,13 +57,22 @@ class StreamStore {
   private framePending = false;
   private ready: Promise<void> | null = null;
 
-  /** Resolves once the app is subscribed. Call before any send. */
+  /**
+   * Resolves once the app is subscribed. Call before any send. A failed
+   * subscription is not kept: the next call tries again.
+   */
   start(): Promise<void> {
     this.ready ??= events.chatStream
       .listen((e) => {
         this.receive(e.payload);
       })
-      .then(() => undefined);
+      .then(
+        () => undefined,
+        (e: unknown) => {
+          this.ready = null;
+          throw e;
+        },
+      );
     return this.ready;
   }
 

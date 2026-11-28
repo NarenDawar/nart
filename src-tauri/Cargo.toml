@@ -57,7 +57,12 @@ httpmock = "0.9.0"
 tempfile = "3.27.0"
 
 [target."cfg(windows)".dependencies]
-windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi"] }
+windows = { version = "0.62.2", features = [
+  "Win32_Graphics_Dxgi",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
 
 [features]
 # Exposes test helpers such as engine::FakeEngine to integration tests and later tasks.

@@ -111,6 +111,8 @@ export default function App() {
     switch (status.kind) {
       case "key_missing":
         return <KeyMissingScreen onReset={check} />;
+      case "wrong_key":
+        return <KeyMissingScreen reason="wrong_key" onReset={check} />;
       case "needs_setup":
         return <FirstRun onDone={check} />;
       case "ready":

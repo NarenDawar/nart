@@ -141,12 +141,13 @@ test("a failed save says so and puts the control back", async () => {
   const user = userEvent.setup();
   vi.mocked(commands.updateSettings).mockRejectedValue({
     kind: "database",
-    message: "The notebook database could not be opened or written: busy",
+    message:
+      "Your notebook could not be read or saved just now. Try again in a moment. If it keeps happening, close the app and open it again.",
   });
   render(<Settings onDeleted={() => undefined} />);
   const sw = await screen.findByRole("switch", { name: "Check for updates automatically" });
   await user.click(sw);
-  expect(await screen.findByRole("alert")).toHaveTextContent(/could not be opened/);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/could not be read or saved/);
   expect(sw).not.toBeChecked();
 });
 

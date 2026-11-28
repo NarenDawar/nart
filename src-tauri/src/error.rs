@@ -7,23 +7,40 @@ pub struct AppErrorShape {
     pub message: String,
 }
 
+/// Shown for `AppError::Database`.
+pub const MSG_DATABASE: &str = "Your notebook could not be read or saved just now. Try again in a moment. If it keeps happening, close the app and open it again.";
+/// Shown for `AppError::KeyStore`.
+pub const MSG_KEY_STORE: &str = "Windows would not hand over the key to your notebook just now. Try again in a moment. If it keeps happening, restart the computer.";
+/// Shown for `AppError::Io`.
+pub const MSG_IO: &str = "A file on this computer could not be read or saved. Check that the drive has free space and is not read-only, then try again.";
+/// Shown for `AppError::Data`.
+pub const MSG_DATA: &str =
+    "Part of your notebook could not be read. Try again. If it keeps happening, start a new page.";
+
 /// Error type returned by every Tauri command. Serializes as `{ kind, message }`.
-/// Later tasks add their own variants.
+///
+/// The message is always written for people. `Database`, `KeyStore`, `Io` and
+/// `Data` carry the raw cause (SQLite, keyring or OS text) for the log only:
+/// their message is one fixed plain sentence per kind, and the cause is
+/// written to the log when the error is sent to the window.
 #[derive(Debug, thiserror::Error, specta::Type)]
 #[specta(type = AppErrorShape)]
 pub enum AppError {
-    /// The database could not be read or written (includes a wrong key).
-    #[error("The notebook database could not be opened or written: {0}")]
+    /// The database could not be read or written. The text is the raw cause.
+    #[error("{MSG_DATABASE}")]
     Database(String),
-    /// The operating system credential store refused a request.
-    #[error("The Windows credential store could not be reached: {0}")]
+    /// The operating system credential store refused a request. The text is the raw cause.
+    #[error("{MSG_KEY_STORE}")]
     KeyStore(String),
-    /// A file or folder operation failed.
-    #[error("A file operation failed: {0}")]
+    /// A file or folder operation failed. The text is the raw cause.
+    #[error("{MSG_IO}")]
     Io(String),
-    /// A stored value could not be converted.
-    #[error("Stored data was not in the expected format: {0}")]
+    /// A stored value could not be converted. The text is the raw cause.
+    #[error("{MSG_DATA}")]
     Data(String),
+    /// Something failed and the message, written for people, names the recovery.
+    #[error("{0}")]
+    Failed(String),
     /// A request to the internet failed or the server answered with an error.
     #[error("{0}")]
     Network(String),
@@ -108,6 +125,7 @@ impl AppError {
             AppError::KeyStore(_) => "key_store",
             AppError::Io(_) => "io",
             AppError::Data(_) => "data",
+            AppError::Failed(_) => "failed",
             AppError::Network(_) => "network",
             AppError::ChecksumMismatch => "checksum_mismatch",
             AppError::DiskFull(_) => "disk_full",
@@ -124,6 +142,16 @@ impl AppError {
             AppError::Invalid(_) => "invalid",
         }
     }
+
+    /// The raw cause kept for the log, for the kinds whose message hides it.
+    pub fn log_detail(&self) -> Option<&str> {
+        match self {
+            AppError::Database(d) | AppError::KeyStore(d) | AppError::Io(d) | AppError::Data(d) => {
+                Some(d)
+            }
+            _ => None,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -131,6 +159,9 @@ pub type Result<T> = std::result::Result<T, AppError>;
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
+        if let Some(detail) = self.log_detail() {
+            eprintln!("{} error: {detail}", self.kind());
+        }
         let mut st = s.serialize_struct("AppError", 2)?;
         st.serialize_field("kind", self.kind())?;
         st.serialize_field("message", &self.to_string())?;
@@ -177,5 +208,42 @@ mod tests {
         let v = serde_json::to_value(AppError::NotFound).unwrap();
         assert_eq!(v["kind"], "not_found");
         assert!(v["message"].as_str().unwrap().contains("no longer exists"));
+    }
+
+    /// Raw SQLite, keyring and OS text never reaches the window: each of
+    /// these kinds shows one plain sentence that names a recovery.
+    #[test]
+    fn raw_causes_stay_out_of_the_message() {
+        let raw = [
+            AppError::Database("database is locked".into()),
+            AppError::Database("no such table: conversations".into()),
+            AppError::KeyStore("Element not found. (os error 1168)".into()),
+            AppError::Io("Access is denied. (os error 5)".into()),
+            AppError::Data("invalid type: string, expected bool at line 1".into()),
+            rusqlite::Error::QueryReturnedNoRows.into(),
+            std::io::Error::other("C:\\Users\\x\\secret.txt in use").into(),
+        ];
+        for e in raw {
+            let v = serde_json::to_value(&e).unwrap();
+            let m = v["message"].as_str().unwrap();
+            assert_eq!(m, e.to_string());
+            for bad in [
+                "locked",
+                "no such",
+                "os error",
+                "invalid type",
+                "\\",
+                "rows",
+                ":",
+            ] {
+                assert!(!m.contains(bad), "{m} shows {bad}");
+            }
+            assert!(m.contains("try again") || m.contains("Try again"), "{m}");
+            assert!(e.log_detail().is_some_and(|d| !d.is_empty()));
+        }
+        // A message written for people is shown as it is.
+        let plain = AppError::Failed("The export did not finish. Try again.".into());
+        assert_eq!(plain.to_string(), "The export did not finish. Try again.");
+        assert_eq!(plain.log_detail(), None);
     }
 }

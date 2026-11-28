@@ -85,7 +85,8 @@ export const commands = {
 	/**  Tries to load the default model again after a failure. */
 	retryEngine: (options?: InvokeOptions) => __TAURI_INVOKE<void>("retry_engine", undefined, options),
 	/**
-	 *  "Start fresh" on the key-missing screen. `confirmation` must be RESET.
+	 *  "Start fresh" on the recovery screen (the key is missing or does not
+	 *  match). `confirmation` must be RESET.
 	 *  Downloaded models are kept.
 	 */
 	resetAfterKeyLoss: (confirmation: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset_after_key_loss", { confirmation }, options),
@@ -124,7 +125,11 @@ export const events = {
 /* Types */
 /**
  *  Error type returned by every Tauri command. Serializes as `{ kind, message }`.
- *  Later tasks add their own variants.
+ * 
+ *  The message is always written for people. `Database`, `KeyStore`, `Io` and
+ *  `Data` carry the raw cause (SQLite, keyring or OS text) for the log only:
+ *  their message is one fixed plain sentence per kind, and the cause is
+ *  written to the log when the error is sent to the window.
  */
 export type AppError = {
 	kind: string,
@@ -146,6 +151,11 @@ export type AppStatus = {
 export type AppStatusKind = 
 /**  The database exists but its key is gone: show the recovery screen. */
 "key_missing" | 
+/**
+ *  The database exists but the stored key does not unlock it: show the
+ *  recovery screen, saying the key does not match.
+ */
+"wrong_key" | 
 /**  No model is installed yet: show first run. */
 "needs_setup" | 
 /**  A default model is installed (or the dev hook is set): show the chat. */

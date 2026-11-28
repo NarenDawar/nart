@@ -57,3 +57,19 @@ test("a failed reset says so in plain words and keeps the screen", async () => {
   expect(alert).not.toHaveTextContent(/file operation|in use/);
   expect(onReset).not.toHaveBeenCalled();
 });
+
+test("a key that does not match says so and still offers Start fresh", async () => {
+  const user = userEvent.setup();
+  const onReset = vi.fn();
+  vi.mocked(commands.resetAfterKeyLoss).mockResolvedValue(null);
+  render(<KeyMissingScreen reason="wrong_key" onReset={onReset} />);
+  expect(screen.getByText(/doesn.t match this notebook/i)).toBeInTheDocument();
+  expect(screen.getByText(/copied here from another computer/i)).toBeInTheDocument();
+  // Not the missing-key story, and no endless "try again".
+  expect(screen.queryByText(/that key is gone/i)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /try again/i })).not.toBeInTheDocument();
+  await user.type(screen.getByRole("textbox", { name: /Type RESET/ }), "RESET");
+  await user.click(screen.getByRole("button", { name: "Start fresh" }));
+  expect(commands.resetAfterKeyLoss).toHaveBeenCalledWith("RESET");
+  expect(onReset).toHaveBeenCalled();
+});
