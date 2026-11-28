@@ -258,7 +258,7 @@ remote/kaggle/ nart-remote-engine.ipynb, README.md, connection-code.md   # NEW
 - `EngineRouter::engine_for(conversation) -> Result<Arc<dyn Engine>>` behaves as follows:
   - **Local page, model already loaded:** returns the running engine.
   - **Local page, different model:** stops the supervisor and starts one with that model's file and context. The UI shows "Loading <model>…" through the existing engine note. Only one local model is loaded at a time. A switch waits for streams on other pages, or refuses with plain text if one is writing.
-  - **Remote page:** returns the `RemoteEngine` (Task 10).
+  - **Remote page:** returns the `RemoteEngine`. Until Tasks 10–11 land, a remote `ModelRef` takes the plain "not available" path from Review Focus #4. Task 11 wires in the real engine.
 - `set_page_model(conversation_id, ModelRef::Local(model_id) | ModelRef::Remote{engine_id, model})` adds a marker. The engine itself loads lazily on the next send.
 - A new page uses `default_model_id`.
 - **Review Focus #4:** if the page's model file is gone, or the engine was forgotten, the page loads read-only with "This page's model (<name>) isn't available." and offers "Use <default model> instead", which adds a marker.
