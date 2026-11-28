@@ -9,10 +9,10 @@
 //! (a catalog id), `calibration` (`Calibration`).
 
 use crate::catalog::{self, Catalog, CatalogModel, CatalogRole};
-use crate::commands::settings::context_override;
+use crate::commands::settings::{context_override, engine_cpu_only, remember_engine_cpu_only};
 use crate::engine::calibrate::{self, Calibration};
 use crate::engine::context::choose_context_size_with;
-use crate::engine::sidecar::{MSG_CPU_ONLY, Supervisor};
+use crate::engine::sidecar::{MSG_CPU_ONLY, Supervisor, small_batches_for};
 use crate::error::{AppError, Result};
 use crate::hardware::{self, Recommendation};
 use crate::net::NetDoor;
@@ -602,7 +602,11 @@ pub fn start_engine<R: Runtime>(app: AppHandle<R>) {
                 &hw,
                 context_override(&store),
             );
-            Supervisor::start_auto(&app, Path::new(&im.path), ctx).await
+            let small_batches = small_batches_for(&hw, engine_cpu_only(&store));
+            let (sup, cpu_only) =
+                Supervisor::start_auto(&app, Path::new(&im.path), ctx, small_batches).await?;
+            note_gpu_finding(&store, &sup);
+            Ok((sup, cpu_only))
         }
         .await;
         match r {
@@ -610,6 +614,18 @@ pub fn start_engine<R: Runtime>(app: AppHandle<R>) {
             Err(e) => state.engine_slot.set(EnginePhase::failed(&e)),
         }
     });
+}
+
+/// If the server said it found no usable graphics chip, remembers that so
+/// the next launch uses the processor's small batches. The running server is
+/// not relaunched just for this.
+fn note_gpu_finding(store: &Store, sup: &Supervisor) {
+    if sup.saw_no_usable_gpu()
+        && !engine_cpu_only(store)
+        && remember_engine_cpu_only(store).is_err()
+    {
+        crate::log_error!("could not save that this PC has no usable graphics chip");
+    }
 }
 
 /// Makes a started engine the running one and watches it: if its

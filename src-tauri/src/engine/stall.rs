@@ -152,13 +152,15 @@ impl StallWatch {
         self.processed = Some(done);
         let batch = done.saturating_sub(before);
         let remaining = total.saturating_sub(done);
-        // A repeated event reports no new batch: size by what is left.
-        let work = if batch > 0 {
-            batch
+        self.limit = if batch > 0 {
+            self.policy.for_tokens(batch)
         } else {
-            remaining.min(MAX_BATCH)
+            // A repeated event reports no new batch, so the batch it repeats
+            // may still be decoding: never shorten the wait, and allow for
+            // what is left.
+            self.limit
+                .max(self.policy.for_tokens(remaining.min(MAX_BATCH)))
         };
-        self.limit = self.policy.for_tokens(work);
     }
 }
 
@@ -233,14 +235,20 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_event_is_sized_by_what_is_left() {
+    fn a_repeated_event_never_shortens_the_wait() {
         let mut w = StallWatch::new(P, 5000);
         w.observe(&progress(1000, 0, 256));
         w.observe(&progress(1000, 0, 256));
         assert_eq!(w.limit(), P.for_tokens(744));
+        // A repeated "fully processed" keeps the last batch's allowance
+        // instead of dropping to the idle limit.
+        let mut w = StallWatch::new(P, 5000);
+        w.observe(&progress(1000, 0, 744));
         w.observe(&progress(1000, 0, 1000));
+        assert_eq!(w.limit(), P.for_tokens(256));
         w.observe(&progress(1000, 0, 1000));
-        assert_eq!(w.limit(), P.idle);
+        assert_eq!(w.limit(), P.for_tokens(256));
+        assert!(!w.writing());
     }
 
     #[test]

@@ -19,6 +19,9 @@ pub const TEXT_SIZE: &str = "text_size";
 pub const READING_WIDTH: &str = "reading_width";
 pub const SHOW_ADVANCED: &str = "show_advanced";
 pub const CONTEXT_OVERRIDE: &str = "context_override";
+/// Not a user setting: a launch found no usable graphics chip, so later
+/// launches use the processor's small prompt batches. Set once, never shown.
+pub const ENGINE_CPU_ONLY: &str = "engine_cpu_only";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -85,6 +88,19 @@ pub fn context_override(store: &Store) -> Option<u32> {
         .ok()
         .flatten()
         .filter(|n| (MIN_CONTEXT_OVERRIDE..=MAX_CONTEXT_OVERRIDE).contains(n))
+}
+
+/// Whether an earlier launch found no usable graphics chip.
+pub fn engine_cpu_only(store: &Store) -> bool {
+    settings::get::<bool>(store, ENGINE_CPU_ONLY)
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+/// Records that the server found no usable graphics chip.
+pub fn remember_engine_cpu_only(store: &Store) -> Result<()> {
+    settings::set(store, ENGINE_CPU_ONLY, &true)
 }
 
 fn read<T: serde::de::DeserializeOwned + Default>(store: &Store, key: &str) -> T {

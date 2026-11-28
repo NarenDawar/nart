@@ -956,9 +956,12 @@ mod tests {
         (out, res, took)
     }
 
-    /// A long prompt on a slow processor: b12329 holds back even the headers
-    /// until the first batch is done, then reports each batch 90 s apart.
-    /// None of that is a hang.
+    /// A long prompt on a slow processor: 90 s pass before the headers and
+    /// the first progress event, then each batch is reported 90 s apart.
+    /// None of that is a hang. Upstream sends each event before decoding its
+    /// batch, but b12329 may hold back the headers until its first result;
+    /// `StallWatch` sizes every wait for either ordering (see `engine::stall`),
+    /// and this script plays the slower one.
     #[tokio::test(start_paused = true)]
     async fn slow_prompt_without_tokens_is_not_a_hang() {
         let gap = Duration::from_secs(90);

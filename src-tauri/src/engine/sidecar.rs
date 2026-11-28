@@ -17,6 +17,7 @@
 
 use super::llama::{DiagLog, ENGINE_HOST, EngineState, LlamaEngine, MSG_GAVE_UP, push_log};
 use crate::error::{AppError, Result};
+use crate::hardware::HardwareInfo;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -111,7 +112,15 @@ pub const SIDECAR_NAME: &str = "llama-server";
 pub const API_KEY_ENV: &str = "LLAMA_API_KEY";
 
 /// Command-line arguments. The API key is not among them; see `server_command`.
-pub fn server_args(model: &Path, ctx: u32, gpu_layers: i32, port: u16) -> Vec<String> {
+/// `small_batches`: the PC has no usable graphics chip (see
+/// `small_batches_for`); the processor-only path (`-ngl 0`) always gets them.
+pub fn server_args(
+    model: &Path,
+    ctx: u32,
+    gpu_layers: i32,
+    port: u16,
+    small_batches: bool,
+) -> Vec<String> {
     let mut args = vec![
         "-m".into(),
         model.to_string_lossy().into_owned(),
@@ -132,10 +141,11 @@ pub fn server_args(model: &Path, ctx: u32, gpu_layers: i32, port: u16) -> Vec<St
         "--jinja".into(),
         "--no-webui".into(),
     ];
-    if gpu_layers == CPU_ONLY_LAYERS {
+    if small_batches || gpu_layers == CPU_ONLY_LAYERS {
         // The server reports prompt progress once per batch. With the
         // default `-b 2048` one batch can take minutes on a processor; small
-        // batches keep the events coming (see `engine::stall`).
+        // batches keep the events coming (see `engine::stall`). A working
+        // graphics chip, integrated ones included, keeps the defaults.
         args.extend(["-b", CPU_BATCH, "-ub", CPU_BATCH].map(String::from));
     }
     args
@@ -143,6 +153,37 @@ pub fn server_args(model: &Path, ctx: u32, gpu_layers: i32, port: u16) -> Vec<St
 
 /// Prompt batch size (`-b` and `-ub`) on the processor-only path.
 const CPU_BATCH: &str = "256";
+
+/// Whether the server should get the processor's small batches from its
+/// first launch: the PC lists no graphics adapter at all (the Microsoft
+/// Basic Render Driver is already left out of `hw.gpus`), or an earlier
+/// launch found no usable one (`remembered_cpu_only`, from
+/// `says_no_usable_gpu`). Adapters are only listed on Windows, so elsewhere
+/// only the remembered finding counts.
+pub fn small_batches_for(hw: &HardwareInfo, remembered_cpu_only: bool) -> bool {
+    remembered_cpu_only || (cfg!(windows) && hw.gpus.is_empty())
+}
+
+/// Whether a startup line from a server launched with GPU layers says it is
+/// really running on the processor. b12329 wording (llama-common, llama and
+/// ggml-vulkan):
+/// - `warning: no usable GPU found, --gpu-layers option will be ignored`
+/// - `load_tensors: offloaded 0/29 layers to GPU`
+/// - `ggml_vulkan: No devices found.`
+///
+/// Matched loosely: case, prefixes and spacing may change between builds.
+pub(crate) fn says_no_usable_gpu(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    if l.contains("no usable gpu") || (l.contains("ggml_vulkan") && l.contains("no devices")) {
+        return true;
+    }
+    // "offloaded N/M layers to GPU" with N = 0.
+    l.find("offloaded").is_some_and(|i| {
+        let rest = l[i + "offloaded".len()..].trim_start();
+        let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        rest[n.len()..].starts_with('/') && n.parse::<u32>() == Ok(0) && l.contains("gpu")
+    })
+}
 
 /// The full server command: arguments, the key in `LLAMA_API_KEY`, no window.
 pub fn server_command(
@@ -152,9 +193,10 @@ pub fn server_command(
     gpu_layers: i32,
     port: u16,
     key: &str,
+    small_batches: bool,
 ) -> Command {
     let mut cmd = Command::new(binary);
-    cmd.args(server_args(model, ctx, gpu_layers, port))
+    cmd.args(server_args(model, ctx, gpu_layers, port, small_batches))
         .env(API_KEY_ENV, key)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -240,6 +282,11 @@ impl Proc for Child {
 pub(crate) trait Launcher: Send + Sync {
     fn spawn(&self, port: u16, log: &DiagLog) -> Result<Box<dyn Proc>>;
     async fn healthy(&self, engine: &LlamaEngine) -> bool;
+    /// A launch asked for GPU layers but the server said it found no usable
+    /// graphics chip (see `says_no_usable_gpu`).
+    fn saw_no_usable_gpu(&self) -> bool {
+        false
+    }
 }
 
 struct ServerLauncher {
@@ -248,6 +295,9 @@ struct ServerLauncher {
     ctx: u32,
     gpu_layers: i32,
     key: String,
+    small_batches: bool,
+    /// Set by the output readers; see `Launcher::saw_no_usable_gpu`.
+    no_usable_gpu: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[async_trait]
@@ -260,6 +310,7 @@ impl Launcher for ServerLauncher {
             self.gpu_layers,
             port,
             &self.key,
+            self.small_batches,
         )
         .spawn()
         .map_err(|e| {
@@ -278,22 +329,42 @@ impl Launcher for ServerLauncher {
             child.stderr.take().map(|s| Box::new(s) as _),
         ];
         let output = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // "0 layers offloaded" is expected when we asked for none.
+        let watch_gpu = self.gpu_layers != CPU_ONLY_LAYERS;
         for pipe in pipes.into_iter().flatten() {
-            let log = log.clone();
-            let output = output.clone();
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(pipe).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    output.store(true, std::sync::atomic::Ordering::SeqCst);
-                    push_log(&log, line);
-                }
-            });
+            let no_gpu = watch_gpu.then(|| self.no_usable_gpu.clone());
+            tokio::spawn(read_output(pipe, log.clone(), output.clone(), no_gpu));
         }
         Ok(Box::new(ServerProc { child, output }))
     }
 
     async fn healthy(&self, engine: &LlamaEngine) -> bool {
         engine.health_ok().await
+    }
+
+    fn saw_no_usable_gpu(&self) -> bool {
+        self.no_usable_gpu.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Copies a server output pipe into the diagnostics log, line by line. Sets
+/// `output` on the first line, and `no_gpu` (when given) on a line that says
+/// the server found no usable graphics chip.
+async fn read_output(
+    pipe: impl tokio::io::AsyncRead + Unpin,
+    log: DiagLog,
+    output: Arc<std::sync::atomic::AtomicBool>,
+    no_gpu: Option<Arc<std::sync::atomic::AtomicBool>>,
+) {
+    let mut lines = BufReader::new(pipe).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        output.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(flag) = &no_gpu
+            && says_no_usable_gpu(&line)
+        {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        push_log(&log, line);
     }
 }
 
@@ -489,6 +560,7 @@ impl Supervisor {
         model_path: &Path,
         ctx: u32,
         gpu_layers: i32,
+        small_batches: bool,
     ) -> Result<Supervisor> {
         use tauri_plugin_shell::ShellExt;
         let cmd = app
@@ -496,7 +568,7 @@ impl Supervisor {
             .sidecar(SIDECAR_NAME)
             .map_err(|_| AppError::EngineBlocked(msg_engine_blocked()))?;
         let binary = PathBuf::from(std::process::Command::from(cmd).get_program());
-        Self::start_with_binary(&binary, model_path, ctx, gpu_layers).await
+        Self::start_with_binary(&binary, model_path, ctx, gpu_layers, small_batches).await
     }
 
     /// `start` on the graphics chip, falling back once to the processor
@@ -505,8 +577,9 @@ impl Supervisor {
         app: &AppHandle<R>,
         model_path: &Path,
         ctx: u32,
+        small_batches: bool,
     ) -> Result<(Supervisor, bool)> {
-        with_cpu_fallback(|layers| Self::start(app, model_path, ctx, layers)).await
+        with_cpu_fallback(|layers| Self::start(app, model_path, ctx, layers, small_batches)).await
     }
 
     /// Starts llama-server from an explicit binary path. `start` uses this
@@ -516,6 +589,7 @@ impl Supervisor {
         model_path: &Path,
         ctx: u32,
         gpu_layers: i32,
+        small_batches: bool,
     ) -> Result<Supervisor> {
         if !binary.is_file() {
             return Err(AppError::EngineBlocked(msg_engine_blocked()));
@@ -528,6 +602,8 @@ impl Supervisor {
             ctx,
             gpu_layers,
             key: key.clone(),
+            small_batches,
+            no_usable_gpu: Arc::default(),
         });
         Self::start_with_launcher(launcher, LlamaEngine::new(0, key, ctx)).await
     }
@@ -576,6 +652,12 @@ impl Supervisor {
         shared.engine.set_state(EngineState::Ready);
         tokio::spawn(watch(shared.clone()));
         Ok(Supervisor { shared })
+    }
+
+    /// Whether a launch said this PC has no usable graphics chip, so the
+    /// next start should use the processor's small batches.
+    pub fn saw_no_usable_gpu(&self) -> bool {
+        self.shared.launcher.saw_no_usable_gpu()
     }
 
     /// The engine. The same `Arc` stays valid across restarts.
@@ -726,7 +808,7 @@ pub(crate) mod tests {
 
     #[test]
     fn server_args_bind_localhost_and_keep_key_out_of_argv() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234);
+        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false);
         assert!(a.windows(2).any(|w| w == ["--host", "127.0.0.1"]));
         assert!(a.contains(&"--jinja".to_string()));
         assert!(!a.iter().any(|s| s.contains("api-key")));
@@ -738,6 +820,7 @@ pub(crate) mod tests {
             99,
             51234,
             "sekrit",
+            false,
         );
         let std = cmd.as_std();
         assert!(
@@ -752,7 +835,7 @@ pub(crate) mod tests {
 
     #[test]
     fn server_args_carry_model_ctx_layers_port() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234);
+        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false);
         for pair in [
             ["-m", "m.gguf"],
             ["-c", "8192"],
@@ -764,16 +847,126 @@ pub(crate) mod tests {
         assert!(a.contains(&"--no-webui".to_string()));
     }
 
+    fn small_batch_flags(a: &[String]) -> bool {
+        a.windows(2).any(|w| w == ["-b", "256"]) && a.windows(2).any(|w| w == ["-ub", "256"])
+    }
+
+    fn hw_with(gpus: Vec<crate::hardware::GpuInfo>) -> HardwareInfo {
+        HardwareInfo {
+            gpus,
+            total_ram_bytes: 16 << 30,
+            available_ram_bytes: 8 << 30,
+            free_disk_bytes: None,
+            cpu_name: "Some CPU".into(),
+            cpu_threads: 8,
+        }
+    }
+
+    /// This dev PC: an AMD iGPU that runs Vulkan at 52 tokens/s.
+    fn igpu() -> crate::hardware::GpuInfo {
+        crate::hardware::GpuInfo {
+            name: "AMD Radeon(TM) Graphics".into(),
+            vendor: crate::hardware::GpuVendor::Amd,
+            dedicated_vram_bytes: 512 << 20,
+            shared_bytes: 7 << 30,
+            integrated: true,
+        }
+    }
+
+    /// Startup lines captured from b12329-style output, by what they mean.
+    const NO_GPU_LINES: &[&str] = &[
+        "warning: no usable GPU found, --gpu-layers option will be ignored",
+        "warning: no usable GPU found, --gpu-layers-draft option will be ignored",
+        "load_tensors: offloaded 0/29 layers to GPU",
+        "llm_load_tensors: OFFLOADED 0/33 LAYERS TO GPU",
+        "ggml_vulkan: No devices found.",
+    ];
+    const GPU_LINES: &[&str] = &[
+        "ggml_vulkan: Found 1 Vulkan devices:",
+        "ggml_vulkan: 0 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | fp16: 1",
+        "llama_model_load_from_file_impl: using device Vulkan0 (AMD Radeon(TM) Graphics) - 7000 MiB free",
+        "load_tensors: offloading 28 repeating layers to GPU",
+        "load_tensors: offloaded 29/29 layers to GPU",
+        "load_tensors: offloaded 10/29 layers to GPU",
+        "load_tensors:   CPU_Mapped model buffer size =   308.23 MiB",
+        "srv  load_model: loading model 'C:\\models\\m.gguf'",
+    ];
+
+    /// A PC that lists no graphics adapter (the Basic Render Driver is
+    /// already left out) gets small batches on its very first launch, even
+    /// on the default `-ngl 99` start.
+    #[cfg(windows)]
+    #[test]
+    fn no_gpu_adapter_uses_small_batches_first_launch() {
+        let small = small_batches_for(&hw_with(vec![]), false);
+        assert!(small);
+        let a = server_args(Path::new("m.gguf"), 8192, DEFAULT_GPU_LAYERS, 51234, small);
+        assert!(a.windows(2).any(|w| w == ["-ngl", "99"]));
+        assert!(small_batch_flags(&a), "{a:?}");
+    }
+
+    /// A GPU launch whose output says it found no usable graphics chip is
+    /// noticed, stored as `engine_cpu_only`, and gives every later launch
+    /// small batches. Captured sample lines are fed through the same reader
+    /// the real server's pipes use.
+    #[tokio::test]
+    async fn no_usable_gpu_log_line_is_remembered() {
+        for line in NO_GPU_LINES {
+            assert!(says_no_usable_gpu(line), "{line}");
+            let log: DiagLog = Arc::default();
+            let output = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let text = format!("{}\n{line}\nmain: server is listening\n", GPU_LINES[0]);
+            read_output(text.as_bytes(), log.clone(), output, Some(flag.clone())).await;
+            assert!(flag.load(std::sync::atomic::Ordering::SeqCst), "{line}");
+            assert_eq!(log.lock().unwrap().len(), 3);
+        }
+
+        let (_d, _k, store) = crate::store::testutil::fresh();
+        use crate::commands::settings::{engine_cpu_only, remember_engine_cpu_only};
+        assert!(!engine_cpu_only(&store));
+        remember_engine_cpu_only(&store).unwrap();
+        assert!(engine_cpu_only(&store));
+        // Later launches: small batches even though an adapter is listed.
+        let small = small_batches_for(&hw_with(vec![igpu()]), engine_cpu_only(&store));
+        let a = server_args(Path::new("m.gguf"), 8192, DEFAULT_GPU_LAYERS, 51234, small);
+        assert!(small_batch_flags(&a), "{a:?}");
+    }
+
+    /// A working graphics chip, integrated included, keeps the server's
+    /// default batches, and its normal output is not mistaken for "no GPU".
+    #[tokio::test]
+    async fn working_gpu_keeps_default_batch() {
+        for line in GPU_LINES {
+            assert!(!says_no_usable_gpu(line), "{line}");
+        }
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let text = GPU_LINES.join("\n");
+        read_output(
+            text.as_bytes(),
+            Arc::default(),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Some(flag.clone()),
+        )
+        .await;
+        assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
+
+        let small = small_batches_for(&hw_with(vec![igpu()]), false);
+        assert!(!small);
+        let a = server_args(Path::new("m.gguf"), 8192, DEFAULT_GPU_LAYERS, 51234, small);
+        assert!(!a.iter().any(|s| s == "-b" || s == "-ub"), "{a:?}");
+    }
+
     /// On the processor, small batches make prompt progress arrive often.
     #[test]
     fn cpu_path_uses_small_batches() {
-        let a = server_args(Path::new("m.gguf"), 8192, CPU_ONLY_LAYERS, 51234);
+        let a = server_args(Path::new("m.gguf"), 8192, CPU_ONLY_LAYERS, 51234, false);
         assert!(a.windows(2).any(|w| w == ["-ngl", "0"]));
         assert!(a.windows(2).any(|w| w == ["-b", "256"]), "{a:?}");
         assert!(a.windows(2).any(|w| w == ["-ub", "256"]), "{a:?}");
 
         // The graphics-card path keeps the server's own batch sizes.
-        let g = server_args(Path::new("m.gguf"), 8192, DEFAULT_GPU_LAYERS, 51234);
+        let g = server_args(Path::new("m.gguf"), 8192, DEFAULT_GPU_LAYERS, 51234, false);
         assert!(!g.iter().any(|s| s == "-b" || s == "-ub"), "{g:?}");
     }
 
@@ -823,6 +1016,7 @@ pub(crate) mod tests {
             Path::new("m.gguf"),
             2048,
             0,
+            false,
         )
         .await;
         let Err(AppError::EngineBlocked(m)) = r else {
@@ -1169,7 +1363,7 @@ pub(crate) mod tests {
 
     #[test]
     fn server_args_ask_for_one_slot() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234);
+        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false);
         assert!(a.windows(2).any(|w| w == ["-np", "1"]), "{a:?}");
     }
 
