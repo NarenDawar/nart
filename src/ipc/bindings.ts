@@ -107,6 +107,26 @@ export const commands = {
 	 */
 	downloadLibraryModel: (modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("download_library_model", { modelId }, options),
 	/**
+	 *  Searches Hugging Face for GGUF models. The search goes through the
+	 *  network door and shows in the network log.
+	 */
+	hfSearch: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<HfRepo[]>("hf_search", { query }, options),
+	/**
+	 *  The model files of a Hugging Face repo at its current version, each with
+	 *  a fit badge for this PC, the license and notes about what was left out.
+	 *  Pass the returned `revision` to `hf_download`.
+	 */
+	hfFiles: (repo: string, options?: InvokeOptions) => __TAURI_INVOKE<HfFiles>("hf_files", { repo }, options),
+	/**
+	 *  Downloads one file from the version (`revision`, 40 hex characters) that
+	 *  `hf_files` returned, with the checksum Hugging Face lists for it. Same
+	 *  downloader and `setup://download` events as the catalog, with the model id
+	 *  `hf:<repo>/<file>`. It does not become the default. The file name, repo and
+	 *  revision are checked before anything is requested. Calling it while a
+	 *  download runs does nothing.
+	 */
+	hfDownload: (repo: string, file: string, revision: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("hf_download", { repo, file, revision }, options),
+	/**
 	 *  Deletes an installed model's file. Refused while a page is writing a
 	 *  reply with it, and for the default model.
 	 */
@@ -329,6 +349,48 @@ export type HardwareView = {
 	alternatives: ModelCard[],
 	/**  Free space where models are saved; null when it could not be read. */
 	freeDiskBytes: number | null,
+};
+
+export type HfFile = {
+	file: string,
+	size: number,
+	quant: string | null,
+	/**  From the API, lowercase hex. */
+	sha256: string,
+	/**  Billions of parameters, read from the name; `None` when it cannot be. */
+	paramsB: number | null,
+	/**  `None` is "Fit unknown". */
+	badge: Fit | null,
+	/**  The words for `badge`; "Fit unknown" without one. */
+	badgeLabel: string,
+	/**  Only after the speed check ran on this PC and the size is known. */
+	estTokensPerSec: number | null,
+};
+
+export type HfFiles = {
+	repo: string,
+	/**
+	 *  The commit (40 hex characters) the list was read at. Pass it to the
+	 *  download so the file comes from exactly this version.
+	 */
+	revision: string,
+	license: string | null,
+	/**  A plain warning for the license, shown before the download. */
+	licenseNote: string | null,
+	files: HfFile[],
+	/**  Plain sentences about what was left out of `files` and why. */
+	notes: string[],
+};
+
+export type HfRepo = {
+	/**  `owner/name`. */
+	repo: string,
+	downloads: number,
+	likes: number,
+	/**  The license name as the repo states it; `None` when it does not say. */
+	license: string | null,
+	/**  A plain warning to show next to the license, when there is something to warn about. */
+	licenseNote: string | null,
 };
 
 export type InstalledView = {

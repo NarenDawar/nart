@@ -323,12 +323,13 @@ fn register(store: &Store, model: &CatalogModel, path: &Path) -> Result<i64> {
         store,
         InstalledModel {
             id: 0,
-            source: "catalog".into(),
+            source: model.source().into(),
             repo: model.repo.clone(),
             file: model.file.clone(),
             quant: quant_of(&model.file),
             size_bytes: i64::try_from(model.size_bytes).unwrap_or(i64::MAX),
-            license: Some(model.license.clone()),
+            license: Some(model.license.clone())
+                .filter(|l| !l.eq_ignore_ascii_case(crate::library::hf::UNKNOWN_LICENSE)),
             path: path.to_string_lossy().into_owned(),
             sha256: model.sha256.clone(),
             installed_at: 0,
@@ -339,10 +340,7 @@ fn register(store: &Store, model: &CatalogModel, path: &Path) -> Result<i64> {
 
 /// "Qwen3.5-4B-Q4_K_M.gguf" -> "Q4_K_M".
 fn quant_of(file: &str) -> Option<String> {
-    let stem = file.strip_suffix(".gguf")?;
-    let q = stem.rsplit('-').next()?;
-    (q.starts_with('Q') || q.starts_with("IQ") || q.starts_with('F') || q.starts_with("BF"))
-        .then(|| q.to_string())
+    crate::library::hf::quant_label(file)
 }
 
 /// The message shown when a download stops with an error. Raw network
@@ -475,10 +473,6 @@ pub fn discard_partial(model: &CatalogModel, models_dir: &Path) -> Result<()> {
 #[tauri::command]
 #[specta::specta]
 pub fn discard_partial_download(state: State<'_, AppState>, model_id: String) -> Result<()> {
-    let catalog = catalog::load();
-    let model = catalog
-        .get(&model_id)
-        .ok_or_else(|| AppError::Invalid("That model is not in the list.".into()))?;
     let running = state
         .download
         .lock()
@@ -490,6 +484,13 @@ pub fn discard_partial_download(state: State<'_, AppState>, model_id: String) ->
             "The download is still running. Pause it first.".into(),
         ));
     }
+    if model_id.starts_with(catalog::HF_ID_PREFIX) {
+        return crate::library::hf::discard_partial(&state.models_dir()?, &model_id);
+    }
+    let catalog = catalog::load();
+    let model = catalog
+        .get(&model_id)
+        .ok_or_else(|| AppError::Invalid("That model is not in the list.".into()))?;
     discard_partial(model, &state.models_dir()?)
 }
 

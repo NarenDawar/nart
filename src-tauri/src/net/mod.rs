@@ -8,6 +8,7 @@ use crate::brand;
 use crate::error::{AppError, Result};
 use crate::store::network_log::{self, NetLogEntry};
 use crate::store::{Store, now_ms};
+use futures_util::StreamExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::broadcast;
@@ -101,6 +102,47 @@ impl NetDoor {
     pub async fn get(&self, url: &Url, purpose: Purpose) -> Result<reqwest::Response> {
         let (resp, _guard) = self.get_ranged(url, purpose, None).await?;
         Ok(resp)
+    }
+
+    /// A logged GET of a small answer (JSON, a web page). Returns the status
+    /// and the body. The body is only read for a success status, and reading
+    /// stops with an error once it passes `max_bytes`, so a server cannot make
+    /// the app hold an endless answer in memory.
+    pub async fn get_limited(
+        &self,
+        url: &Url,
+        purpose: Purpose,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>)> {
+        let (resp, _guard) = self.get_ranged(url, purpose, None).await?;
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            return Ok((status, Vec::new()));
+        }
+        let host = url.host_str().unwrap_or("unknown").to_string();
+        let too_big = || {
+            AppError::Network(format!(
+                "{host} sent far more data than expected, so the app stopped reading it. Try again later."
+            ))
+        };
+        if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+            return Err(too_big());
+        }
+        let mut body = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| {
+                crate::log_error!("answer from {host} dropped: {}", e.without_url());
+                AppError::Network(format!(
+                    "The connection to {host} dropped. Check the internet connection and try again."
+                ))
+            })?;
+            if body.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(too_big());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok((status, body))
     }
 
     /// A logged GET, optionally resuming from byte `range_from`. Redirects are
@@ -337,6 +379,41 @@ pub(crate) mod tests {
         // A failed request does not leave the count raised.
         let dead = Url::parse("http://127.0.0.1:1/").unwrap();
         assert!(door.get(&dead, Purpose::UpdateCheck).await.is_err());
+        assert_eq!(door.active(), 0);
+    }
+
+    #[tokio::test]
+    async fn get_limited_stops_at_the_cap_and_skips_error_bodies() {
+        let (_d, _s, door) = door();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/ok");
+                then.status(200).body("12345");
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/missing");
+                then.status(404).body("a long error page");
+            })
+            .await;
+        let get = |p: &str, cap: usize| {
+            let url = Url::parse(&server.url(p)).unwrap();
+            let door = &door;
+            async move {
+                door.get_limited(&url, Purpose::HuggingFaceSearch, cap)
+                    .await
+            }
+        };
+        assert_eq!(get("/ok", 5).await.unwrap(), (200, b"12345".to_vec()));
+        let err = get("/ok", 4).await.unwrap_err();
+        let m = err.to_string();
+        assert!(
+            m.contains("stopped reading") && m.contains("Try again"),
+            "{m}"
+        );
+        assert_eq!(get("/missing", 5).await.unwrap(), (404, Vec::new()));
         assert_eq!(door.active(), 0);
     }
 

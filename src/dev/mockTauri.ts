@@ -10,6 +10,8 @@
 import type {
   ChatStream,
   ConversationSummary,
+  HfFiles,
+  HfRepo,
   InstalledView,
   LibraryEntry,
   LibraryView,
@@ -513,6 +515,134 @@ function downloadLibraryModel(modelId: string): Promise<never> | null {
   return null;
 }
 
+// ---- Hugging Face ----
+
+const hfRevision = "9217f5db79a29953eb74d5343926648285ec7e67";
+const hfSha = "8e0ae26000627ed62de0e78e41860af70094558b9d2913385c842a6aa06cf3fc";
+const hfRepos: HfRepo[] = [
+  {
+    repo: "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+    downloads: 671432,
+    likes: 165,
+    license: "apache-2.0",
+    licenseNote: null,
+  },
+  {
+    repo: "bartowski/Mystery-Merge-GGUF",
+    downloads: 1204,
+    likes: 3,
+    license: null,
+    licenseNote:
+      "This model does not say what its license allows. Read its page on Hugging Face before you use it for anything beyond trying it out.",
+  },
+  {
+    repo: "someone/Custom-License-7B-GGUF",
+    downloads: 58000,
+    likes: 41,
+    license: "other",
+    licenseNote:
+      "This model uses a custom license. Read it on Hugging Face before you use the model.",
+  },
+];
+
+function hfOffline(): Promise<never> | null {
+  if (params.get("hf") !== "offline") return null;
+  // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
+  return Promise.reject(
+    appError(
+      "network",
+      "Could not reach huggingface.co. Check the internet connection and try again.",
+    ),
+  );
+}
+
+function hfFiles(repo: string): HfFiles {
+  const unknown = repo.includes("Mystery");
+  const file = (
+    name: string,
+    size: number,
+    quant: string,
+    params: number | null,
+    badge: HfFiles["files"][number]["badge"],
+  ): HfFiles["files"][number] => ({
+    file: name,
+    size,
+    quant,
+    sha256: hfSha,
+    paramsB: params,
+    badge,
+    badgeLabel:
+      badge === null
+        ? "Fit unknown"
+        : badge === "runs_well"
+          ? "Runs well"
+          : badge === "runs_slowly"
+            ? "Runs, but slowly"
+            : "Too big for this PC",
+    estTokensPerSec: null,
+  });
+  const licenseNote = hfRepos.find((r) => r.repo === repo)?.licenseNote ?? null;
+  return {
+    repo,
+    revision: hfRevision,
+    license: hfRepos.find((r) => r.repo === repo)?.license ?? null,
+    licenseNote,
+    files: unknown
+      ? [file("mystery-merge-Q4_K_M.gguf", 4_100_000_000, "Q4_K_M", null, null)]
+      : [
+          file("model-0.5b-q4_k_m.gguf", 397_000_000, "q4_k_m", 0.5, "runs_well"),
+          file("model-0.5b-q8_0.gguf", 531_000_000, "q8_0", 0.5, "runs_well"),
+          file("model-0.5b-fp16.gguf", 1_266_000_000, "fp16", 0.5, "runs_well"),
+        ],
+    notes: unknown
+      ? []
+      : ["2 split files were left out. This app can only use a model that is a single file."],
+  };
+}
+
+function hfDownload(repo: string, file: string, revision: string): Promise<never> | null {
+  if (!/^[0-9a-f]{40}$/.test(revision))
+    return presetError(
+      "That version of the model is not valid. Open the model again and pick the file from the list.",
+    );
+  if (!/^[A-Za-z0-9._+-]+\.gguf$/i.test(file) || file.includes(".."))
+    return presetError(
+      "That file name is not one this app will save. Pick another file from the list.",
+    );
+  const modelId = `hf:${repo}/${file}`;
+  const total = 397_000_000;
+  let done = 0;
+  const step = () => {
+    done = Math.min(total, done + total / 40);
+    emitLibraryDownload(modelId, done, total, "running");
+    if (params.get("hold") === "1") return;
+    if (done >= total) {
+      libraryInstalled = [
+        ...libraryInstalled,
+        {
+          id: libraryNextId++,
+          name: file.replace(/\.gguf$/i, ""),
+          file,
+          repo,
+          quant: null,
+          sizeBytes: total,
+          license: hfRepos.find((r) => r.repo === repo)?.license ?? null,
+          installedAt: Date.now(),
+          lastUsed: null,
+          isDefault: false,
+          filePresent: true,
+        },
+      ];
+      emitLibraryDownload(modelId, total, total, "done");
+      return;
+    }
+    libraryDl = setTimeout(step, 120);
+  };
+  clearTimeout(libraryDl);
+  libraryDl = setTimeout(step, 200);
+  return null;
+}
+
 // ---- settings ----
 
 const themeParam = params.get("theme");
@@ -722,6 +852,33 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       return clone(libraryView()) as T;
     case "download_library_model": {
       const refused = downloadLibraryModel(args["modelId"] as string);
+      return (refused ?? null) as T;
+    }
+    case "hf_search": {
+      const offline = hfOffline();
+      if (offline) return offline;
+      const q = (args["query"] as string).trim().slice(0, 100).toLowerCase();
+      if (q === "") return presetError("Type a model name or a word to search for.");
+      return clone(
+        hfRepos.filter((r) => r.repo.toLowerCase().includes(q) || "gguf".includes(q)),
+      ) as T;
+    }
+    case "hf_files": {
+      const offline = hfOffline();
+      if (offline) return offline;
+      const repo = args["repo"] as string;
+      if (!hfRepos.some((r) => r.repo === repo))
+        return presetError(
+          "Hugging Face does not have that model or file. Check the name and try again.",
+        );
+      return clone(hfFiles(repo)) as T;
+    }
+    case "hf_download": {
+      const refused = hfDownload(
+        args["repo"] as string,
+        args["file"] as string,
+        args["revision"] as string,
+      );
       return (refused ?? null) as T;
     }
     case "delete_model": {

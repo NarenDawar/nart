@@ -19,6 +19,10 @@ pub enum CatalogRole {
     Library,
 }
 
+/// Ids of models taken from Hugging Face start with this. The built-in list
+/// never uses it.
+pub const HF_ID_PREFIX: &str = "hf:";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogModel {
     pub role: CatalogRole,
@@ -33,6 +37,17 @@ pub struct CatalogModel {
     pub license: String,
     pub params_b: f32,
     pub max_context: u32,
+}
+
+impl CatalogModel {
+    /// Where the model came from, as stored in the `models` table.
+    pub fn source(&self) -> &'static str {
+        if self.id.starts_with(HF_ID_PREFIX) {
+            "huggingface"
+        } else {
+            "catalog"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

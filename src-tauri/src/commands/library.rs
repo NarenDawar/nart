@@ -5,6 +5,7 @@ use crate::catalog;
 use crate::commands::first_run::{EnginePhase, spawn_download, start_engine};
 use crate::error::{AppError, Result};
 use crate::hardware;
+use crate::library::hf::{self, HfFiles, HfRepo};
 use crate::library::{self, LibraryView, RealFiles};
 use crate::{AppState, MSG_LOADING};
 use std::path::PathBuf;
@@ -49,6 +50,58 @@ pub fn download_library_model(
         .get(&model_id)
         .cloned()
         .ok_or_else(|| AppError::Invalid("That model is not in the list.".into()))?;
+    spawn_download(app, &state, model, false)
+}
+
+/// Searches Hugging Face for GGUF models. The search goes through the
+/// network door and shows in the network log.
+#[tauri::command]
+#[specta::specta]
+pub async fn hf_search(state: State<'_, AppState>, query: String) -> Result<Vec<HfRepo>> {
+    let door = state.door()?;
+    hf::search(&door, &hf::base(), &query).await
+}
+
+/// The model files of a Hugging Face repo at its current version, each with
+/// a fit badge for this PC, the license and notes about what was left out.
+/// Pass the returned `revision` to `hf_download`.
+#[tauri::command]
+#[specta::specta]
+pub async fn hf_files(state: State<'_, AppState>, repo: String) -> Result<HfFiles> {
+    let door = state.door()?;
+    let store = state.store()?;
+    let dir = state.models_dir()?;
+    let mut listing = hf::files(&door, &hf::base(), &repo).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let hw = hardware::detect(&dir);
+        let calibration = library::calibration_for_estimates(&store, &catalog::load());
+        hf::add_fit(&mut listing, &hw, calibration);
+        listing
+    })
+    .await
+    .map_err(|e| join_error("Hugging Face file list", e))
+}
+
+/// Downloads one file from the version (`revision`, 40 hex characters) that
+/// `hf_files` returned, with the checksum Hugging Face lists for it. Same
+/// downloader and `setup://download` events as the catalog, with the model id
+/// `hf:<repo>/<file>`. It does not become the default. The file name, repo and
+/// revision are checked before anything is requested. Calling it while a
+/// download runs does nothing.
+#[tauri::command]
+#[specta::specta]
+pub async fn hf_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    repo: String,
+    file: String,
+    revision: String,
+) -> Result<()> {
+    let store = state.store()?;
+    let door = state.door()?;
+    let dir = state.models_dir()?;
+    let model =
+        hf::prepare_download(&store, &door, &hf::base(), &dir, &repo, &file, &revision).await?;
     spawn_download(app, &state, model, false)
 }
 

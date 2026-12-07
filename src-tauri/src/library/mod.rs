@@ -5,6 +5,7 @@
 //! `commands/library.rs` unwrap app state and call them.
 
 pub mod fit;
+pub mod hf;
 
 use crate::catalog::{Catalog, CatalogModel};
 use crate::chat::attachments::is_remote_or_device_path;
@@ -117,7 +118,7 @@ fn catalog_entry_of<'a>(catalog: &'a Catalog, m: &InstalledModel) -> Option<&'a 
 
 /// The speed check, with its model filled in for a check saved before that
 /// was recorded: it ran on the default model then.
-fn calibration_for_estimates(store: &Store, catalog: &Catalog) -> Option<Calibration> {
+pub(crate) fn calibration_for_estimates(store: &Store, catalog: &Catalog) -> Option<Calibration> {
     let mut c: Calibration = settings::get(store, CALIBRATION).ok().flatten()?;
     c.model_params_b = c.model_params_b.or(Some(catalog.default_model().params_b));
     Some(c)
