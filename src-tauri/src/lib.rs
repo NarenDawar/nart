@@ -7,6 +7,7 @@ mod dev;
 pub mod engine;
 pub mod error;
 pub mod hardware;
+pub mod library;
 pub mod logging;
 pub mod net;
 pub mod store;
@@ -171,9 +172,14 @@ impl AppState {
         }
     }
 
-    /// Downloaded model files live here, next to the database.
+    /// Downloaded model files live here: the folder chosen in the library,
+    /// else `models` next to the database.
     pub fn models_dir(&self) -> Result<PathBuf> {
-        Ok(self.data_dir()?.join("models"))
+        let chosen = self
+            .store()
+            .ok()
+            .and_then(|s| library::configured_model_dir(&s));
+        Ok(chosen.unwrap_or(self.data_dir()?.join("models")))
     }
 
     /// Installs (or replaces) the running engine's supervisor.
@@ -219,7 +225,7 @@ impl AppState {
 /// Integer ids are exported as `number`: they are SQLite row ids, far below
 /// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    use commands::{chat, conversations, first_run, presets, privacy, settings};
+    use commands::{chat, conversations, first_run, library, presets, privacy, settings};
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             chat::send_message,
@@ -246,6 +252,11 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             first_run::retry_engine,
             first_run::reset_after_key_loss,
             first_run::discard_partial_download,
+            library::library_view,
+            library::download_library_model,
+            library::delete_model,
+            library::set_default_model,
+            library::set_model_dir,
             presets::list_presets,
             presets::save_preset,
             presets::duplicate_preset,

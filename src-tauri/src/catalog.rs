@@ -2,8 +2,10 @@
 //!
 //! `role` marks which entry the recommender treats as the default (the
 //! better model) and which as the fallback (the small one for weak PCs).
-//! Exactly one entry of each role must exist; `load()` panics otherwise,
-//! which the `catalog_entries_are_complete` test catches in CI.
+//! Exactly one entry of each of those two roles must exist; `load()` panics
+//! otherwise, which the `catalog_entries_are_complete` test catches in CI.
+//! Every other entry has the role `library`: it shows in the model library
+//! but is never recommended at first run.
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -13,6 +15,8 @@ use url::Url;
 pub enum CatalogRole {
     Default,
     Fallback,
+    /// Extra entries for the library. Never the recommended or fallback model.
+    Library,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

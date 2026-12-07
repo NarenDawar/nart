@@ -10,6 +10,9 @@
 import type {
   ChatStream,
   ConversationSummary,
+  InstalledView,
+  LibraryEntry,
+  LibraryView,
   Message,
   Preset,
   PresetInput,
@@ -331,6 +334,176 @@ function presetFor(pageId: number): Preset {
   return presets.find((x) => x.id === id) ?? BALANCED;
 }
 
+// ---- library ----
+
+const libraryDownloadSpeed = 11.6 * 1024 * 1024;
+type MockModel = Omit<LibraryEntry, "installed"> & { file: string };
+function mockModel(
+  id: string,
+  name: string,
+  blurb: string,
+  sizeBytes: number,
+  paramsB: number,
+  badge: LibraryEntry["badge"],
+  speed: number | null,
+): MockModel {
+  const labels = {
+    runs_well: "Runs well",
+    runs_slowly: "Runs, but slowly",
+    too_big: "Too big for this PC",
+  };
+  return {
+    model: { id, name, blurb, sizeBytes, license: "Apache-2.0", paramsB },
+    badge,
+    badgeLabel: labels[badge],
+    estTokensPerSec: speed,
+    file: `${name.replaceAll(" ", "-")}-Q4_K_M.gguf`,
+  };
+}
+const libraryCatalog: MockModel[] = [
+  mockModel(
+    "qwen3.5-0.8b-q4km",
+    "Qwen3.5 0.8B",
+    "The smallest and quickest. Good for a first try on an older computer, short notes and simple questions.",
+    532517120,
+    0.8,
+    "runs_well",
+    142,
+  ),
+  mockModel(
+    "qwen3.5-2b-q4km",
+    "Qwen3.5 2B",
+    "A smaller, faster model for computers with less memory. Fine for short notes and simple questions.",
+    1280835840,
+    2,
+    "runs_well",
+    62,
+  ),
+  mockModel(
+    "qwen3.5-4b-q4km",
+    "Qwen3.5 4B",
+    "A well-rounded everyday model. Writes, summarizes and answers questions well on most computers.",
+    2740937888,
+    4,
+    "runs_well",
+    31.2,
+  ),
+  mockModel(
+    "qwen3.5-9b-q4km",
+    "Qwen3.5 9B",
+    "A stronger model for longer writing and harder questions. Wants a computer with plenty of memory.",
+    5680522464,
+    9,
+    "runs_slowly",
+    13.9,
+  ),
+  mockModel(
+    "qwen3.5-27b-q4km",
+    "Qwen3.5 27B",
+    "The most capable model here. Needs a powerful computer with a lot of memory, and it writes slowly on most.",
+    16740812704,
+    27,
+    "too_big",
+    null,
+  ),
+];
+let libraryInstalled: InstalledView[] = [
+  {
+    id: 1,
+    name: "Qwen3.5 4B",
+    file: "Qwen3.5-4B-Q4_K_M.gguf",
+    repo: "unsloth/Qwen3.5-4B-GGUF",
+    quant: "Q4_K_M",
+    sizeBytes: 2740937888,
+    license: "Apache-2.0",
+    installedAt: now - 9 * day,
+    lastUsed: now - 2 * hour,
+    isDefault: true,
+    filePresent: true,
+  },
+  {
+    id: 2,
+    name: "Qwen3.5 2B",
+    file: "Qwen3.5-2B-Q4_K_M.gguf",
+    repo: "unsloth/Qwen3.5-2B-GGUF",
+    quant: "Q4_K_M",
+    sizeBytes: 1280835840,
+    license: "Apache-2.0",
+    installedAt: now - 9 * day,
+    lastUsed: null,
+    isDefault: false,
+    filePresent: true,
+  },
+];
+let libraryNextId = 3;
+let libraryDir = "C:/Users/me/AppData/Local/localchat/models";
+let libraryDl: ReturnType<typeof setTimeout> | undefined;
+
+function libraryView(): LibraryView {
+  return {
+    catalog: libraryCatalog.map(({ file, ...e }) => ({
+      ...e,
+      installed: libraryInstalled.some((m) => m.file === file),
+    })),
+    installed: libraryInstalled,
+    modelDir: libraryDir,
+  };
+}
+
+function emitLibraryDownload(
+  modelId: string,
+  downloaded: number,
+  total: number,
+  state: string,
+): void {
+  const payload = {
+    modelId,
+    downloaded,
+    total,
+    bytesPerSec: state === "running" ? libraryDownloadSpeed : 0,
+    state,
+    message: null,
+  };
+  for (const h of handlers.get("setup://download") ?? [])
+    h({ event: "setup://download", id: 0, payload });
+}
+
+function downloadLibraryModel(modelId: string): Promise<never> | null {
+  const entry = libraryCatalog.find((m) => m.model.id === modelId);
+  if (!entry) return presetError("That model is not in the list.");
+  const total = entry.model.sizeBytes;
+  let done = 0;
+  const step = () => {
+    done = Math.min(total, done + total / 40);
+    emitLibraryDownload(modelId, done, total, "running");
+    if (params.get("hold") === "1") return;
+    if (done >= total) {
+      libraryInstalled = [
+        ...libraryInstalled,
+        {
+          id: libraryNextId++,
+          name: entry.model.name,
+          file: entry.file,
+          repo: "unsloth/mock",
+          quant: "Q4_K_M",
+          sizeBytes: total,
+          license: "Apache-2.0",
+          installedAt: Date.now(),
+          lastUsed: null,
+          isDefault: false,
+          filePresent: true,
+        },
+      ];
+      emitLibraryDownload(modelId, total, total, "done");
+      return;
+    }
+    libraryDl = setTimeout(step, 120);
+  };
+  clearTimeout(libraryDl);
+  libraryDl = setTimeout(step, 200);
+  return null;
+}
+
 // ---- settings ----
 
 const themeParam = params.get("theme");
@@ -535,6 +708,38 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         else (settings as Record<string, unknown>)[k] = v;
       }
       return clone(settings) as T;
+    }
+    case "library_view":
+      return clone(libraryView()) as T;
+    case "download_library_model": {
+      const refused = downloadLibraryModel(args["modelId"] as string);
+      return (refused ?? null) as T;
+    }
+    case "delete_model": {
+      const m = libraryInstalled.find((x) => x.id === (args["id"] as number));
+      if (!m) return presetError("That item no longer exists.");
+      if (m.isDefault)
+        return presetError(
+          "This is your default model. Choose another default first, then delete this one.",
+        );
+      libraryInstalled = libraryInstalled.filter((x) => x.id !== m.id);
+      return null as T;
+    }
+    case "set_default_model": {
+      const id = args["id"] as number;
+      if (!libraryInstalled.some((x) => x.id === id))
+        return presetError("That model is not installed.");
+      libraryInstalled = libraryInstalled.map((x) => ({ ...x, isDefault: x.id === id }));
+      return null as T;
+    }
+    case "set_model_dir": {
+      const path = args["path"] as string;
+      if (path.startsWith("\\\\") || path.startsWith("//"))
+        return presetError(
+          "The model folder must be on this computer. Choose a folder on one of its drives, not a network location.",
+        );
+      libraryDir = path;
+      return path as T;
     }
     case "list_presets":
       return clone(presets) as T;

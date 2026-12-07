@@ -38,6 +38,30 @@ pub fn register_installed(store: &Store, m: InstalledModel) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
+pub fn get(store: &Store, id: i64) -> Result<InstalledModel> {
+    list_installed(store)?
+        .into_iter()
+        .find(|m| m.id == id)
+        .ok_or(AppError::NotFound)
+}
+
+/// Points rows at new files, all or none. Used when the model folder moves.
+pub fn set_paths(store: &Store, paths: &[(i64, String)]) -> Result<()> {
+    let mut conn = store.conn();
+    let tx = conn.transaction()?;
+    for (id, path) in paths {
+        let n = tx.execute(
+            "UPDATE models SET path = ?1 WHERE id = ?2",
+            params![path, id],
+        )?;
+        if n == 0 {
+            return Err(AppError::NotFound);
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn list_installed(store: &Store) -> Result<Vec<InstalledModel>> {
     let conn = store.conn();
     let mut stmt = conn.prepare(
@@ -114,6 +138,13 @@ mod tests {
         touch_last_used(&s, id).unwrap();
         assert!(list_installed(&s).unwrap()[0].last_used.unwrap() > 0);
         assert!(matches!(touch_last_used(&s, 999), Err(AppError::NotFound)));
+        assert_eq!(get(&s, id).unwrap().file, "m.gguf");
+        assert!(matches!(get(&s, 999), Err(AppError::NotFound)));
+        set_paths(&s, &[(id, "elsewhere/m.gguf".into())]).unwrap();
+        assert_eq!(get(&s, id).unwrap().path, "elsewhere/m.gguf");
+        // All or none: one unknown id leaves the known row as it was.
+        assert!(set_paths(&s, &[(id, "x".into()), (999, "y".into())]).is_err());
+        assert_eq!(get(&s, id).unwrap().path, "elsewhere/m.gguf");
         remove_installed(&s, id).unwrap();
         assert!(list_installed(&s).unwrap().is_empty());
         assert!(matches!(remove_installed(&s, id), Err(AppError::NotFound)));

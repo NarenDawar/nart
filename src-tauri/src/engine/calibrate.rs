@@ -34,6 +34,11 @@ pub struct Calibration {
     /// The engine runs on the processor only (the graphics start failed).
     #[serde(default)]
     pub cpu_only: bool,
+    /// Parameters, in billions, of the model that was timed. The library
+    /// scales the speed to other models by this. `None` for a check saved
+    /// before this was recorded.
+    #[serde(default)]
+    pub model_params_b: Option<f32>,
 }
 
 /// Runs the check with the default budget.
@@ -131,6 +136,7 @@ pub async fn run_with_budget(
         tokens,
         millis: u32::try_from(last.duration_since(started).as_millis()).unwrap_or(u32::MAX),
         cpu_only: false,
+        model_params_b: None,
     })
 }
 

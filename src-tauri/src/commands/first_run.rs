@@ -193,7 +193,7 @@ pub fn hardware_view(hw: &hardware::HardwareInfo, catalog: &Catalog) -> Hardware
         alternatives: catalog
             .models
             .iter()
-            .filter(|m| m.id != recommended.id)
+            .filter(|m| m.id != recommended.id && m.role != CatalogRole::Library)
             .map(ModelCard::from)
             .collect(),
         recommendation,
@@ -279,18 +279,42 @@ pub async fn download_model(
     progress: impl Fn(DownloadProgress) + Send,
     cancel: CancellationToken,
 ) -> Result<i64> {
+    download_model_as(
+        store, door, model, models_dir, free_disk, true, progress, cancel,
+    )
+    .await
+}
+
+/// `download_model`, where `make_default` says whether the model becomes the
+/// default. First run makes it the default; the library does not, because
+/// there the person chooses that separately.
+#[allow(clippy::too_many_arguments)]
+pub async fn download_model_as(
+    store: &Store,
+    door: &NetDoor,
+    model: &CatalogModel,
+    models_dir: &Path,
+    free_disk: Option<u64>,
+    make_default: bool,
+    progress: impl Fn(DownloadProgress) + Send,
+    cancel: CancellationToken,
+) -> Result<i64> {
     let dest = models_dir.join(&model.file);
     if let Some(m) = models::list_installed(store)?
         .into_iter()
         .find(|m| m.file == model.file && Path::new(&m.path).is_file())
     {
-        settings::set(store, DEFAULT_MODEL_ID, &model.id)?;
+        if make_default {
+            settings::set(store, DEFAULT_MODEL_ID, &model.id)?;
+        }
         return Ok(m.id);
     }
     check_space(model, &dest, free_disk)?;
     let path = download_file(door, &model.url, &dest, &model.sha256, progress, cancel).await?;
     let id = register(store, model, &path)?;
-    settings::set(store, DEFAULT_MODEL_ID, &model.id)?;
+    if make_default {
+        settings::set(store, DEFAULT_MODEL_ID, &model.id)?;
+    }
     Ok(id)
 }
 
@@ -351,6 +375,18 @@ pub async fn start_model_download(
         .get(&model_id)
         .cloned()
         .ok_or_else(|| AppError::Invalid("That model is not in the list.".into()))?;
+    spawn_download(app, &state, model, true)
+}
+
+/// Starts downloading `model` in the background and reports through
+/// `setup://download`. Does nothing while a download already runs.
+/// `make_default` is passed on to `download_model_as`.
+pub fn spawn_download(
+    app: AppHandle,
+    state: &AppState,
+    model: CatalogModel,
+    make_default: bool,
+) -> Result<()> {
     let store = state.store()?;
     let door = state.door()?;
     let models_dir = state.models_dir()?;
@@ -384,12 +420,13 @@ pub async fn start_model_download(
                 )
             }
         };
-        let r = download_model(
+        let r = download_model_as(
             &store,
             &door,
             &model,
             &models_dir,
             free,
+            make_default,
             progress,
             cancel.clone(),
         )
@@ -784,7 +821,10 @@ pub async fn run_calibration(app: AppHandle, state: State<'_, AppState>) -> Resu
         let engine = state.engine()?;
         let mut c = calibrate::run(&*engine, cancel).await?;
         c.cpu_only = cpu_only;
-        settings::set(&*state.store()?, CALIBRATION, &c)?;
+        let store = state.store()?;
+        // The speed is of the model that was loaded, the default.
+        c.model_params_b = default_model(&store, &catalog::load())?.map(|(cm, _)| cm.params_b);
+        settings::set(&store, CALIBRATION, &c)?;
         Ok(c)
     }
     .await;
@@ -807,8 +847,13 @@ pub fn cancel_calibration(state: State<'_, AppState>) {
 pub fn reregister_models(store: &Store, models_dir: &Path, catalog: &Catalog) -> Result<usize> {
     let mut found = 0;
     let mut models: Vec<&CatalogModel> = catalog.models.iter().collect();
-    // The default role last, so it ends up as the default model.
-    models.sort_by_key(|m| m.role == CatalogRole::Default);
+    // The default role last, then the fallback, so a library model is the
+    // default only when neither of those is on disk.
+    models.sort_by_key(|m| match m.role {
+        CatalogRole::Library => 0,
+        CatalogRole::Fallback => 1,
+        CatalogRole::Default => 2,
+    });
     for m in models {
         let path = models_dir.join(&m.file);
         let ok = std::fs::metadata(&path).is_ok_and(|md| md.is_file() && md.len() == m.size_bytes);
@@ -1283,7 +1328,12 @@ mod tests {
         assert_eq!(v.recommended.id, c.default_model().id);
         assert_eq!(v.recommendation.model_id, v.recommended.id);
         assert!(v.alternatives.iter().all(|m| m.id != v.recommended.id));
-        assert_eq!(v.alternatives.len(), c.models.len() - 1);
+        let first_run_models = c
+            .models
+            .iter()
+            .filter(|m| m.role != CatalogRole::Library)
+            .count();
+        assert_eq!(v.alternatives.len(), first_run_models - 1);
         assert!(v.summary.starts_with("Your PC has"));
         assert_eq!(v.free_disk_bytes, None);
     }
@@ -1408,6 +1458,34 @@ mod tests {
             Some(def.id)
         );
         assert!(keys.load().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_library_model_is_the_default_only_when_no_first_run_model_is_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let c = catalog::load();
+        let lib = c
+            .models
+            .iter()
+            .find(|m| m.role == CatalogRole::Library)
+            .unwrap()
+            .clone();
+        let dir = d.path().join("models");
+        std::fs::create_dir_all(&dir).unwrap();
+        for m in [&lib, c.fallback_model()] {
+            std::fs::write(dir.join(&m.file), vec![1u8; m.size_bytes as usize % 7 + 1]).unwrap();
+        }
+        let (_d, _k, s) = crate::store::testutil::fresh();
+        // Sizes must match the catalog for a file to count.
+        let mut c2 = c.clone();
+        for m in &mut c2.models {
+            m.size_bytes = m.size_bytes % 7 + 1;
+        }
+        assert_eq!(reregister_models(&s, &dir, &c2).unwrap(), 2);
+        assert_eq!(
+            settings::get::<String>(&s, DEFAULT_MODEL_ID).unwrap(),
+            Some(c.fallback_model().id.clone())
+        );
     }
 
     #[test]

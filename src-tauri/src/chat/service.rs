@@ -260,6 +260,11 @@ impl ActiveStreams {
         self.lock().contains_key(&c)
     }
 
+    /// The pages that have a reply being prepared or written.
+    pub fn active_conversations(&self) -> Vec<ConversationId> {
+        self.lock().keys().copied().collect()
+    }
+
     /// Asks every reply being prepared or written to stop. Each keeps the
     /// text written so far and ends as "stopped".
     pub fn stop_all(&self) {

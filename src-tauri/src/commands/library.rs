@@ -1,0 +1,123 @@
+//! Library commands: the catalog with fit badges, installed models, the
+//! model folder. The rules live in `library`; these unwrap app state.
+
+use crate::catalog;
+use crate::commands::first_run::{EnginePhase, spawn_download, start_engine};
+use crate::error::{AppError, Result};
+use crate::hardware;
+use crate::library::{self, LibraryView, RealFiles};
+use crate::{AppState, MSG_LOADING};
+use std::path::PathBuf;
+use tauri::{AppHandle, Manager, State};
+
+pub const MSG_BUSY_STREAMING: &str =
+    "A reply is being written. Wait for it to finish, or stop it, then try again.";
+pub const MSG_BUSY_DOWNLOADING: &str =
+    "A download is running. Wait for it to finish, or pause it, then try again.";
+
+fn join_error(what: &str, e: tauri::Error) -> AppError {
+    crate::log_error!("{what} did not finish: {e}");
+    AppError::Failed("That did not finish. Try again.".into())
+}
+
+/// The catalog with a fit badge for this PC, the installed models and the
+/// model folder.
+#[tauri::command]
+#[specta::specta]
+pub async fn library_view(state: State<'_, AppState>) -> Result<LibraryView> {
+    let store = state.store()?;
+    let dir = state.models_dir()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let hw = hardware::detect(&dir);
+        library::library_view(&store, &catalog::load(), &hw, &dir)
+    })
+    .await
+    .map_err(|e| join_error("library view", e))?
+}
+
+/// Downloads a catalog model with the same downloader and `setup://download`
+/// events as first run. It does not become the default. Calling it while a
+/// download runs does nothing.
+#[tauri::command]
+#[specta::specta]
+pub fn download_library_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<()> {
+    let model = catalog::load()
+        .get(&model_id)
+        .cloned()
+        .ok_or_else(|| AppError::Invalid("That model is not in the list.".into()))?;
+    spawn_download(app, &state, model, false)
+}
+
+/// Deletes an installed model's file. Refused while a page is writing a
+/// reply with it, and for the default model.
+#[tauri::command]
+#[specta::specta]
+pub fn delete_model(state: State<'_, AppState>, id: i64) -> Result<()> {
+    library::delete_model(
+        &*state.store()?,
+        &state.active_streams,
+        &catalog::load(),
+        id,
+    )
+}
+
+/// Chooses the model new pages start with.
+#[tauri::command]
+#[specta::specta]
+pub fn set_default_model(state: State<'_, AppState>, id: i64) -> Result<()> {
+    library::set_default_model(&*state.store()?, &catalog::load(), id)
+}
+
+/// Moves the model files to `path` and uses that folder from now on.
+/// Returns the folder. Everything stays where it was if the move fails.
+///
+/// The running model is stopped for the move (Windows will not move a file
+/// that is open) and started again afterwards.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_model_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<String> {
+    if !state.active_streams.is_idle() {
+        return Err(AppError::Invalid(MSG_BUSY_STREAMING.into()));
+    }
+    if state
+        .download
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|t| !t.is_cancelled())
+    {
+        return Err(AppError::Invalid(MSG_BUSY_DOWNLOADING.into()));
+    }
+    let phase = state.engine_slot.get();
+    if phase == EnginePhase::Starting {
+        return Err(AppError::EngineUnavailable(MSG_LOADING.into()));
+    }
+    let store = state.store()?;
+    let current = state.models_dir()?;
+    let new = PathBuf::from(path);
+    let was_running = matches!(phase, EnginePhase::Ready { .. });
+    let job_app = app.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        let state = job_app.state::<AppState>();
+        if was_running {
+            crate::shutdown_engine(&state);
+            state.engine_slot.set(EnginePhase::None);
+        }
+        let free = hardware::free_disk_bytes(&new);
+        library::set_model_dir(&store, &RealFiles, &current, &new, free)
+    })
+    .await
+    .map_err(|e| join_error("model folder move", e))?;
+    if was_running {
+        start_engine(app);
+    }
+    r.map(|p| p.to_string_lossy().into_owned())
+}

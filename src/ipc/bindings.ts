@@ -95,6 +95,32 @@ export const commands = {
 	 *  so no large unfinished file is left behind. Refused while it runs.
 	 */
 	discardPartialDownload: (modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_partial_download", { modelId }, options),
+	/**
+	 *  The catalog with a fit badge for this PC, the installed models and the
+	 *  model folder.
+	 */
+	libraryView: (options?: InvokeOptions) => __TAURI_INVOKE<LibraryView>("library_view", undefined, options),
+	/**
+	 *  Downloads a catalog model with the same downloader and `setup://download`
+	 *  events as first run. It does not become the default. Calling it while a
+	 *  download runs does nothing.
+	 */
+	downloadLibraryModel: (modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("download_library_model", { modelId }, options),
+	/**
+	 *  Deletes an installed model's file. Refused while a page is writing a
+	 *  reply with it, and for the default model.
+	 */
+	deleteModel: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_model", { id }, options),
+	/**  Chooses the model new pages start with. */
+	setDefaultModel: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_default_model", { id }, options),
+	/**
+	 *  Moves the model files to `path` and uses that folder from now on.
+	 *  Returns the folder. Everything stays where it was if the move fails.
+	 * 
+	 *  The running model is stopped for the move (Windows will not move a file
+	 *  that is open) and started again afterwards.
+	 */
+	setModelDir: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_model_dir", { path }, options),
 	listPresets: (options?: InvokeOptions) => __TAURI_INVOKE<Preset[]>("list_presets", undefined, options),
 	/**  Creates a preset (no id) or updates a custom one. */
 	savePreset: (p: PresetInput, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("save_preset", { p }, options),
@@ -214,6 +240,12 @@ export type Calibration = {
 	millis: number,
 	/**  The engine runs on the processor only (the graphics start failed). */
 	cpuOnly?: boolean,
+	/**
+	 *  Parameters, in billions, of the model that was timed. The library
+	 *  scales the speed to other models by this. `None` for a check saved
+	 *  before this was recorded.
+	 */
+	modelParamsB?: number | null,
 };
 
 /**
@@ -285,6 +317,8 @@ export type ExportAllResult = {
 
 export type ExportFormat = "markdown" | "json";
 
+export type Fit = "runs_well" | "runs_slowly" | "too_big";
+
 export type HardwareView = {
 	/**  One plain sentence about this PC. */
 	summary: string,
@@ -295,6 +329,37 @@ export type HardwareView = {
 	alternatives: ModelCard[],
 	/**  Free space where models are saved; null when it could not be read. */
 	freeDiskBytes: number | null,
+};
+
+export type InstalledView = {
+	id: number,
+	name: string,
+	file: string,
+	repo: string,
+	quant: string | null,
+	sizeBytes: number,
+	license: string | null,
+	installedAt: number,
+	lastUsed: number | null,
+	isDefault: boolean,
+	/**  False when the file was deleted or moved outside the app. */
+	filePresent: boolean,
+};
+
+export type LibraryEntry = {
+	model: ModelCard,
+	badge: Fit,
+	/**  The words for `badge`, so the screen never rewrites them. */
+	badgeLabel: string,
+	/**  Only after the speed check ran on this PC. */
+	estTokensPerSec: number | null,
+	installed: boolean,
+};
+
+export type LibraryView = {
+	catalog: LibraryEntry[],
+	installed: InstalledView[],
+	modelDir: string,
 };
 
 export type MemoryState = { kind: "ok" } | { kind: "warn" } | { kind: "needsCondense" } | { kind: "tooBig"; needed: number; available: number };
