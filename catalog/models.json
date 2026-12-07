@@ -58,6 +58,20 @@
     },
     {
       "role": "library",
+      "id": "phi-4-q4km",
+      "name": "Phi-4 14B",
+      "blurb": "A different family from Microsoft, strong at reasoning and careful, step-by-step answers. Wants a computer with plenty of memory.",
+      "repo": "unsloth/phi-4-GGUF",
+      "file": "phi-4-Q4_K_M.gguf",
+      "url": "https://huggingface.co/unsloth/phi-4-GGUF/resolve/5110b7771e8166d5530e73346a15aea096a8cb99/phi-4-Q4_K_M.gguf",
+      "sha256": "01e1f25b3e6931054c6c2227b06f4969828434eebc299e8e171f55dab6814485",
+      "size_bytes": 8890306112,
+      "license": "MIT",
+      "params_b": 14.7,
+      "max_context": 16384
+    },
+    {
+      "role": "library",
       "id": "qwen3.5-27b-q4km",
       "name": "Qwen3.5 27B",
       "blurb": "The most capable model here. Needs a powerful computer with a lot of memory, and it writes slowly on most.",

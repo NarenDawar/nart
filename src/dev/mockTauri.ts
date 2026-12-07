@@ -398,6 +398,15 @@ const libraryCatalog: MockModel[] = [
     13.9,
   ),
   mockModel(
+    "phi-4-q4km",
+    "Phi-4 14B",
+    "A different family from Microsoft, strong at reasoning and careful, step-by-step answers. Wants a computer with plenty of memory.",
+    8890306112,
+    14.7,
+    "too_big",
+    null,
+  ),
+  mockModel(
     "qwen3.5-27b-q4km",
     "Qwen3.5 27B",
     "The most capable model here. Needs a powerful computer with a lot of memory, and it writes slowly on most.",

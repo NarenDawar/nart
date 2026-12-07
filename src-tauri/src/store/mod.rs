@@ -18,6 +18,7 @@ fn migrations() -> Migrations<'static> {
     Migrations::new(vec![
         M::up(include_str!("migrations/001_init.sql")),
         M::up(include_str!("migrations/002_library_presets_remote.sql")),
+        M::up(include_str!("migrations/003_models_autoincrement.sql")),
     ])
 }
 
@@ -582,8 +583,8 @@ mod tests {
                 "Balanced (Plan 1 id 2) (Plan 1 id 4)",
             ]
         );
-        // The migration is complete: version 2, no leftover table.
-        assert_eq!(count(&s, "PRAGMA user_version"), 2);
+        // The migration is complete: version 3, no leftover table.
+        assert_eq!(count(&s, "PRAGMA user_version"), 3);
         assert_eq!(
             count(
                 &s,
@@ -602,6 +603,51 @@ mod tests {
             count(&s, "SELECT count(*) FROM presets WHERE builtin = 1"),
             3
         );
+    }
+
+    #[test]
+    fn migration_003_keeps_model_ids_and_never_reuses_them() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        plan1_database(d.path(), &k);
+        let s = open(d.path(), &k);
+        // The Plan 1 row kept its id (5) and every column.
+        let all = crate::store::models::list_installed(&s).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, 5);
+        assert_eq!(
+            (
+                all[0].repo.as_str(),
+                all[0].file.as_str(),
+                all[0].size_bytes
+            ),
+            ("org/repo", "m.gguf", 100)
+        );
+        assert_eq!(all[0].license.as_deref(), Some("mit"));
+        assert_eq!(all[0].path, "models/m.gguf");
+        assert_eq!((all[0].installed_at, all[0].last_used), (1, Some(2)));
+        // The counter starts at the highest existing id.
+        assert_eq!(
+            count(&s, "SELECT seq FROM sqlite_sequence WHERE name = 'models'"),
+            5
+        );
+        // Deleting the newest and installing another gives a new id, so a
+        // page that pointed at id 5 never resolves to the new model.
+        crate::store::models::remove_installed(&s, 5).unwrap();
+        let mut m = all[0].clone();
+        m.id = 0;
+        let new = crate::store::models::register_installed(&s, m).unwrap();
+        assert!(new > 5, "{new}");
+        // Rebuilt by hand: no old table is left and the version is 3.
+        assert_eq!(
+            count(
+                &s,
+                "SELECT count(*) FROM sqlite_master WHERE name = 'models_old'"
+            ),
+            0
+        );
+        migrations().to_latest(&mut s.conn()).unwrap();
+        assert_eq!(count(&s, "SELECT count(*) FROM models"), 1);
     }
 
     #[test]

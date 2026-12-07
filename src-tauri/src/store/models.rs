@@ -147,6 +147,29 @@ mod tests {
         assert_eq!(get(&s, id).unwrap().path, "elsewhere/m.gguf");
         remove_installed(&s, id).unwrap();
         assert!(list_installed(&s).unwrap().is_empty());
+        // An id is never handed out again, not even the highest one.
+        let again = |file: &str| InstalledModel {
+            id: 0,
+            source: "huggingface".into(),
+            repo: "org/repo".into(),
+            file: file.into(),
+            quant: None,
+            size_bytes: 1,
+            license: None,
+            path: file.into(),
+            sha256: "ab".into(),
+            installed_at: 0,
+            last_used: None,
+        };
+        let a = register_installed(&s, again("a.gguf")).unwrap();
+        remove_installed(&s, a).unwrap();
+        let b = register_installed(&s, again("b.gguf")).unwrap();
+        assert_ne!(a, b);
+        assert!(b > a);
+        let c = register_installed(&s, again("c.gguf")).unwrap();
+        remove_installed(&s, b).unwrap();
+        let d = register_installed(&s, again("d.gguf")).unwrap();
+        assert!(d > c);
         assert!(matches!(remove_installed(&s, id), Err(AppError::NotFound)));
     }
 }

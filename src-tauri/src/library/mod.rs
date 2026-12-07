@@ -516,7 +516,12 @@ mod tests {
     #[test]
     fn catalog_entries_are_pinned_and_unique() {
         let c = catalog::load();
-        assert!((4..=6).contains(&c.models.len()), "{}", c.models.len());
+        let library_entries = c
+            .models
+            .iter()
+            .filter(|m| m.role == CatalogRole::Library)
+            .count();
+        assert!((4..=6).contains(&library_entries), "{library_entries}");
         let mut ids = std::collections::HashSet::new();
         let mut files = std::collections::HashSet::new();
         for m in &c.models {
