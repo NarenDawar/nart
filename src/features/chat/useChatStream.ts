@@ -208,6 +208,8 @@ export interface ChatStreamApi {
   edit: (userId: MessageId, text: string) => Promise<boolean>;
   switchBranch: (messageId: MessageId) => Promise<void>;
   reload: () => void;
+  /** Reads the page again without the loading state (after a model or preset switch). */
+  refresh: () => void;
 }
 
 /** A file picked for a message: its id (to send) and what to show meanwhile. */
@@ -678,6 +680,9 @@ export function useChatStream(
     switchBranch,
     reload: useCallback(() => {
       setLoading(true);
+      void refresh();
+    }, [refresh]),
+    refresh: useCallback(() => {
       void refresh();
     }, [refresh]),
   };

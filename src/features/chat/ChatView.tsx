@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ConversationId } from "../../ipc/bindings";
+import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
 import { Composer } from "./Composer";
 import { InkMargin } from "./InkMargin";
 import { MessageList, markPositions } from "./MessageList";
+import { ModelPicker, usePageSetup, type ManageTarget } from "./ModelPicker";
 import { useAttachments } from "./useAttachments";
 import { useChatStream } from "./useChatStream";
 import "./chat.css";
@@ -13,6 +15,8 @@ interface ChatViewProps {
   conversationId: ConversationId | null;
   onCreated?: (id: ConversationId) => void;
   onChanged?: () => void;
+  /** Opens Settings at its Models or Presets section. */
+  onManage?: (where: ManageTarget) => void;
 }
 
 const STARTERS = [
@@ -78,7 +82,11 @@ function Skeleton() {
   );
 }
 
-export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps) {
+/** Said under the message box while the page's model is not available. */
+export const READ_ONLY_REASON =
+  "This page can't reply until it has a model that is on this computer. Choose one below.";
+
+export function ChatView({ conversationId, onCreated, onChanged, onManage }: ChatViewProps) {
   /** The page id our own first send created; that change keeps the composer as is. */
   const createdHere = useRef<ConversationId | null>(null);
   const chat = useChatStream(conversationId, {
@@ -88,7 +96,9 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
     },
     onChanged,
   });
+  const setup = usePageSetup(conversationId);
   const [draft, setDraft] = useState("");
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const composerZone = useRef<HTMLDivElement>(null);
@@ -102,7 +112,7 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
   const files = useAttachments(
     conversationId,
     thread?.leafId ?? null,
-    !busy && !pageNotReady,
+    !busy && !pageNotReady && setup.model?.available !== false,
     composerZone,
   );
 
@@ -117,6 +127,7 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
     if (own) return;
     stick.current = true;
     setDraft("");
+    setSwitchError(null);
     if (conversationId === null) input.current?.focus();
   }, [conversationId]);
 
@@ -161,6 +172,23 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
     }
   };
 
+  const pageModel = setup.model;
+  const readOnly = pageModel !== null && !pageModel.available;
+  const refreshPage = chat.refresh;
+  const switched = useCallback(() => {
+    setSwitchError(null);
+    stick.current = true;
+    refreshPage();
+  }, [refreshPage]);
+  const takeFallback = () => {
+    const fb = pageModel?.fallback;
+    if (!fb) return;
+    setSwitchError(null);
+    setup.switchModel({ kind: "local", modelId: fb.modelId }).then(switched, (e: unknown) => {
+      setSwitchError(errorText(e));
+    });
+  };
+
   const fraction = memory && memory.capacity > 0 ? memory.used / memory.capacity : 0;
   const condensing =
     pending &&
@@ -185,6 +213,7 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
         messages={messages}
         condensations={thread?.condensations ?? []}
         busy={busy}
+        readOnly={readOnly}
         condensing={condensing}
         onRegenerate={(id) => {
           stick.current = true;
@@ -231,6 +260,49 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
             </button>
           </div>
         )}
+        {switchError && (
+          <div className="banner" data-kind="error" role="alert">
+            <p>{switchError}</p>
+            <button
+              type="button"
+              className="icon-button icon-button--small"
+              aria-label="Dismiss"
+              title="Dismiss"
+              onClick={() => {
+                setSwitchError(null);
+              }}
+            >
+              <Icon.X size={14} />
+            </button>
+          </div>
+        )}
+        {readOnly && (
+          <div className="page-model-note" role="status">
+            <p>{pageModel.message ?? `This page's model (${pageModel.name}) isn't available.`}</p>
+            {pageModel.fallback ? (
+              <button
+                type="button"
+                className="secondary-button page-model-note__action"
+                disabled={busy}
+                onClick={takeFallback}
+              >
+                {pageModel.fallback.label}
+              </button>
+            ) : (
+              onManage && (
+                <button
+                  type="button"
+                  className="secondary-button page-model-note__action"
+                  onClick={() => {
+                    onManage("models");
+                  }}
+                >
+                  Download a model
+                </button>
+              )
+            )}
+          </div>
+        )}
         {chat.notice && (
           <div className="banner" data-kind="warning" role="status">
             <p>{chat.notice}</p>
@@ -254,6 +326,17 @@ export function ChatView({ conversationId, onCreated, onChanged }: ChatViewProps
           pending={pending}
           memory={memory}
           blocked={pageNotReady}
+          readOnlyReason={readOnly ? READ_ONLY_REASON : null}
+          footer={
+            <ModelPicker
+              conversationId={conversationId}
+              setup={setup}
+              disabled={busy || pageNotReady}
+              onSwitched={switched}
+              onError={setSwitchError}
+              onManage={onManage}
+            />
+          }
           explainFull={chat.notice === null}
           inputRef={input}
           files={files.chips}

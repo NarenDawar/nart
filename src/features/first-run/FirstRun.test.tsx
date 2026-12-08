@@ -12,6 +12,8 @@ vi.mock("../../ipc/bindings", () => ({
   commands: {
     appStatus: vi.fn(),
     hardwareReport: vi.fn(),
+    libraryView: vi.fn(),
+    listPresets: vi.fn(),
     startModelDownload: vi.fn(),
     cancelModelDownload: vi.fn(),
     getUpdateChecks: vi.fn(),
@@ -102,6 +104,8 @@ beforeEach(() => {
   bus.download = null;
   for (const f of Object.values(commands)) vi.mocked(f).mockReset();
   vi.mocked(commands.hardwareReport).mockResolvedValue(VIEW);
+  vi.mocked(commands.libraryView).mockResolvedValue({ catalog: [], installed: [], modelDir: "" });
+  vi.mocked(commands.listPresets).mockResolvedValue([]);
   vi.mocked(commands.startModelDownload).mockResolvedValue(null);
   vi.mocked(commands.cancelModelDownload).mockResolvedValue(undefined);
   vi.mocked(commands.setUpdateChecks).mockResolvedValue(null);

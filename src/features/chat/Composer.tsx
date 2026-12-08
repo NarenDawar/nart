@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from "react";
+import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { MemoryView } from "../../ipc/bindings";
 import { Icon } from "../../icons";
 import { formatCount, tooBigText, type Chip } from "./useAttachments";
@@ -15,6 +15,10 @@ interface ComposerProps {
   memory: MemoryView | null;
   /** The page is not ready (loading or failed to open): nothing can be sent. */
   blocked?: boolean;
+  /** Why nothing can be sent on this page (its model is not available), in plain words. */
+  readOnlyReason?: string | null;
+  /** Shown under the field: the page's model and preset. */
+  footer?: ReactNode;
   /** Show the one-line memory explanation (off while a more specific notice shows). */
   explainFull?: boolean;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
@@ -57,7 +61,9 @@ export function Composer({
   streaming,
   pending,
   memory,
-  blocked = false,
+  blocked: notReady = false,
+  readOnlyReason = null,
+  footer,
   explainFull = true,
   inputRef,
   files = [],
@@ -73,6 +79,7 @@ export function Composer({
 }: ComposerProps) {
   const own = useRef<HTMLTextAreaElement | null>(null);
   const box = inputRef ?? own;
+  const blocked = notReady || readOnlyReason !== null;
   const canSend =
     value.trim() !== "" &&
     !streaming &&
@@ -161,6 +168,7 @@ export function Composer({
           ))}
         </ul>
       )}
+      {readOnlyReason !== null && <p className="composer__hint">{readOnlyReason}</p>}
       {filesBlocked && <p className="composer__hint">Try a smaller file, or start a new page.</p>}
       {willCondense && !filesBlocked && (
         <p className="composer__hint">Older messages will be condensed to make room.</p>
@@ -222,6 +230,7 @@ export function Composer({
           </button>
         )}
       </div>
+      {footer !== undefined && <div className="composer__foot">{footer}</div>}
     </div>
   );
 }

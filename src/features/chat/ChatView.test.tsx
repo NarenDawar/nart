@@ -1,7 +1,15 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import type { ChatStream, Message, Thread } from "../../ipc/bindings";
+import type {
+  ChatStream,
+  LibraryView,
+  Message,
+  PageModel,
+  Preset,
+  SwitchMarker,
+  Thread,
+} from "../../ipc/bindings";
 
 // A fake event bus in place of Tauri's `chat://stream`.
 const bus = vi.hoisted(() => ({ handler: null as null | ((e: { payload: unknown }) => void) }));
@@ -17,6 +25,12 @@ vi.mock("../../ipc/bindings", () => ({
     attachFile: vi.fn(),
     dropAttachment: vi.fn(),
     pageRoom: vi.fn(),
+    getPageModel: vi.fn(),
+    setPageModel: vi.fn(),
+    libraryView: vi.fn(),
+    listPresets: vi.fn(),
+    getPagePreset: vi.fn(),
+    setPagePreset: vi.fn(),
   },
   events: {
     chatStream: {
@@ -77,9 +91,93 @@ function thread(messages: Message[], extra: Partial<Thread> = {}): Thread {
   };
 }
 
+const GB = 1024 ** 3;
+
+function installed(id: number, name: string, isDefault: boolean) {
+  return {
+    id,
+    name,
+    file: `${name}.gguf`,
+    repo: "unsloth/x",
+    quant: "Q4_K_M",
+    sizeBytes: 2 * GB,
+    license: "Apache-2.0",
+    installedAt: 0,
+    lastUsed: null,
+    isDefault,
+    filePresent: true,
+  };
+}
+
+const LIBRARY: LibraryView = {
+  catalog: [
+    {
+      model: {
+        id: "qwen3.5-4b-q4km",
+        name: "Qwen3.5 4B",
+        blurb: "",
+        sizeBytes: 2 * GB,
+        license: "Apache-2.0",
+        paramsB: 4,
+      },
+      badge: "runs_well",
+      badgeLabel: "Runs well",
+      estTokensPerSec: 31,
+      installed: true,
+    },
+    {
+      model: {
+        id: "qwen3.5-9b-q4km",
+        name: "Qwen3.5 9B",
+        blurb: "",
+        sizeBytes: 5 * GB,
+        license: "Apache-2.0",
+        paramsB: 9,
+      },
+      badge: "runs_slowly",
+      badgeLabel: "Runs, but slowly",
+      estTokensPerSec: 13,
+      installed: true,
+    },
+  ],
+  installed: [installed(1, "Qwen3.5 4B", true), installed(2, "Qwen3.5 9B", false)],
+  modelDir: "C:/models",
+};
+
+const pageModel = (name: string, modelId: number | null): PageModel => ({
+  place: "local",
+  modelId,
+  name,
+  available: true,
+  message: null,
+  fallback: null,
+});
+
+const BALANCED: Preset = {
+  id: 1,
+  name: "Balanced",
+  builtin: true,
+  systemPrompt: "",
+  temperature: 0.7,
+  topP: 0.9,
+  topK: 40,
+  minP: 0.05,
+  repeatPenalty: 1.1,
+  maxTokens: null,
+  contextSize: null,
+};
+
 beforeEach(() => {
   resetStreamStore();
   bus.handler = null;
+  vi.mocked(commands.getPageModel).mockReset().mockResolvedValue(pageModel("Qwen3.5 4B", null));
+  vi.mocked(commands.setPageModel).mockReset();
+  vi.mocked(commands.libraryView).mockReset().mockResolvedValue(structuredClone(LIBRARY));
+  vi.mocked(commands.listPresets)
+    .mockReset()
+    .mockResolvedValue([BALANCED, { ...BALANCED, id: 2, name: "Precise" }]);
+  vi.mocked(commands.getPagePreset).mockReset().mockResolvedValue(BALANCED);
+  vi.mocked(commands.setPagePreset).mockReset();
   vi.mocked(commands.getThread).mockReset();
   vi.mocked(commands.sendMessage).mockReset();
   vi.mocked(commands.attachFile).mockReset();
@@ -558,4 +656,148 @@ test("a refused send keeps the files for another try", async () => {
   await user.type(screen.getByRole("textbox", { name: "Message" }), "Hi{Enter}");
   expect(await screen.findByText(/No model is running/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Remove notes.md" })).toBeInTheDocument();
+});
+
+function withMarker(base: Thread, id: number, marker: SwitchMarker): Thread {
+  const last = base.messages.at(-1);
+  return {
+    ...base,
+    leafId: id,
+    messages: [
+      ...base.messages,
+      {
+        message: {
+          ...msg(id, "assistant", "The model was switched here.", last?.message.id ?? null),
+          role: "system",
+        },
+        siblings: { index: 0, count: 1, ids: [id] },
+        attachments: [],
+        marker,
+      },
+    ],
+  };
+}
+
+test("picker switches the page model and shows a marker", async () => {
+  const user = userEvent.setup();
+  const before = thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]);
+  vi.mocked(commands.getThread).mockResolvedValue(before);
+  vi.mocked(commands.setPageModel).mockImplementation(() => {
+    vi.mocked(commands.getThread).mockResolvedValue(
+      withMarker(before, 3, { switch: "model", to: "Qwen3.5 9B", where: "local" }),
+    );
+    vi.mocked(commands.getPageModel).mockResolvedValue(pageModel("Qwen3.5 9B", 2));
+    return Promise.resolve(pageModel("Qwen3.5 9B", 2));
+  });
+  render(<ChatView conversationId={1} />);
+  await screen.findByText("Hi there.");
+
+  await user.click(await screen.findByRole("button", { name: "Model for this page: Qwen3.5 4B" }));
+  const menu = await screen.findByRole("menu");
+  // Local models first, each with its fit badge; the remote group says why it is empty.
+  expect(within(menu).getByRole("menuitemradio", { name: /Qwen3\.5 9B/ })).toHaveTextContent(
+    "Runs, but slowly",
+  );
+  expect(within(menu).getByRole("menuitem", { name: /Not connected/ })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await user.click(within(menu).getByRole("menuitemradio", { name: /Qwen3\.5 9B/ }));
+
+  expect(commands.setPageModel).toHaveBeenCalledWith(1, { kind: "local", modelId: 2 });
+  expect(await screen.findByText("Switched to Qwen3.5 9B")).toBeInTheDocument();
+  expect(
+    await screen.findByRole("button", { name: "Model for this page: Qwen3.5 9B" }),
+  ).toBeInTheDocument();
+  // The marker is a quiet line, not a reply with tools.
+  expect(screen.queryByText("The model was switched here.")).not.toBeInTheDocument();
+});
+
+test("preset and remote switches read as their own markers", async () => {
+  const base = thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]);
+  vi.mocked(commands.getThread).mockResolvedValue(
+    withMarker(withMarker(base, 3, { switch: "preset", to: "Precise", where: "local" }), 4, {
+      switch: "model",
+      to: "Llama 70B",
+      where: "remote",
+    }),
+  );
+  render(<ChatView conversationId={1} />);
+  expect(await screen.findByText("Preset changed to Precise")).toBeInTheDocument();
+  expect(screen.getByText("Switched to remote engine: Llama 70B")).toBeInTheDocument();
+});
+
+test("the preset picker switches the page preset", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  vi.mocked(commands.setPagePreset).mockResolvedValue({ ...BALANCED, id: 2, name: "Precise" });
+  render(<ChatView conversationId={1} />);
+  await user.click(await screen.findByRole("button", { name: "Preset for this page: Balanced" }));
+  await user.click(await screen.findByRole("menuitemradio", { name: /Precise/ }));
+  expect(commands.setPagePreset).toHaveBeenCalledWith(1, 2);
+});
+
+test("a page whose model is gone is read-only and offers the default", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  vi.mocked(commands.getPageModel).mockResolvedValue({
+    place: "local",
+    modelId: 9,
+    name: "Llama 3.2 3B",
+    available: false,
+    message: "This page's model (Llama 3.2 3B) isn't available.",
+    fallback: { modelId: 1, name: "Qwen3.5 4B", label: "Use Qwen3.5 4B instead" },
+  });
+  vi.mocked(commands.setPageModel).mockResolvedValue(pageModel("Qwen3.5 4B", 1));
+  render(<ChatView conversationId={1} />);
+  expect(
+    await screen.findByText("This page's model (Llama 3.2 3B) isn't available."),
+  ).toBeInTheDocument();
+  const box = screen.getByRole("textbox", { name: "Message" });
+  await user.type(box, "Hello again");
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  expect(screen.getByText(/can.t reply until/i)).toBeInTheDocument();
+
+  vi.mocked(commands.getPageModel).mockResolvedValue(pageModel("Qwen3.5 4B", 1));
+  await user.click(screen.getByRole("button", { name: "Use Qwen3.5 4B instead" }));
+  expect(commands.setPageModel).toHaveBeenCalledWith(1, { kind: "local", modelId: 1 });
+  await vi.waitFor(() => {
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  });
+});
+
+test("the picker is closed to changes while a reply is written, and shows refusals", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([
+      msg(1, "user", "Hello", null),
+      { ...msg(2, "assistant", "Hi", 1), status: "streaming" },
+    ]),
+  );
+  render(<ChatView conversationId={1} />);
+  expect(
+    await screen.findByRole("button", { name: "Model for this page: Qwen3.5 4B" }),
+  ).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Preset for this page: Balanced" })).toBeDisabled();
+
+  // Once it is done, a refusal from the app is shown in plain words.
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi", 1)]),
+  );
+  emit({ assistantMessageId: 2, kind: "done", text: null });
+  vi.mocked(commands.setPageModel).mockRejectedValue({
+    kind: "busy",
+    message: "Another page is writing a reply. Wait for it to finish, then switch.",
+  });
+  const trigger = screen.getByRole("button", { name: "Model for this page: Qwen3.5 4B" });
+  await vi.waitFor(() => {
+    expect(trigger).toBeEnabled();
+  });
+  await user.click(trigger);
+  await user.click(await screen.findByRole("menuitemradio", { name: /Qwen3\.5 9B/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Wait for it to finish, then switch/);
 });

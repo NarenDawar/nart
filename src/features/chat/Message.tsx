@@ -15,6 +15,8 @@ interface MessageProps {
   item: ChatMessage;
   /** A reply is being written or a send is waiting: no new branches now. */
   busy: boolean;
+  /** The page's model is not available: no new versions can be written. */
+  readOnly?: boolean;
   /** This reply is waiting for the send to return and memory is nearly full. */
   condensing?: boolean;
   onRegenerate: (id: MessageId) => void;
@@ -22,7 +24,7 @@ interface MessageProps {
   onSwitch: (id: MessageId) => void;
 }
 
-function UserMessage({ item, busy, onEdit, onSwitch }: MessageProps) {
+function UserMessage({ item, busy, readOnly = false, onEdit, onSwitch }: MessageProps) {
   const { message, siblings } = item;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
@@ -46,7 +48,7 @@ function UserMessage({ item, busy, onEdit, onSwitch }: MessageProps) {
 
   const save = () => {
     const text = draft.trim();
-    if (text === "" || busy) return;
+    if (text === "" || busy || readOnly) return;
     setEditing(false);
     if (text !== message.content.trim()) onEdit(message.id, text);
   };
@@ -90,7 +92,7 @@ function UserMessage({ item, busy, onEdit, onSwitch }: MessageProps) {
             <button
               type="button"
               className="text-button text-button--primary"
-              disabled={busy || draft.trim() === ""}
+              disabled={busy || readOnly || draft.trim() === ""}
               onClick={save}
             >
               Send
@@ -128,7 +130,7 @@ function UserMessage({ item, busy, onEdit, onSwitch }: MessageProps) {
               className="icon-button"
               aria-label="Edit"
               title="Edit"
-              disabled={busy}
+              disabled={busy || readOnly}
               onClick={() => {
                 setDraft(message.content);
                 setEditing(true);
@@ -143,7 +145,14 @@ function UserMessage({ item, busy, onEdit, onSwitch }: MessageProps) {
   );
 }
 
-function AssistantMessage({ item, busy, condensing, onRegenerate, onSwitch }: MessageProps) {
+function AssistantMessage({
+  item,
+  busy,
+  readOnly = false,
+  condensing,
+  onRegenerate,
+  onSwitch,
+}: MessageProps) {
   const { message, siblings, errorText, lengthLimited } = item;
   const streaming = message.status === "streaming";
   const failed = message.status === "interrupted" || message.status === "error";
@@ -170,7 +179,7 @@ function AssistantMessage({ item, busy, condensing, onRegenerate, onSwitch }: Me
           <button
             type="button"
             className="text-button text-button--primary"
-            disabled={busy}
+            disabled={busy || readOnly}
             onClick={() => {
               onRegenerate(message.id);
             }}
@@ -193,7 +202,7 @@ function AssistantMessage({ item, busy, condensing, onRegenerate, onSwitch }: Me
                 className="icon-button"
                 aria-label="Write again"
                 title="Write again"
-                disabled={busy}
+                disabled={busy || readOnly}
                 onClick={() => {
                   onRegenerate(message.id);
                 }}

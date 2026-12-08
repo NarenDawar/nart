@@ -25,6 +25,17 @@
   letter-spacing: var(--tracking-tight);
 }
 
+/* Headings take focus when the page's picker opens a section; a ring only for keyboard users. */
+.settings-section__title:focus {
+  outline: none;
+}
+
+.settings-section__title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
 .settings-section__lead,
 .settings-sub__lead {
   max-width: 62ch;

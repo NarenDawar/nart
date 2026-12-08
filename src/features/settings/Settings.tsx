@@ -1,6 +1,8 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { APP_NAME } from "../../brand";
 import type { ReadingWidth, TextSize, ThemeChoice } from "../../ipc/bindings";
+import { Library } from "../library/Library";
+import { Presets } from "../presets/Presets";
 import { DataControls } from "./DataControls";
 import { NetworkLog } from "./NetworkLog";
 import { useSettings } from "./useSettings";
@@ -192,9 +194,24 @@ function ContextSize({
   );
 }
 
-/** The Settings page: appearance, privacy, your data, advanced. */
-export function Settings({ onDeleted }: { onDeleted: (notice: string | null) => void }) {
+/** The Settings page: appearance, models, presets, privacy, your data, advanced. */
+export function Settings({
+  onDeleted,
+  focus = null,
+}: {
+  onDeleted: (notice: string | null) => void;
+  /** A section to bring into view on opening (from the page's model picker). */
+  focus?: "models" | "presets" | null;
+}) {
   const { settings, error, update, reload } = useSettings();
+  const loaded = settings !== null;
+
+  useEffect(() => {
+    if (!loaded || focus === null) return;
+    const heading = document.getElementById(`set-${focus}`);
+    heading?.scrollIntoView({ block: "start" });
+    heading?.focus({ preventScroll: true });
+  }, [loaded, focus]);
 
   if (settings === null) {
     return (
@@ -249,6 +266,31 @@ export function Settings({ onDeleted }: { onDeleted: (notice: string | null) => 
             value={settings.readingWidth}
             options={WIDTHS}
             onChange={(readingWidth) => void update({ readingWidth })}
+          />
+        </section>
+
+        <section className="settings-section" aria-labelledby="set-models">
+          <h2 className="settings-section__title" id="set-models" tabIndex={-1}>
+            Models
+          </h2>
+          <p className="settings-section__lead">
+            A model is what writes the replies. Each one runs on this computer, so a bigger model
+            writes better but needs more memory and is slower.
+          </p>
+          <Library />
+        </section>
+
+        <section className="settings-section" aria-labelledby="set-presets">
+          <h2 className="settings-section__title" id="set-presets" tabIndex={-1}>
+            Presets
+          </h2>
+          <p className="settings-section__lead">
+            A preset is what the model is told before every message, and how freely it writes. Each
+            page has its own, chosen under its message box.
+          </p>
+          <Presets
+            showAdvanced={settings.showAdvanced}
+            onShowAdvanced={(showAdvanced) => void update({ showAdvanced })}
           />
         </section>
 

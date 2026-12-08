@@ -18,6 +18,8 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
   const pages = useConversations();
   const [selected, setSelected] = useState<ConversationId | null>(null);
   const [inSettings, setInSettings] = useState(false);
+  /** Where Settings opens when the page's picker sent the person there. */
+  const [settingsFocus, setSettingsFocus] = useState<"models" | "presets" | null>(null);
   const refresh = pages.refresh;
 
   // The saved appearance, in case the remembered one is out of date.
@@ -40,6 +42,7 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
             setInSettings(false);
           }}
           onOpenSettings={() => {
+            setSettingsFocus(null);
             setInSettings(true);
           }}
         >
@@ -73,7 +76,7 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
       }
       main={
         inSettings ? (
-          <Settings onDeleted={onDeleted} />
+          <Settings onDeleted={onDeleted} focus={settingsFocus} />
         ) : (
           <ChatView
             conversationId={selected}
@@ -82,6 +85,10 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
               void refresh();
             }}
             onChanged={() => void refresh()}
+            onManage={(where) => {
+              setSettingsFocus(where);
+              setInSettings(true);
+            }}
           />
         )
       }

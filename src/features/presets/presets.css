@@ -1,0 +1,211 @@
+/* Settings, Presets: a short list to pick from, and the chosen one below it. */
+
+.presets {
+  margin-top: var(--space-6);
+}
+
+.presets__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.presets__label {
+  font-weight: var(--weight-medium);
+}
+
+.presets__tools {
+  display: flex;
+  gap: var(--space-1);
+  margin-right: calc(-1 * var(--space-3));
+}
+
+/* The list: one row per preset, the chosen one filled like a selected page. */
+
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--space-2);
+  padding: var(--space-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--field);
+}
+
+.preset-list__option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0.4375rem var(--space-3);
+  border-radius: var(--radius-control);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.preset-list__option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.preset-list__option:hover {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.preset-list__option:has(input:checked) {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.preset-list__option:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.preset-list__name {
+  min-width: 0;
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.preset-list__tag {
+  margin-left: auto;
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* The editor */
+
+.preset-editor {
+  margin-top: var(--space-6);
+}
+
+.preset-editor__builtin {
+  max-width: 62ch;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-control);
+  background: var(--panel);
+  color: var(--ink-2);
+}
+
+.preset-editor__builtin strong {
+  color: var(--ink);
+  font-weight: var(--weight-semibold);
+}
+
+.preset-field + .preset-field,
+.preset-editor__builtin + .preset-field {
+  margin-top: var(--space-5);
+}
+
+.preset-field__label {
+  display: block;
+  font-weight: var(--weight-medium);
+}
+
+.preset-field__help {
+  max-width: 62ch;
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+.preset-field__input {
+  display: block;
+  width: 100%;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--field);
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.preset-field__input:hover:not(:read-only) {
+  border-color: color-mix(in srgb, var(--line) 50%, var(--ink-3));
+}
+
+.preset-field__input:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.preset-field__input:read-only {
+  background: var(--panel);
+  color: var(--ink-2);
+}
+
+.preset-field__textarea {
+  min-height: 6.5rem;
+  resize: vertical;
+  font-family: var(--font-reply);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+/* Number fields sit two to a row where there is room. */
+
+.preset-numbers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--space-5) var(--space-6);
+  margin-top: var(--space-5);
+}
+
+.preset-field--number + .preset-field--number {
+  margin-top: 0;
+}
+
+.preset-field--number {
+  display: flex;
+  flex-direction: column;
+}
+
+.preset-field__input--number {
+  width: 8rem;
+  height: 2.25rem;
+  padding-block: 0;
+}
+
+.preset-advanced {
+  margin-top: var(--space-5);
+}
+
+.preset-advanced__row {
+  margin-top: 0;
+}
+
+.preset-advanced__help {
+  margin-top: var(--space-1);
+  margin-left: calc(2.25rem + var(--space-3));
+}
+
+.preset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-6);
+}
+
+.preset-delete {
+  margin-left: auto;
+  color: var(--danger);
+}
+
+.preset-delete:hover:not(:disabled) {
+  background: var(--danger-soft);
+}

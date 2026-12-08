@@ -9,9 +9,12 @@ vi.mock("../../ipc/bindings", () => ({
     networkLog: vi.fn(),
     exportAll: vi.fn(),
     deleteAllData: vi.fn(),
+    libraryView: vi.fn(),
+    listPresets: vi.fn(),
   },
   events: {
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    setupDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -50,6 +53,8 @@ beforeEach(() => {
   for (const f of Object.values(commands)) vi.mocked(f).mockReset();
   seed(BASE);
   vi.mocked(commands.networkLog).mockResolvedValue([]);
+  vi.mocked(commands.libraryView).mockResolvedValue({ catalog: [], installed: [], modelDir: "" });
+  vi.mocked(commands.listPresets).mockResolvedValue([]);
   vi.mocked(commands.updateSettings).mockImplementation((patch) => {
     const { contextOverride, ...rest } = patch;
     const set = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null));

@@ -2,12 +2,15 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import type { CondensationMark, MessageId } from "../../ipc/bindings";
 import { CondensedMark } from "./CondensedMark";
 import { Message } from "./Message";
+import { SwitchMarker } from "./SwitchMarker";
 import type { ChatMessage } from "./useChatStream";
 
 interface MessageListProps {
   messages: ChatMessage[];
   condensations: CondensationMark[];
   busy: boolean;
+  /** The page's model is not available: nothing new can be written here. */
+  readOnly?: boolean;
   /** The reply that is waiting for its send may be condensing first. */
   condensing: boolean;
   onRegenerate: (id: MessageId) => void;
@@ -59,6 +62,7 @@ export function MessageList({
   messages,
   condensations,
   busy,
+  readOnly = false,
   condensing,
   onRegenerate,
   onEdit,
@@ -66,24 +70,39 @@ export function MessageList({
 }: MessageListProps) {
   const announcement = useStreamAnnouncer(messages);
   const marksAfter = new Map(condensations.map((c) => [c.afterMessageId, c.summary]));
+  // The last message that is not a switch line keeps its tools in view.
+  let lastShown = -1;
+  messages.forEach((m, i) => {
+    if (m.marker === null && m.message.role !== "system") lastShown = i;
+  });
   return (
     <>
       <ol className="messages" aria-label="Messages">
         {messages.map((item, i) => {
           const summary = marksAfter.get(item.message.id);
           const last = i === messages.length - 1;
-          return (
-            <Fragment key={item.message.id}>
-              <li className="messages__item" data-last={last}>
+          // A switch of model or preset: a quiet line, never a reply.
+          const row =
+            item.marker !== null ? (
+              <li className="messages__item messages__item--switch">
+                <SwitchMarker marker={item.marker} />
+              </li>
+            ) : item.message.role === "system" ? null : (
+              <li className="messages__item" data-last={i === lastShown}>
                 <Message
                   item={item}
                   busy={busy}
-                  condensing={last && condensing}
+                  readOnly={readOnly}
+                  condensing={i === lastShown && condensing}
                   onRegenerate={onRegenerate}
                   onEdit={onEdit}
                   onSwitch={onSwitch}
                 />
               </li>
+            );
+          return (
+            <Fragment key={item.message.id}>
+              {row}
               {summary !== undefined && !last && (
                 <li className="messages__item messages__item--mark">
                   <CondensedMark summary={summary} />
