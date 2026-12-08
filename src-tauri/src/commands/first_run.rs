@@ -6,12 +6,14 @@
 //! can be tested without Tauri; the commands only unwrap app state.
 //!
 //! Settings keys: `update_checks` (bool, default false), `default_model_id`
-//! (a catalog id), `calibration` (`Calibration`).
+//! (a catalog id, or `installed:<id>` for a model not in the catalog; see
+//! `library::default_installed_id`), `calibration` (`Calibration`).
 
 use crate::catalog::{self, Catalog, CatalogModel, CatalogRole};
-use crate::commands::settings::{context_request, engine_cpu_only, remember_engine_cpu_only};
+use crate::commands::settings::{engine_cpu_only, remember_engine_cpu_only};
 use crate::engine::calibrate::{self, Calibration};
 use crate::engine::context::choose_context_size_with;
+use crate::engine::router::{EngineLauncher, LaunchSpec, Launched};
 use crate::engine::sidecar::{MSG_CPU_ONLY, Supervisor, small_batches_for};
 use crate::error::{AppError, Result};
 use crate::hardware::{self, Recommendation};
@@ -65,20 +67,13 @@ pub struct AppStatus {
 }
 
 /// The default model, when it is chosen, installed and its file is present.
-pub fn default_model(
-    store: &Store,
-    catalog: &Catalog,
-) -> Result<Option<(CatalogModel, InstalledModel)>> {
-    let Some(id) = settings::get::<String>(store, DEFAULT_MODEL_ID)? else {
-        return Ok(None);
-    };
-    let Some(cm) = catalog.get(&id) else {
-        return Ok(None);
-    };
-    let installed = models::list_installed(store)?
-        .into_iter()
-        .find(|m| m.file == cm.file && Path::new(&m.path).is_file());
-    Ok(installed.map(|m| (cm.clone(), m)))
+/// It may be a catalog model or any installed one (`installed:<id>`, such
+/// as a Hugging Face download).
+pub fn default_model(store: &Store, catalog: &Catalog) -> Result<Option<InstalledModel>> {
+    match crate::library::default_installed_id(store, catalog) {
+        Some(id) => Ok(Some(models::get(store, id)?)),
+        None => Ok(None),
+    }
 }
 
 /// What the app should show now.
@@ -617,10 +612,11 @@ impl EngineSlot {
     }
 }
 
-/// Loads the default model in the background: on the graphics chip first,
-/// then once more on the processor if that fails. Does nothing while a start
-/// is already under way or the engine is ready.
-pub fn start_engine<R: Runtime>(app: AppHandle<R>) {
+/// Loads `model` (`None`: the default model) in the background through the
+/// router: on the graphics chip first, then once more on the processor if
+/// that fails. Does nothing while a start is already under way or the
+/// engine is ready. Pages load their own model when they send.
+pub fn start_engine<R: Runtime>(app: AppHandle<R>, model: Option<i64>) {
     if !app.state::<AppState>().engine_slot.begin_start() {
         return;
     }
@@ -628,30 +624,47 @@ pub fn start_engine<R: Runtime>(app: AppHandle<R>) {
         let state = app.state::<AppState>();
         let r = async {
             let store = state.store()?;
-            let (cm, im) = default_model(&store, &catalog::load())?
-                .ok_or_else(|| AppError::EngineUnavailable(MSG_NO_MODEL.into()))?;
-            let dir = state.models_dir()?;
-            let hw = tauri::async_runtime::spawn_blocking(move || hardware::detect(&dir))
-                .await
-                .map_err(|e| AppError::Io(e.to_string()))?;
-            let ctx = choose_context_size_with(
-                cm.max_context,
-                cm.size_bytes,
-                &hw,
-                context_request(&store),
-            );
-            let small_batches = small_batches_for(&hw, engine_cpu_only(&store));
-            let (sup, cpu_only) =
-                Supervisor::start_auto(&app, Path::new(&im.path), ctx, small_batches).await?;
-            note_gpu_finding(&store, &sup);
-            Ok((sup, cpu_only))
+            state.router.preload(&store, model).await
         }
         .await;
-        match r {
-            Ok((sup, cpu_only)) => install_engine(&app, sup, cpu_only),
-            Err(e) => state.engine_slot.set(EnginePhase::failed(&e)),
+        if let Err(e) = r {
+            state.engine_slot.set(EnginePhase::failed(&e));
         }
     });
+}
+
+/// Starts models with Plan 1's supervisor: the bundled `llama-server`
+/// sidecar, with the context size chosen for this PC (or the one asked for).
+pub struct SidecarLauncher<R: Runtime> {
+    app: AppHandle<R>,
+}
+
+impl<R: Runtime> SidecarLauncher<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
+        SidecarLauncher { app }
+    }
+}
+
+#[async_trait::async_trait]
+impl<R: Runtime> EngineLauncher for SidecarLauncher<R> {
+    async fn launch(&self, spec: &LaunchSpec) -> Result<Launched> {
+        let state = self.app.state::<AppState>();
+        let store = state.store()?;
+        let dir = state.models_dir()?;
+        let hw = tauri::async_runtime::spawn_blocking(move || hardware::detect(&dir))
+            .await
+            .map_err(|e| AppError::Io(e.to_string()))?;
+        let ctx =
+            choose_context_size_with(spec.model_max, spec.size_bytes, &hw, spec.key.ctx_request);
+        let small_batches = small_batches_for(&hw, engine_cpu_only(&store));
+        let (sup, cpu_only) =
+            Supervisor::start_auto(&self.app, &spec.path, ctx, small_batches).await?;
+        note_gpu_finding(&store, &sup);
+        Ok(Launched {
+            running: Arc::new(sup),
+            cpu_only,
+        })
+    }
 }
 
 /// If the server said it found no usable graphics chip, remembers that so
@@ -663,35 +676,6 @@ fn note_gpu_finding(store: &Store, sup: &Supervisor) {
         && remember_engine_cpu_only(store).is_err()
     {
         crate::log_error!("could not save that this PC has no usable graphics chip");
-    }
-}
-
-/// Makes a started engine the running one and watches it: if its
-/// supervisor later gives up restarting it, the phase turns `Failed`.
-pub fn install_engine<R: Runtime>(app: &AppHandle<R>, sup: Supervisor, cpu_only: bool) {
-    let sup = Arc::new(sup);
-    let state = app.state::<AppState>();
-    state.set_supervisor(Some(sup.clone()));
-    state.engine_slot.set(EnginePhase::Ready { cpu_only });
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        follow_give_up(&app.state::<AppState>(), sup).await;
-    });
-}
-
-/// Waits until `sup` gives up (or is stopped). After a give-up the dead
-/// supervisor is taken out and the phase turns `Failed` with the reason, so
-/// the top bar shows "Try again" and `retry_engine` really starts a new one.
-/// A supervisor that was already replaced changes nothing.
-pub async fn follow_give_up(state: &AppState, sup: Arc<Supervisor>) {
-    if !sup.gave_up_or_stopped().await {
-        return;
-    }
-    if state.retire_supervisor(&sup) {
-        sup.stop();
-        state
-            .engine_slot
-            .set(EnginePhase::failed(&sup.give_up_error()));
     }
 }
 
@@ -744,18 +728,32 @@ pub fn engine_status_of(p: &EnginePhase) -> EngineStatus {
     }
 }
 
-/// Whether the model is loading, ready (and on what) or failed.
+/// "Loading <model>…", the engine note while a model loads.
+pub fn msg_loading(name: &str) -> String {
+    format!("Loading {name}\u{2026}")
+}
+
+/// `engine_status_of`, with the name of the model being loaded.
+pub fn engine_status_now(state: &AppState) -> EngineStatus {
+    let mut st = engine_status_of(&state.engine_slot.get());
+    if st.phase == EnginePhaseKind::Starting {
+        st.message = state.router.loading_name().map(|n| msg_loading(&n));
+    }
+    st
+}
+
+/// Whether the model is loading (and which), ready (and on what) or failed.
 #[tauri::command]
 #[specta::specta]
 pub fn engine_status(state: State<'_, AppState>) -> EngineStatus {
-    engine_status_of(&state.engine_slot.get())
+    engine_status_now(&state)
 }
 
 /// Tries to load the default model again after a failure.
 #[tauri::command]
 #[specta::specta]
 pub fn retry_engine(app: AppHandle) {
-    start_engine(app);
+    start_engine(app, None);
 }
 
 // ----------------------------------------------------------- calibration
@@ -816,15 +814,22 @@ impl TokenSlot {
 #[specta::specta]
 pub async fn run_calibration(app: AppHandle, state: State<'_, AppState>) -> Result<Calibration> {
     let (id, cancel) = state.calibration.begin();
-    start_engine(app.clone());
+    start_engine(app.clone(), None);
     let r = async {
         let cpu_only = state.engine_slot.wait_ready(&cancel).await?;
         let engine = state.engine()?;
         let mut c = calibrate::run(&*engine, cancel).await?;
         c.cpu_only = cpu_only;
         let store = state.store()?;
-        // The speed is of the model that was loaded, the default.
-        c.model_params_b = default_model(&store, &catalog::load())?.map(|(cm, _)| cm.params_b);
+        // The speed is of the model that was loaded (the default, unless a
+        // page switched it meanwhile). A model not in the catalog has no size
+        // on record, so the estimates then assume the default model's.
+        let catalog = catalog::load();
+        c.model_params_b = state
+            .router
+            .loaded_model()
+            .and_then(|id| models::get(&store, id).ok())
+            .and_then(|m| crate::library::catalog_entry_of(&catalog, &m).map(|cm| cm.params_b));
         settings::set(&store, CALIBRATION, &c)?;
         Ok(c)
     }
@@ -919,7 +924,7 @@ pub fn reset_after_key_loss(
     state.set_store(Arc::new(store))?;
     crate::commands::privacy::ensure_net_forwarder(&app, &state);
     if status(&state).kind == AppStatusKind::Ready {
-        start_engine(app);
+        start_engine(app, None);
     }
     Ok(())
 }
@@ -1373,41 +1378,14 @@ mod tests {
         assert_eq!(st.message.as_deref(), Some(MSG_CPU_ONLY));
     }
 
-    #[tokio::test]
-    async fn a_supervisor_that_gives_up_leaves_a_retryable_failure() {
+    #[test]
+    fn the_engine_note_names_the_model_being_loaded() {
         let s = AppState::default();
-        let (sup, crash) = crate::engine::sidecar::tests::supervisor_that_will_give_up().await;
-        let sup = Arc::new(sup);
-        s.set_supervisor(Some(sup.clone()));
-        s.engine_slot.set(EnginePhase::Ready { cpu_only: false });
-        crash();
-        tokio::time::timeout(std::time::Duration::from_secs(10), follow_give_up(&s, sup))
-            .await
-            .unwrap();
-        let st = engine_status_of(&s.engine_slot.get());
-        assert_eq!(st.phase, EnginePhaseKind::Failed);
-        assert!(st.message.unwrap().contains("Try again"));
-        // Sending fails with that reason, and Try again starts afresh.
-        assert!(
-            matches!(s.engine(), Err(AppError::EngineUnavailable(m)) if m.contains("could not be restarted"))
-        );
-        assert!(s.engine_slot.begin_start());
-    }
-
-    #[tokio::test]
-    async fn a_replaced_supervisor_giving_up_changes_nothing() {
-        let s = AppState::default();
-        let (old, crash) = crate::engine::sidecar::tests::supervisor_that_will_give_up().await;
-        let (new, _) = crate::engine::sidecar::tests::running_supervisor().await;
-        let old = Arc::new(old);
-        s.set_supervisor(Some(Arc::new(new)));
-        s.engine_slot.set(EnginePhase::Ready { cpu_only: false });
-        crash();
-        tokio::time::timeout(std::time::Duration::from_secs(10), follow_give_up(&s, old))
-            .await
-            .unwrap();
-        assert_eq!(s.engine_slot.get(), EnginePhase::Ready { cpu_only: false });
-        assert!(s.engine().is_ok());
+        s.engine_slot.set(EnginePhase::Starting);
+        // Nothing named yet: no note.
+        assert_eq!(engine_status_now(&s).message, None);
+        assert_eq!(msg_loading("Qwen3.5 4B"), "Loading Qwen3.5 4B\u{2026}");
+        assert!(!msg_loading("x").contains('\u{2014}'));
     }
 
     #[test]

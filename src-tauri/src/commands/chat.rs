@@ -5,11 +5,13 @@
 //! `chat://stream` events. Listen before sending, and match events on
 //! `assistantMessageId`: the `condensed` / `warning` notices may arrive
 //! before the command's result does.
+//!
+//! The engine comes from the router: a send loads the page's model if
+//! another one is loaded (see `engine::router`).
 
 use crate::AppState;
 use crate::chat::attachments::{self, AttachmentInfo, PageRoom};
 use crate::chat::service::{self, ChatStream, PreparedReply, SendResult, Thread};
-use crate::engine::Engine;
 use crate::error::AppError;
 use crate::store::Store;
 use crate::store::conversations::{ConversationId, MessageId};
@@ -21,12 +23,12 @@ impl tauri_specta::Event for ChatStream {
     const NAME: &'static str = "chat://stream";
 }
 
-fn spawn_reply(app: AppHandle, store: Arc<Store>, engine: Arc<dyn Engine>, p: PreparedReply) {
+fn spawn_reply(app: AppHandle, store: Arc<Store>, p: PreparedReply) {
     tauri::async_runtime::spawn(async move {
         let emit = move |ev: ChatStream| {
             let _ = app.emit(<ChatStream as tauri_specta::Event>::NAME, ev);
         };
-        service::run_reply(&store, &*engine, p, &emit).await;
+        service::run_reply(&store, p, &emit).await;
     });
 }
 
@@ -45,14 +47,14 @@ pub async fn send_message(
     attachment_ids: Vec<i64>,
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
-    let engine = state.engine()?;
+    let engines = state.page_engines(store.clone());
     let p = attachments::with_taken(&state.pending, &attachment_ids, |files| {
-        let (store, engine) = (&store, &engine);
+        let (store, engines) = (&store, &engines);
         let (streams, text) = (&state.active_streams, &text);
         async move {
             service::send_message(
                 store,
-                &**engine,
+                engines,
                 streams,
                 conversation_id,
                 parent_id,
@@ -64,7 +66,7 @@ pub async fn send_message(
     })
     .await?;
     let result = p.result;
-    spawn_reply(app, store, engine, p);
+    spawn_reply(app, store, p);
     Ok(result)
 }
 
@@ -77,16 +79,16 @@ pub async fn regenerate(
     assistant_message_id: MessageId,
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
-    let engine = state.engine()?;
+    let engines = state.page_engines(store.clone());
     let p = service::regenerate(
         &store,
-        &*engine,
+        &engines,
         &state.active_streams,
         assistant_message_id,
     )
     .await?;
     let result = p.result;
-    spawn_reply(app, store, engine, p);
+    spawn_reply(app, store, p);
     Ok(result)
 }
 
@@ -103,12 +105,12 @@ pub async fn edit_message(
     attachment_ids: Option<Vec<i64>>,
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
-    let engine = state.engine()?;
+    let engines = state.page_engines(store.clone());
     let p = match attachment_ids {
         None => {
             service::edit_message(
                 &store,
-                &*engine,
+                &engines,
                 &state.active_streams,
                 user_message_id,
                 &text,
@@ -118,12 +120,12 @@ pub async fn edit_message(
         }
         Some(ids) => {
             attachments::with_taken(&state.pending, &ids, |files| {
-                let (store, engine) = (&store, &engine);
+                let (store, engines) = (&store, &engines);
                 let (streams, text) = (&state.active_streams, &text);
                 async move {
                     service::edit_message(
                         store,
-                        &**engine,
+                        engines,
                         streams,
                         user_message_id,
                         text,
@@ -136,7 +138,7 @@ pub async fn edit_message(
         }
     };
     let result = p.result;
-    spawn_reply(app, store, engine, p);
+    spawn_reply(app, store, p);
     Ok(result)
 }
 
@@ -148,6 +150,8 @@ pub fn stop_generation(state: State<'_, AppState>, assistant_message_id: Message
 }
 
 /// The branch ending at `leaf_id` (or the conversation's active branch).
+/// Memory is measured only when the page's own model is loaded; opening a
+/// page never loads a model.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_thread(
@@ -156,7 +160,7 @@ pub async fn get_thread(
     leaf_id: Option<MessageId>,
 ) -> Result<Thread, AppError> {
     let store = state.store()?;
-    let engine = state.engine().ok();
+    let engine = state.router.loaded_for(&store, Some(conversation_id));
     service::get_thread(&store, engine.as_deref(), conversation_id, leaf_id).await
 }
 
@@ -168,14 +172,16 @@ pub async fn switch_branch(
     message_id: MessageId,
 ) -> Result<Thread, AppError> {
     let store = state.store()?;
-    let engine = state.engine().ok();
+    let page = crate::store::conversations::get_message(&store, message_id)?.conversation_id;
+    let engine = state.router.loaded_for(&store, Some(page));
     service::switch_branch(&store, engine.as_deref(), message_id).await
 }
 
 /// Read a text or PDF file, count its tokens and hold it for the next send.
 /// `conversation_id` / `leaf_id` name the page and branch the file is for, so
 /// the result can say how much room is left there. The file is read only from
-/// `path`, and only after its size is checked.
+/// `path`, and only after its size is checked. Counting needs the page's
+/// model, so it is loaded if another one is.
 #[tauri::command]
 #[specta::specta]
 pub async fn attach_file(
@@ -185,7 +191,7 @@ pub async fn attach_file(
     leaf_id: Option<MessageId>,
 ) -> Result<AttachmentInfo, AppError> {
     let store = state.store()?;
-    let engine = state.engine()?;
+    let engine = state.router.engine_for(&store, conversation_id).await?;
     attachments::attach(
         &store,
         &*engine,
@@ -207,7 +213,7 @@ pub async fn page_room(
     leaf_id: Option<MessageId>,
 ) -> Result<PageRoom, AppError> {
     let store = state.store()?;
-    let engine = state.engine()?;
+    let engine = state.router.engine_for(&store, conversation_id).await?;
     service::page_room(&store, &*engine, conversation_id, leaf_id).await
 }
 
@@ -262,7 +268,7 @@ mod tests {
 
         async fn run(&self, p: PreparedReply) -> ReplyOutcome {
             let emit = self.emitter();
-            run_reply(&self.store, &self.engine, p, &emit).await
+            run_reply(&self.store, p, &emit).await
         }
 
         async fn send(

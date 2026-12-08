@@ -540,23 +540,27 @@ mod tests {
     fn a_presets_context_wins_and_the_settings_override_is_the_fallback() {
         let (_d, _k, s) = fresh();
         let streams = std::sync::Arc::new(ActiveStreams::default());
+        let c = create_conversation(&s, "t", None).unwrap();
+        let other = create_conversation(&s, "u", None).unwrap();
         // Nothing set anywhere: automatic.
-        assert_eq!(context_request(&s), None);
+        assert_eq!(context_request(&s, Some(c)), None);
+        assert_eq!(context_request(&s, None), None);
         // Only the Settings override: it is used.
         settings::set(&s, CONTEXT_OVERRIDE, &4096u32).unwrap();
-        assert_eq!(context_request(&s), Some(4096));
-        // The newest page's preset has a size: it wins.
+        assert_eq!(context_request(&s, Some(c)), Some(4096));
+        // The page's preset has a size: it wins, for that page only.
         let mut big = input("Long");
         big.context_size = Some(16384);
         let long = save(&s, &big).unwrap();
-        let c = create_conversation(&s, "t", None).unwrap();
         apply_page_preset(&s, &streams, c, long.id).unwrap();
-        assert_eq!(context_request(&s), Some(16384));
+        assert_eq!(context_request(&s, Some(c)), Some(16384));
+        assert_eq!(context_request(&s, Some(other)), Some(4096));
+        assert_eq!(context_request(&s, None), Some(4096));
         // A preset with no size leaves the override in charge.
         let mut none = input("Plain");
         none.context_size = None;
         let plain_p = save(&s, &none).unwrap();
         apply_page_preset(&s, &streams, c, plain_p.id).unwrap();
-        assert_eq!(context_request(&s), Some(4096));
+        assert_eq!(context_request(&s, Some(c)), Some(4096));
     }
 }

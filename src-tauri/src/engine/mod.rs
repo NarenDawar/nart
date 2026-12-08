@@ -13,6 +13,7 @@ pub mod context;
 #[cfg(windows)]
 pub mod job;
 pub mod llama;
+pub mod router;
 pub mod sidecar;
 pub(crate) mod stall;
 
@@ -101,6 +102,32 @@ pub trait Engine: Send + Sync {
         tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<()>;
+}
+
+/// Gives the chat service the engine that answers a page. The app's
+/// `router::PageEngines` loads the page's model if needed; tests use a
+/// `FakeEngine`, which answers every page.
+#[async_trait]
+pub trait EngineSource: Send + Sync {
+    /// The engine for `page` (`None`: a page not created yet, which uses the
+    /// default model). Call it while holding `page`'s stream slot, so the
+    /// engine counts as in use by that page until the slot is freed.
+    async fn engine_for(
+        &self,
+        page: Option<crate::store::conversations::ConversationId>,
+    ) -> Result<std::sync::Arc<dyn Engine>>;
+}
+
+/// One running engine answers every page (tests and tools with a single
+/// engine, no router).
+#[async_trait]
+impl<E: Engine + 'static> EngineSource for std::sync::Arc<E> {
+    async fn engine_for(
+        &self,
+        _page: Option<crate::store::conversations::ConversationId>,
+    ) -> Result<std::sync::Arc<dyn Engine>> {
+        Ok(self.clone())
+    }
 }
 
 #[cfg(any(test, feature = "test-util"))]

@@ -16,7 +16,7 @@ use chat::attachments::PendingAttachments;
 use chat::service::{ActiveStreams, ChatStream};
 use commands::first_run::{EnginePhase, EngineSlot, SetupDownload};
 use engine::Engine;
-use engine::sidecar::Supervisor;
+use engine::router::{EngineRouter, PageEngines};
 use error::{AppError, Result};
 use net::NetDoor;
 use std::path::{Path, PathBuf};
@@ -56,9 +56,8 @@ pub type SharedKeys = Arc<dyn KeySource + Send + Sync>;
 ///
 /// The store and the network door are set once, when the database opens. It
 /// may stay closed at launch (its key is missing); `reset_after_key_loss`
-/// then opens a fresh one. The supervisor is set once a model is started:
-/// at launch when a default model is installed, or at the end of first run.
-#[derive(Default)]
+/// then opens a fresh one. The router loads a page's model when the page
+/// needs it (and the default model at launch, or at the end of first run).
 pub struct AppState {
     store: OnceLock<Arc<Store>>,
     door: OnceLock<Arc<NetDoor>>,
@@ -66,9 +65,10 @@ pub struct AppState {
     /// The folder holding the database (and `models/`).
     data_dir: OnceLock<PathBuf>,
     keys: OnceLock<SharedKeys>,
-    supervisor: RwLock<Option<Arc<Supervisor>>>,
+    /// Which engine answers a page; holds the one loaded model.
+    pub router: EngineRouter,
     /// Starting / ready / failed, for the status line and first run.
-    pub engine_slot: EngineSlot,
+    pub engine_slot: Arc<EngineSlot>,
     /// Set by the debug-only dev hook (`MOSS_DEV_MODEL`).
     pub dev_model: std::sync::atomic::AtomicBool,
     pub active_streams: Arc<ActiveStreams>,
@@ -80,6 +80,28 @@ pub struct AppState {
     pub download: Mutex<Option<CancellationToken>>,
     /// The speed check in progress, if any (cancel = skip).
     pub calibration: commands::first_run::TokenSlot,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        let active_streams = Arc::new(ActiveStreams::default());
+        let engine_slot = Arc::new(EngineSlot::default());
+        AppState {
+            store: OnceLock::new(),
+            door: OnceLock::new(),
+            open_state: RwLock::default(),
+            data_dir: OnceLock::new(),
+            keys: OnceLock::new(),
+            router: EngineRouter::new(active_streams.clone(), engine_slot.clone()),
+            engine_slot,
+            dev_model: Default::default(),
+            active_streams,
+            net_forwarder: Default::default(),
+            pending: PendingAttachments::default(),
+            download: Mutex::default(),
+            calibration: Default::default(),
+        }
+    }
 }
 
 impl AppState {
@@ -182,35 +204,18 @@ impl AppState {
         Ok(chosen.unwrap_or(self.data_dir()?.join("models")))
     }
 
-    /// Installs (or replaces) the running engine's supervisor.
-    pub fn set_supervisor(&self, sup: Option<Arc<Supervisor>>) {
-        *self.supervisor.write().unwrap_or_else(|e| e.into_inner()) = sup;
-    }
-
-    /// Removes and returns the running engine's supervisor, if any.
-    pub fn take_supervisor(&self) -> Option<Arc<Supervisor>> {
-        self.supervisor
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-    }
-
-    /// Removes `sup` if it is still the running engine's supervisor (a newer
-    /// one is left alone). Returns whether it was.
-    pub fn retire_supervisor(&self, sup: &Arc<Supervisor>) -> bool {
-        let mut g = self.supervisor.write().unwrap_or_else(|e| e.into_inner());
-        if g.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, sup)) {
-            *g = None;
-            return true;
+    /// The chat service's engine source: the router over `store`.
+    pub fn page_engines(&self, store: Arc<Store>) -> PageEngines {
+        PageEngines {
+            router: self.router.clone(),
+            store,
         }
-        false
     }
 
     /// The running engine, or `EngineUnavailable` saying why there is none.
     pub fn engine(&self) -> Result<Arc<dyn Engine>> {
-        let guard = self.supervisor.read().unwrap_or_else(|e| e.into_inner());
-        match guard.as_ref() {
-            Some(sup) => Ok(sup.engine() as Arc<dyn Engine>),
+        match self.router.current() {
+            Some(engine) => Ok(engine),
             None => Err(match self.engine_slot.get() {
                 EnginePhase::Starting => AppError::EngineUnavailable(MSG_LOADING.into()),
                 EnginePhase::Failed { message, .. } => AppError::EngineUnavailable(message),
@@ -238,6 +243,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             chat::drop_attachment,
             chat::page_room,
             conversations::list_conversations,
+            conversations::get_page_model,
+            conversations::set_page_model,
             conversations::rename_conversation,
             conversations::delete_conversation,
             first_run::app_status,
@@ -319,20 +326,11 @@ fn open_store(app: &tauri::App, state: &AppState) {
     state.try_open();
 }
 
-/// How long closing the app waits for the engine to exit after killing it.
-const ENGINE_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// Stops the model engine and waits briefly for it to exit. Runs when the
 /// app closes: `tauri::App::run` ends the process without dropping the app
 /// state, so nothing else would stop it. Returns whether there was one.
 pub fn shutdown_engine(state: &AppState) -> bool {
-    let Some(sup) = state.take_supervisor() else {
-        return false;
-    };
-    if !sup.stop_and_wait(ENGINE_EXIT_WAIT) {
-        crate::log_error!("the engine did not exit in time; Windows ends it with the app");
-    }
-    true
+    state.router.shutdown(engine::router::ENGINE_EXIT_WAIT)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -354,6 +352,11 @@ pub fn run() {
             }
             builder.mount_events(app);
             let state = app.state::<AppState>();
+            state
+                .router
+                .set_launcher(Arc::new(commands::first_run::SidecarLauncher::new(
+                    app.handle().clone(),
+                )));
             open_store(app, &state);
             commands::privacy::ensure_net_forwarder(app.handle(), &state);
             #[cfg(debug_assertions)]
@@ -363,7 +366,7 @@ pub fn run() {
                 && commands::first_run::status(&state).kind
                     == commands::first_run::AppStatusKind::Ready
             {
-                commands::first_run::start_engine(app.handle().clone());
+                commands::first_run::start_engine(app.handle().clone(), None);
             }
             Ok(())
         })
@@ -423,7 +426,7 @@ mod tests {
         assert!(!shutdown_engine(&s));
         let (sup, proc_killed) = engine::sidecar::tests::running_supervisor().await;
         let sup = Arc::new(sup);
-        s.set_supervisor(Some(sup.clone()));
+        s.router.install_pinned(sup.clone(), false);
         assert!(shutdown_engine(&s));
         assert!(proc_killed());
         assert_eq!(

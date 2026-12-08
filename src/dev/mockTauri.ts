@@ -4,7 +4,7 @@
 // runs with MOSS_MOCK_IPC=1 (see vite.config.ts); it is never in a build.
 //
 // Pick a scene with `?scene=` (chat, empty, warn, long, setup, setup-error,
-// setup-blocked, setup-cpu, keymissing; `&hold=1` freezes setup progress) and a theme with
+// setup-blocked, setup-cpu, keymissing, missing-model; `&hold=1` freezes setup progress) and a theme with
 // `?theme=dark` or `?theme=light`. Settings (the sidebar button) also reads
 // `?log=empty` (an empty network log) and `?advanced=1` (advanced shown).
 import type {
@@ -16,6 +16,8 @@ import type {
   LibraryEntry,
   LibraryView,
   Message,
+  ModelRef,
+  PageModel,
   Preset,
   PresetInput,
   SendResult,
@@ -334,6 +336,50 @@ function freePresetName(base: string): string {
 function presetFor(pageId: number): Preset {
   const id = pagePreset.get(pageId);
   return presets.find((x) => x.id === id) ?? BALANCED;
+}
+
+// ---- page model ----
+
+/** Model per page; a page not listed uses the default model. In the
+ * `missing-model` scene, page 1 uses a model whose file is gone. */
+const pageModelRef = new Map<number, ModelRef>(
+  scene === "missing-model" ? [[1, { kind: "local", modelId: 99 }]] : [],
+);
+
+function pageModelView(pageId: number): PageModel {
+  const ref = pageModelRef.get(pageId);
+  const fallbackModel = libraryInstalled.find((x) => x.isDefault && x.filePresent);
+  const fallback = fallbackModel
+    ? {
+        modelId: fallbackModel.id,
+        name: fallbackModel.name,
+        label: `Use ${fallbackModel.name} instead`,
+      }
+    : null;
+  const unavailable = (name: string, place: "local" | "remote"): PageModel => ({
+    place,
+    modelId: ref?.kind === "local" ? ref.modelId : null,
+    name,
+    available: false,
+    message: `This page's model (${name}) isn't available.`,
+    fallback,
+  });
+  if (ref?.kind === "remote") return unavailable(ref.model, "remote");
+  const id = ref?.modelId;
+  const m =
+    id === undefined
+      ? libraryInstalled.find((x) => x.isDefault)
+      : libraryInstalled.find((x) => x.id === id);
+  if (!m) return unavailable(id === 99 ? "Llama 3.2 3B" : "a model that was removed", "local");
+  if (!m.filePresent) return unavailable(m.name, "local");
+  return {
+    place: "local",
+    modelId: id ?? null,
+    name: m.name,
+    available: true,
+    message: null,
+    fallback: null,
+  };
 }
 
 // ---- library ----
@@ -991,6 +1037,40 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         t.leafId = markerId;
       }
       return clone(next) as T;
+    }
+    case "get_page_model":
+      return clone(pageModelView(args["conversationId"] as number)) as T;
+    case "set_page_model": {
+      const id = args["conversationId"] as number;
+      const ref = args["model"] as ModelRef;
+      if (ref.kind === "remote")
+        return presetError(
+          "That remote engine isn't connected. Choose a model on this computer instead.",
+        );
+      const target = libraryInstalled.find((x) => x.id === ref.modelId);
+      if (!target) return presetError("That model is not installed.");
+      const before = pageModelView(id);
+      pageModelRef.set(id, ref);
+      const t = threads.get(id);
+      const last = t?.messages.at(-1);
+      if (t && last && !(before.available && before.name === target.name)) {
+        const markerId = nextId++;
+        t.messages.push({
+          message: {
+            ...last.message,
+            id: markerId,
+            parentId: last.message.id,
+            role: "system",
+            content: "The model was switched here.",
+            status: "complete",
+          },
+          siblings: { index: 0, count: 1, ids: [markerId] },
+          attachments: [],
+          marker: { switch: "model", to: target.name, where: "local" },
+        });
+        t.leafId = markerId;
+      }
+      return clone(pageModelView(id)) as T;
     }
     case "network_log":
       return netLog() as T;

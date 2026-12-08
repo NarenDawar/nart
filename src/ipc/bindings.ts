@@ -25,7 +25,11 @@ export const commands = {
 	editMessage: (userMessageId: MessageId, text: string, attachmentIds: number[] | null, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("edit_message", { userMessageId, text, attachmentIds }, options),
 	/**  Stop the reply being written. Does nothing if it already finished. */
 	stopGeneration: (assistantMessageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<void>("stop_generation", { assistantMessageId }, options),
-	/**  The branch ending at `leaf_id` (or the conversation's active branch). */
+	/**
+	 *  The branch ending at `leaf_id` (or the conversation's active branch).
+	 *  Memory is measured only when the page's own model is loaded; opening a
+	 *  page never loads a model.
+	 */
 	getThread: (conversationId: ConversationId, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<Thread>("get_thread", { conversationId, leafId }, options),
 	/**  Make the newest branch through `message_id` the active one and return it. */
 	switchBranch: (messageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<Thread>("switch_branch", { messageId }, options),
@@ -33,7 +37,8 @@ export const commands = {
 	 *  Read a text or PDF file, count its tokens and hold it for the next send.
 	 *  `conversation_id` / `leaf_id` name the page and branch the file is for, so
 	 *  the result can say how much room is left there. The file is read only from
-	 *  `path`, and only after its size is checked.
+	 *  `path`, and only after its size is checked. Counting needs the page's
+	 *  model, so it is loaded if another one is.
 	 */
 	attachFile: (path: string, conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<AttachmentInfo>("attach_file", { path, conversationId, leafId }, options),
 	/**  Forget a picked file (its chip was removed). Harmless for an unknown id. */
@@ -45,6 +50,16 @@ export const commands = {
 	pageRoom: (conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<PageRoom>("page_room", { conversationId, leafId }, options),
 	/**  Every page, newest first, optionally filtered by `search`. */
 	listConversations: (search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ConversationSummary[]>("list_conversations", { search }, options),
+	/**
+	 *  A page's model: its name, whether it can be used and, when it cannot,
+	 *  the model to offer instead. A page whose model is gone opens read-only.
+	 */
+	getPageModel: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<PageModel>("get_page_model", { conversationId }, options),
+	/**
+	 *  Gives a page another model and notes the switch in the page. The model
+	 *  loads on the page's next send. Refused while that page writes a reply.
+	 */
+	setPageModel: (conversationId: ConversationId, model: ModelRef, options?: InvokeOptions) => __TAURI_INVOKE<PageModel>("set_page_model", { conversationId, model }, options),
 	/**  Give a page a new name. Returns the name as saved. */
 	renameConversation: (conversationId: ConversationId, title: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("rename_conversation", { conversationId, title }, options),
 	/**  Delete a page and everything on it. This cannot be undone. */
@@ -80,7 +95,7 @@ export const commands = {
 	runCalibration: (options?: InvokeOptions) => __TAURI_INVOKE<Calibration>("run_calibration", undefined, options),
 	/**  Skips the speed check. */
 	cancelCalibration: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_calibration", undefined, options),
-	/**  Whether the model is loading, ready (and on what) or failed. */
+	/**  Whether the model is loading (and which), ready (and on what) or failed. */
 	engineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<EngineStatus>("engine_status", undefined, options),
 	/**  Tries to load the default model again after a failure. */
 	retryEngine: (options?: InvokeOptions) => __TAURI_INVOKE<void>("retry_engine", undefined, options),
@@ -128,7 +143,9 @@ export const commands = {
 	hfDownload: (repo: string, file: string, revision: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("hf_download", { repo, file, revision }, options),
 	/**
 	 *  Deletes an installed model's file. Refused while a page is writing a
-	 *  reply with it, and for the default model.
+	 *  reply with it, and for the default model. A loaded model is unloaded
+	 *  first (Windows will not delete a file that is open); the default model
+	 *  is loaded again afterwards.
 	 */
 	deleteModel: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_model", { id }, options),
 	/**  Chooses the model new pages start with. */
@@ -337,6 +354,14 @@ export type ExportAllResult = {
 
 export type ExportFormat = "markdown" | "json";
 
+/**  The model a page can switch to when its own is not available. */
+export type FallbackModel = {
+	modelId: number,
+	name: string,
+	/**  "Use <name> instead" */
+	label: string,
+};
+
 export type Fit = "runs_well" | "runs_slowly" | "too_big";
 
 export type HardwareView = {
@@ -464,6 +489,16 @@ export type ModelCard = {
 	paramsB: number | null,
 };
 
+/**  Where a page's replies come from. */
+export type ModelPlace = "local" | "remote";
+
+/**  The model a page should use. */
+export type ModelRef = 
+/**  An installed model on this computer. */
+{ kind: "local"; modelId: number } | 
+/**  A model served by a saved remote engine. */
+{ kind: "remote"; engineId: number; model: string };
+
 /**
  *  The `net://activity` event: how many requests are in flight right now, and
  *  which one just started or finished. `active` 0 means nothing is leaving
@@ -490,6 +525,23 @@ export type NetLogEntry = {
 	bytesIn: number,
 	bytesOut: number,
 	status: number,
+};
+
+/**  A page's model as the page shows it. */
+export type PageModel = {
+	place: ModelPlace,
+	/**
+	 *  The installed model, for a local page (null: it follows the default
+	 *  model, a page from before pages remembered their model).
+	 */
+	modelId: number | null,
+	name: string,
+	/**  False: the page opens read-only and shows `message`. */
+	available: boolean,
+	/**  "This page's model (<name>) isn't available." */
+	message: string | null,
+	/**  Offered when the page's model is not available. */
+	fallback: FallbackModel | null,
 };
 
 /**  Room on a page for the next message (see `AttachmentInfo`). */

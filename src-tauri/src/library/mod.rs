@@ -109,11 +109,45 @@ pub fn default_installed_id(store: &Store, catalog: &Catalog) -> Option<i64> {
 }
 
 /// The catalog entry an installed row came from, if any.
-fn catalog_entry_of<'a>(catalog: &'a Catalog, m: &InstalledModel) -> Option<&'a CatalogModel> {
+pub(crate) fn catalog_entry_of<'a>(
+    catalog: &'a Catalog,
+    m: &InstalledModel,
+) -> Option<&'a CatalogModel> {
     catalog
         .models
         .iter()
         .find(|c| c.file == m.file && c.repo == m.repo)
+}
+
+/// How an installed model is named on screen: its catalog name, else its
+/// file name without `.gguf`.
+pub fn model_name(catalog: &Catalog, m: &InstalledModel) -> String {
+    catalog_entry_of(catalog, m)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| m.file.trim_end_matches(".gguf").to_string())
+}
+
+/// Settings key of the names of deleted models, by model id. Model ids are
+/// never reused (migration 003), so a page that used a deleted model can
+/// still say which one it was.
+pub const DELETED_MODEL_NAMES: &str = "deleted_model_names";
+
+/// The name a deleted model had, if it was recorded.
+pub fn deleted_model_name(store: &Store, id: i64) -> Option<String> {
+    settings::get::<std::collections::BTreeMap<String, String>>(store, DELETED_MODEL_NAMES)
+        .ok()
+        .flatten()
+        .and_then(|m| m.get(&id.to_string()).cloned())
+}
+
+fn remember_deleted_name(store: &Store, id: i64, name: &str) -> Result<()> {
+    let mut names: std::collections::BTreeMap<String, String> =
+        settings::get(store, DELETED_MODEL_NAMES)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+    names.insert(id.to_string(), name.to_string());
+    settings::set(store, DELETED_MODEL_NAMES, &names)
 }
 
 /// The speed check, with its model filled in for a check saved before that
@@ -154,9 +188,7 @@ pub fn library_view(
         .iter()
         .map(|m| InstalledView {
             id: m.id,
-            name: catalog_entry_of(catalog, m)
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| m.file.trim_end_matches(".gguf").to_string()),
+            name: model_name(catalog, m),
             file: m.file.clone(),
             repo: m.repo.clone(),
             quant: m.quant.clone(),
@@ -202,6 +234,30 @@ pub fn delete_model(
     catalog: &Catalog,
     id: i64,
 ) -> Result<()> {
+    let row = check_delete(store, streams, catalog, id)?;
+    match std::fs::remove_file(&row.path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            crate::log_error!("model file could not be deleted: {e}");
+            return Err(AppError::Invalid(MSG_DELETE_FAILED.into()));
+        }
+    }
+    // Pages that used it can still say which model is gone.
+    if remember_deleted_name(store, id, &model_name(catalog, &row)).is_err() {
+        crate::log_error!("the deleted model's name could not be saved");
+    }
+    models::remove_installed(store, id)
+}
+
+/// `delete_model`'s refusals, checked without touching anything. Returns the
+/// model's row when it may be deleted.
+pub fn check_delete(
+    store: &Store,
+    streams: &ActiveStreams,
+    catalog: &Catalog,
+    id: i64,
+) -> Result<InstalledModel> {
     let row = models::get(store, id)?;
     let default = default_installed_id(store, catalog);
     for page in streams.active_conversations() {
@@ -217,15 +273,7 @@ pub fn delete_model(
     if default == Some(id) {
         return Err(AppError::Invalid(MSG_IS_DEFAULT.into()));
     }
-    match std::fs::remove_file(&row.path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            crate::log_error!("model file could not be deleted: {e}");
-            return Err(AppError::Invalid(MSG_DELETE_FAILED.into()));
-        }
-    }
-    models::remove_installed(store, id)
+    Ok(row)
 }
 
 /// What `set_model_dir` needs from the file system, so tests can make a move

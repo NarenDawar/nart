@@ -19,7 +19,7 @@ use crate::chat::attachments::{self, Files, PageRoom};
 use crate::chat::memory::{self, MemoryState, MemoryUsage};
 use crate::chat::titles::{self, DEFAULT_TITLE};
 use crate::chat::{prompt, tree};
-use crate::engine::{ChatRequest, Engine, MSG_INTERRUPTED, Role, StreamEvent};
+use crate::engine::{ChatRequest, Engine, EngineSource, MSG_INTERRUPTED, Role, StreamEvent};
 use crate::error::{AppError, Result};
 use crate::store::Store;
 use crate::store::conversations::{
@@ -169,6 +169,9 @@ pub struct Thread {
 struct Slot {
     reply: Option<MessageId>,
     cancel: CancellationToken,
+    /// The loaded engine (its router generation) this page took while
+    /// holding the slot. The router never swaps that engine out from under it.
+    engine: Option<u64>,
 }
 
 /// Said when a message is sent while all data is being deleted.
@@ -228,6 +231,7 @@ impl ActiveStreams {
             Slot {
                 reply: None,
                 cancel: cancel.clone(),
+                engine: None,
             },
         );
         Ok(StreamGuard {
@@ -241,6 +245,22 @@ impl ActiveStreams {
         if let Some(slot) = self.lock().get_mut(&c) {
             slot.reply = Some(reply);
         }
+    }
+
+    /// Records that `c` (if it holds its slot) took the engine of router
+    /// generation `generation`. A page without a slot is not recorded.
+    pub(crate) fn mark_engine(&self, c: ConversationId, generation: u64) {
+        if let Some(slot) = self.lock().get_mut(&c) {
+            slot.engine = Some(generation);
+        }
+    }
+
+    /// Whether a page other than `except` holds its slot with the engine of
+    /// generation `generation`: that engine must not be stopped now.
+    pub(crate) fn engine_in_use(&self, generation: u64, except: Option<ConversationId>) -> bool {
+        self.lock()
+            .iter()
+            .any(|(c, s)| Some(*c) != except && s.engine == Some(generation))
     }
 
     /// Stops the reply `reply` if it is being written. Returns whether it was.
@@ -309,6 +329,8 @@ impl Drop for StreamGuard {
 /// A reply that is saved as `Streaming` and ready to be written by `run_reply`.
 pub struct PreparedReply {
     pub result: SendResult,
+    /// The engine that answers the page; the reply is written with it.
+    engine: Arc<dyn Engine>,
     request: ChatRequest,
     notices: Vec<(StreamKind, String)>,
     guard: StreamGuard,
@@ -418,7 +440,7 @@ enum Ask {
 /// Memory check, condensing, inserts and the reply request (see module docs).
 async fn prepare(
     store: &Store,
-    engine: &dyn Engine,
+    engines: &dyn EngineSource,
     streams: &Arc<ActiveStreams>,
     ask: Ask,
 ) -> Result<PreparedReply> {
@@ -445,6 +467,9 @@ async fn prepare(
         Some(c) => Some(streams.reserve(c)?),
         None => None,
     };
+    // The page's own model, taken with its slot held (a new page: the default).
+    let first = engines.engine_for(conversation).await?;
+    let engine: &dyn Engine = &*first;
 
     // The page's preset gives its system prompt and sampling. A page not
     // created yet uses Balanced.
@@ -502,12 +527,22 @@ async fn prepare(
     }
 
     // Only now write anything.
-    let c = match conversation {
-        Some(c) => c,
+    let (c, engine) = match conversation {
+        Some(c) => (c, first.clone()),
         None => {
-            let c = conversations::create_conversation(store, DEFAULT_TITLE, None)?;
+            // A new page uses the default model.
+            let model = crate::library::default_installed_id(store, &crate::catalog::load());
+            let c = conversations::create_conversation(store, DEFAULT_TITLE, model)?;
             guard = Some(streams.reserve(c)?);
-            c
+            // Taken again now that the page holds its slot, so the engine
+            // counts as in use by it.
+            match engines.engine_for(Some(c)).await {
+                Ok(e) => (c, e),
+                Err(e) => {
+                    let _ = conversations::delete_conversation(store, c);
+                    return Err(e);
+                }
+            }
         }
     };
     let guard = guard.ok_or(AppError::Busy)?;
@@ -581,6 +616,7 @@ async fn prepare(
                 user_message_id: user_id,
                 assistant_message_id: assistant_id,
             },
+            engine,
             request,
             notices,
             guard,
@@ -607,7 +643,7 @@ async fn prepare(
 /// check like the typed text does.
 pub async fn send_message(
     store: &Store,
-    engine: &dyn Engine,
+    engines: &dyn EngineSource,
     streams: &Arc<ActiveStreams>,
     conversation_id: Option<ConversationId>,
     parent_id: Option<MessageId>,
@@ -641,7 +677,7 @@ pub async fn send_message(
     }
     prepare(
         store,
-        engine,
+        engines,
         streams,
         Ask::New {
             conversation: conversation_id,
@@ -656,7 +692,7 @@ pub async fn send_message(
 /// A new reply next to `assistant_message_id`, answering the same user message.
 pub async fn regenerate(
     store: &Store,
-    engine: &dyn Engine,
+    engines: &dyn EngineSource,
     streams: &Arc<ActiveStreams>,
     assistant_message_id: MessageId,
 ) -> Result<PreparedReply> {
@@ -682,7 +718,7 @@ pub async fn regenerate(
             "Only a reply to your message can be written again.".into(),
         ));
     }
-    prepare(store, engine, streams, Ask::Again { user }).await
+    prepare(store, engines, streams, Ask::Again { user }).await
 }
 
 /// `text` as a new version of `user_message_id` (a sibling), then a reply to it.
@@ -691,7 +727,7 @@ pub async fn regenerate(
 /// copied to the new version); `Some(files)` uses exactly those instead.
 pub async fn edit_message(
     store: &Store,
-    engine: &dyn Engine,
+    engines: &dyn EngineSource,
     streams: &Arc<ActiveStreams>,
     user_message_id: MessageId,
     text: &str,
@@ -721,7 +757,7 @@ pub async fn edit_message(
     // skips `send_message`'s one-root check.
     prepare(
         store,
-        engine,
+        engines,
         streams,
         Ask::New {
             conversation: Some(original.conversation_id),
@@ -738,12 +774,12 @@ pub async fn edit_message(
 /// conversation and, after its first finished reply, give it a title.
 pub async fn run_reply(
     store: &Store,
-    engine: &dyn Engine,
     prepared: PreparedReply,
     emit: &(dyn Fn(ChatStream) + Send + Sync),
 ) -> ReplyOutcome {
     let PreparedReply {
         result,
+        engine,
         request,
         notices,
         guard,
@@ -832,7 +868,7 @@ pub async fn run_reply(
             .map(|s| s.title == DEFAULT_TITLE)
             .unwrap_or(false);
         if still_untitled {
-            let title = titles::generate(engine, &user_text, &content).await;
+            let title = titles::generate(&*engine, &user_text, &content).await;
             // The user may have renamed it meanwhile; theirs wins.
             let still_untitled = conversations::get_conversation(store, c)
                 .map(|s| s.title == DEFAULT_TITLE)

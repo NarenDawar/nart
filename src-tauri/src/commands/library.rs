@@ -3,13 +3,14 @@
 
 use crate::catalog;
 use crate::commands::first_run::{EnginePhase, spawn_download, start_engine};
+use crate::engine::router::MSG_UNLOAD_BUSY;
 use crate::error::{AppError, Result};
 use crate::hardware;
 use crate::library::hf::{self, HfFiles, HfRepo};
 use crate::library::{self, LibraryView, RealFiles};
 use crate::{AppState, MSG_LOADING};
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 pub const MSG_BUSY_STREAMING: &str =
     "A reply is being written. Wait for it to finish, or stop it, then try again.";
@@ -106,16 +107,26 @@ pub async fn hf_download(
 }
 
 /// Deletes an installed model's file. Refused while a page is writing a
-/// reply with it, and for the default model.
+/// reply with it, and for the default model. A loaded model is unloaded
+/// first (Windows will not delete a file that is open); the default model
+/// is loaded again afterwards.
 #[tauri::command]
 #[specta::specta]
-pub fn delete_model(state: State<'_, AppState>, id: i64) -> Result<()> {
-    library::delete_model(
-        &*state.store()?,
-        &state.active_streams,
-        &catalog::load(),
-        id,
-    )
+pub async fn delete_model(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<()> {
+    let store = state.store()?;
+    let streams = state.active_streams.clone();
+    // The refusals first, so nothing is unloaded for a delete that cannot happen.
+    library::check_delete(&store, &streams, &catalog::load(), id)?;
+    let ((), unloaded) = state
+        .router
+        .while_unloaded(Some(id), library::MSG_IN_USE, move || {
+            library::delete_model(&store, &streams, &catalog::load(), id)
+        })
+        .await?;
+    if unloaded {
+        start_engine(app, None);
+    }
+    Ok(())
 }
 
 /// Chooses the model new pages start with.
@@ -149,28 +160,25 @@ pub async fn set_model_dir(
     {
         return Err(AppError::Invalid(MSG_BUSY_DOWNLOADING.into()));
     }
-    let phase = state.engine_slot.get();
-    if phase == EnginePhase::Starting {
+    if state.engine_slot.get() == EnginePhase::Starting {
         return Err(AppError::EngineUnavailable(MSG_LOADING.into()));
     }
     let store = state.store()?;
     let current = state.models_dir()?;
     let new = PathBuf::from(path);
-    let was_running = matches!(phase, EnginePhase::Ready { .. });
-    let job_app = app.clone();
-    let r = tauri::async_runtime::spawn_blocking(move || {
-        let state = job_app.state::<AppState>();
-        if was_running {
-            crate::shutdown_engine(&state);
-            state.engine_slot.set(EnginePhase::None);
-        }
-        let free = hardware::free_disk_bytes(&new);
-        library::set_model_dir(&store, &RealFiles, &current, &new, free)
-    })
-    .await
-    .map_err(|e| join_error("model folder move", e))?;
+    // The router stays locked for the whole move, so no page can load a
+    // model from the old folder halfway through.
+    let (r, was_running) = state
+        .router
+        .while_unloaded(None, MSG_UNLOAD_BUSY, move || {
+            let free = hardware::free_disk_bytes(&new);
+            Ok(library::set_model_dir(
+                &store, &RealFiles, &current, &new, free,
+            ))
+        })
+        .await?;
     if was_running {
-        start_engine(app);
+        start_engine(app, None);
     }
     r.map(|p| p.to_string_lossy().into_owned())
 }

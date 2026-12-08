@@ -162,7 +162,7 @@ async fn chat_service_sends_and_titles() {
     let streams = Arc::new(ActiveStreams::default());
     let p = service::send_message(
         &store,
-        &*engine,
+        &engine,
         &streams,
         None,
         None,
@@ -172,7 +172,7 @@ async fn chat_service_sends_and_titles() {
     .await
     .unwrap();
     let res = p.result;
-    let out = service::run_reply(&store, &*engine, p, &|_| {}).await;
+    let out = service::run_reply(&store, p, &|_| {}).await;
     println!("REPLY {:?}: {:?}", out.status, out.content);
     assert_eq!(out.status, MessageStatus::Complete);
     assert!(!out.content.trim().is_empty());

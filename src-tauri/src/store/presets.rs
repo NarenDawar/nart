@@ -381,17 +381,3 @@ pub fn delete(store: &Store, id: PresetId) -> Result<()> {
         .execute("DELETE FROM presets WHERE id = ?1", params![id.0])?;
     Ok(())
 }
-
-/// The preset of the page changed most recently, or Balanced with no pages.
-/// The engine starts with this one's context size.
-pub fn latest_page_preset(store: &Store) -> Result<Preset> {
-    let c: Option<i64> = store
-        .conn()
-        .query_row(
-            "SELECT id FROM conversations ORDER BY updated_at DESC, id DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    for_page(store, c.map(ConversationId))
-}

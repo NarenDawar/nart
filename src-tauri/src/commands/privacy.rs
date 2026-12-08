@@ -419,9 +419,7 @@ pub async fn delete_all_data(
         also_models,
         &deleting,
         || {
-            if let Some(sup) = state.take_supervisor() {
-                sup.stop();
-            }
+            state.router.unload_now();
             state.engine_slot.set(EnginePhase::None);
         },
     )
@@ -431,7 +429,7 @@ pub async fn delete_all_data(
         state.set_open_state(OpenState::Failed("delete stopped part way".into()));
     }
     if first_run::status(&state).kind == AppStatusKind::Ready {
-        first_run::start_engine(app);
+        first_run::start_engine(app, None);
     }
     result
 }
@@ -725,7 +723,7 @@ mod tests {
         let flag = engine_stopped_with_streams_idle.clone();
 
         let writer = async {
-            service::run_reply(&r.store, &engine, prepared, &move |ev| {
+            service::run_reply(&r.store, prepared, &move |ev| {
                 sink.lock().unwrap().push(ev);
             })
             .await
@@ -949,7 +947,7 @@ mod tests {
             .await
             .unwrap();
         let named = p.result.conversation_id;
-        service::run_reply(&store, &engine, p, &ignore).await;
+        service::run_reply(&store, p, &ignore).await;
         assert_ne!(
             get_conversation(&store, named).unwrap().title,
             crate::chat::titles::DEFAULT_TITLE
@@ -961,7 +959,7 @@ mod tests {
             .unwrap();
         let page = p.result.conversation_id;
         let guard = streams.begin_delete().unwrap();
-        service::run_reply(&store, &engine, p, &ignore).await;
+        service::run_reply(&store, p, &ignore).await;
         assert_eq!(
             get_conversation(&store, page).unwrap().title,
             crate::chat::titles::DEFAULT_TITLE

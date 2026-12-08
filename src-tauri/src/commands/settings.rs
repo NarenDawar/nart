@@ -10,6 +10,7 @@ use crate::AppState;
 use crate::commands::first_run::{set_update_checks_enabled, update_checks_enabled};
 use crate::engine::context::{MAX_CONTEXT_OVERRIDE, MIN_CONTEXT_OVERRIDE};
 use crate::error::{AppError, Result};
+use crate::store::conversations::ConversationId;
 use crate::store::{Store, settings};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -90,16 +91,14 @@ pub fn context_override(store: &Store) -> Option<u32> {
         .filter(|n| (MIN_CONTEXT_OVERRIDE..=MAX_CONTEXT_OVERRIDE).contains(n))
 }
 
-/// The context size the engine should start with, if one was asked for.
+/// The context size the engine should run with for `page` (`None`: a page
+/// not created yet), if one was asked for.
 ///
-/// Ruling: a preset's own context size wins; the Settings override is the
-/// fallback for a preset that has none. The engine starts once for the whole
-/// app, so "the preset" is the one of the page changed most recently
-/// (Balanced when there are no pages). A preset changed later takes effect at
-/// the next engine start, not on the running engine, and the interface says
-/// so.
-pub fn context_request(store: &Store) -> Option<u32> {
-    let from_preset = crate::store::presets::latest_page_preset(store)
+/// Ruling: the page's preset's own context size wins; the Settings override
+/// is the fallback for a preset that has none; otherwise automatic. The
+/// router restarts the engine when the page it serves needs another size.
+pub fn context_request(store: &Store, page: Option<ConversationId>) -> Option<u32> {
+    let from_preset = crate::store::presets::for_page(store, page)
         .ok()
         .and_then(|p| p.context_size);
     from_preset.or_else(|| context_override(store))
