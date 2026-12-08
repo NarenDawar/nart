@@ -9,3 +9,4 @@ docs/superpowers/
 src/ipc/bindings.ts
 # Machine-read examples; Prettier would rewrite the ` | ` field separator.
 remote/kaggle/connection-code.md
+.pytest_cache/
