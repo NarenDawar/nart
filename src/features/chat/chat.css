@@ -1164,3 +1164,19 @@
 .page-model-note__action:hover:not(:disabled) {
   background: var(--panel);
 }
+
+/* A page whose replies come from the remote engine says so by the composer. */
+.remote-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2) var(--space-1);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.remote-label__icon {
+  flex: none;
+  color: var(--accent);
+}

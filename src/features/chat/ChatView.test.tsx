@@ -31,8 +31,14 @@ vi.mock("../../ipc/bindings", () => ({
     listPresets: vi.fn(),
     getPagePreset: vi.fn(),
     setPagePreset: vi.fn(),
+    remoteStatus: vi.fn(),
+    useLocalForPage: vi.fn(),
+    netActivityNow: vi.fn(() => Promise.resolve(0)),
   },
   events: {
+    netActivity: {
+      listen: vi.fn(() => Promise.resolve(() => undefined)),
+    },
     chatStream: {
       listen: vi.fn((cb: (e: { payload: unknown }) => void) => {
         bus.handler = cb;
@@ -48,6 +54,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { commands } from "../../ipc/bindings";
 import { ChatView } from "./ChatView";
 import { resetStreamStore } from "./useChatStream";
+import { StatusBar } from "../../app/StatusBar";
+import { resetRemoteActivity } from "../remote/remoteActivity";
 
 const emit = (p: Omit<ChatStream, "lengthLimited"> & { lengthLimited?: boolean }) => {
   act(() => {
@@ -151,6 +159,7 @@ const pageModel = (name: string, modelId: number | null): PageModel => ({
   available: true,
   message: null,
   fallback: null,
+  reachable: null,
 });
 
 const BALANCED: Preset = {
@@ -169,6 +178,9 @@ const BALANCED: Preset = {
 
 beforeEach(() => {
   resetStreamStore();
+  resetRemoteActivity();
+  vi.mocked(commands.remoteStatus).mockReset().mockResolvedValue(null);
+  vi.mocked(commands.useLocalForPage).mockReset();
   bus.handler = null;
   vi.mocked(commands.getPageModel).mockReset().mockResolvedValue(pageModel("Qwen3.5 4B", null));
   vi.mocked(commands.setPageModel).mockReset();
@@ -751,6 +763,7 @@ test("a page whose model is gone is read-only and offers the default", async () 
     available: false,
     message: "This page's model (Llama 3.2 3B) isn't available.",
     fallback: { modelId: 1, name: "Qwen3.5 4B", label: "Use Qwen3.5 4B instead" },
+    reachable: null,
   });
   vi.mocked(commands.setPageModel).mockResolvedValue(pageModel("Qwen3.5 4B", 1));
   render(<ChatView conversationId={1} />);
@@ -833,4 +846,152 @@ test("a switch that returns after another page opened leaves the new page alone"
   expect(
     screen.queryByRole("button", { name: "Model for this page: Qwen3.5 9B" }),
   ).not.toBeInTheDocument();
+});
+
+// ------------------------------------------------------------ remote pages
+
+const REMOTE_MODEL = "qwen2.5-32b-instruct-q4_k_m.gguf";
+const UNREACHABLE =
+  "Your remote engine isn't reachable. It may have stopped. Start it again, or switch this page to a model on this computer.";
+
+const remotePage = (reachable: boolean | null): PageModel => ({
+  place: "remote",
+  modelId: null,
+  name: REMOTE_MODEL,
+  available: true,
+  message: reachable === false ? UNREACHABLE : null,
+  fallback:
+    reachable === false
+      ? { modelId: 1, name: "Qwen3.5 4B", label: "Use Qwen3.5 4B instead" }
+      : null,
+  reachable,
+});
+
+test("remote page shows the not-this-computer label", async () => {
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  vi.mocked(commands.getPageModel).mockResolvedValue(remotePage(true));
+  const { unmount } = render(<ChatView conversationId={1} />);
+  expect(
+    await screen.findByText("Replies come from your remote engine, not this computer"),
+  ).toBeInTheDocument();
+  unmount();
+
+  // A local page never says it.
+  vi.mocked(commands.getPageModel).mockResolvedValue(pageModel("Qwen3.5 4B", 1));
+  render(<ChatView conversationId={1} />);
+  expect(await screen.findByText("Hi there.")).toBeInTheDocument();
+  await waitFor(() => {
+    expect(commands.getPageModel).toHaveBeenCalled();
+  });
+  expect(
+    screen.queryByText("Replies come from your remote engine, not this computer"),
+  ).not.toBeInTheDocument();
+});
+
+test('status bar is not "on this computer only" during a remote reply', async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  vi.mocked(commands.getPageModel).mockResolvedValue(remotePage(true));
+  // The send's own requests are over; the reply is still on its way and
+  // the network door's count is zero in between.
+  vi.mocked(commands.sendMessage).mockResolvedValue({
+    conversationId: 1,
+    userMessageId: 3,
+    assistantMessageId: 4,
+  });
+  render(
+    <>
+      <StatusBar />
+      <ChatView conversationId={1} />
+    </>,
+  );
+  expect(await screen.findByText("On this computer only")).toBeInTheDocument();
+  await screen.findByText("Replies come from your remote engine, not this computer");
+  const box = screen.getByRole("textbox", { name: "Message" });
+  await user.type(box, "More please{Enter}");
+  await waitFor(() => {
+    expect(screen.queryByText("On this computer only")).not.toBeInTheDocument();
+  });
+  expect(screen.getByText("Using your remote engine")).toBeInTheDocument();
+  emit({ assistantMessageId: 4, kind: "token", text: "Sure" });
+  expect(screen.queryByText("On this computer only")).not.toBeInTheDocument();
+  // Once the reply ends, nothing is leaving this computer.
+  emit({ assistantMessageId: 4, kind: "done", text: null });
+  expect(await screen.findByText("On this computer only")).toBeInTheDocument();
+});
+
+test("unreachable engine offers switch to local, one click, with marker", async () => {
+  const user = userEvent.setup();
+  const partial = { ...msg(4, "assistant", "May is a good", 3), status: "interrupted" as const };
+  const before = thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]);
+  const after = thread([
+    msg(1, "user", "Hello", null),
+    msg(2, "assistant", "Hi there.", 1),
+    msg(3, "user", "Is May early?", 2),
+    partial,
+  ]);
+  const marker: SwitchMarker = { switch: "model", to: "Qwen3.5 4B", where: "local" };
+  const switched = thread([], {
+    ...after,
+    messages: [
+      ...after.messages,
+      {
+        message: { ...msg(5, "assistant", "", 4), role: "system" },
+        siblings: { index: 0, count: 1, ids: [5] },
+        attachments: [],
+        marker,
+      },
+    ],
+    leafId: 5,
+  });
+  vi.mocked(commands.getThread).mockResolvedValue(before);
+  vi.mocked(commands.getPageModel).mockResolvedValue(remotePage(true));
+  vi.mocked(commands.sendMessage).mockResolvedValue({
+    conversationId: 1,
+    userMessageId: 3,
+    assistantMessageId: 4,
+  });
+  vi.mocked(commands.useLocalForPage).mockResolvedValue(pageModel("Qwen3.5 4B", 1));
+  render(<ChatView conversationId={1} />);
+  await screen.findByText("Replies come from your remote engine, not this computer");
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Is May early?{Enter}");
+  await waitFor(() => {
+    expect(commands.sendMessage).toHaveBeenCalled();
+  });
+  emit({ assistantMessageId: 4, kind: "token", text: "May is a good" });
+  // The tunnel drops: the partial reply is kept and marked interrupted.
+  vi.mocked(commands.getThread).mockResolvedValue(after);
+  vi.mocked(commands.getPageModel).mockResolvedValue(remotePage(false));
+  emit({ assistantMessageId: 4, kind: "error", text: UNREACHABLE });
+  expect(await screen.findByText("May is a good")).toBeInTheDocument();
+  await waitFor(() => {
+    expect(document.querySelector('[data-status="interrupted"]')).not.toBeNull();
+  });
+  const offer = await screen.findByRole("button", {
+    name: "Switch this page to a model on this computer",
+  });
+  expect(commands.useLocalForPage).not.toHaveBeenCalled();
+  expect(commands.setPageModel).not.toHaveBeenCalled();
+
+  // One click switches it, and the page shows the marker.
+  vi.mocked(commands.getThread).mockResolvedValue(switched);
+  vi.mocked(commands.getPageModel).mockResolvedValue(pageModel("Qwen3.5 4B", 1));
+  await user.click(offer);
+  expect(commands.useLocalForPage).toHaveBeenCalledTimes(1);
+  expect(commands.useLocalForPage).toHaveBeenCalledWith(1);
+  await waitFor(() => {
+    expect(
+      screen.queryByRole("button", { name: "Switch this page to a model on this computer" }),
+    ).not.toBeInTheDocument();
+  });
+  expect(
+    screen.queryByText("Replies come from your remote engine, not this computer"),
+  ).not.toBeInTheDocument();
+  expect(await screen.findByText("Switched to Qwen3.5 4B")).toBeInTheDocument();
+  // The interrupted reply is still there.
+  expect(screen.getByText("May is a good")).toBeInTheDocument();
 });

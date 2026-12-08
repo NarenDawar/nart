@@ -11,6 +11,7 @@ vi.mock("../../ipc/bindings", () => ({
     deleteAllData: vi.fn(),
     libraryView: vi.fn(),
     listPresets: vi.fn(),
+    remoteStatus: vi.fn(),
   },
   events: {
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
@@ -55,6 +56,7 @@ beforeEach(() => {
   vi.mocked(commands.networkLog).mockResolvedValue([]);
   vi.mocked(commands.libraryView).mockResolvedValue({ catalog: [], installed: [], modelDir: "" });
   vi.mocked(commands.listPresets).mockResolvedValue([]);
+  vi.mocked(commands.remoteStatus).mockResolvedValue(null);
   vi.mocked(commands.updateSettings).mockImplementation((patch) => {
     const { contextOverride, ...rest } = patch;
     const set = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null));

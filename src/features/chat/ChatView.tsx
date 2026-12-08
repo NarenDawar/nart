@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ConversationId } from "../../ipc/bindings";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { commands, type ConversationId } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
 import { Composer } from "./Composer";
@@ -8,6 +8,7 @@ import { MessageList, markPositions } from "./MessageList";
 import { ModelPicker, usePageSetup, type ManageTarget } from "./ModelPicker";
 import { useAttachments } from "./useAttachments";
 import { useChatStream } from "./useChatStream";
+import { setRemoteReply } from "../remote/remoteActivity";
 import "./chat.css";
 
 interface ChatViewProps {
@@ -81,6 +82,14 @@ function Skeleton() {
     </div>
   );
 }
+
+/** Said near the message box on a page whose replies come from the remote engine. */
+export const REMOTE_LABEL = "Replies come from your remote engine, not this computer";
+/** The one-click way back after the remote engine dropped. */
+export const SWITCH_TO_LOCAL = "Switch this page to a model on this computer";
+
+// Not a React hook, whatever its name says: the app's command.
+const switchPageToLocal = commands.useLocalForPage;
 
 /** Said under the message box while the page's model is not available. */
 export const READ_ONLY_REASON =
@@ -189,6 +198,48 @@ export function ChatView({ conversationId, onCreated, onChanged, onManage }: Cha
     });
   };
 
+  // Remote pages: say so near the composer, keep the status bar honest
+  // while a reply is on its way, and learn after each reply whether the
+  // engine answered.
+  const remotePage = pageModel !== null && pageModel.place === "remote";
+  const remoteDown = remotePage && pageModel.available && pageModel.reachable === false;
+  const activityKey = useId();
+  useEffect(() => {
+    setRemoteReply(activityKey, remotePage && busy);
+  }, [activityKey, remotePage, busy]);
+  useEffect(
+    () => () => {
+      setRemoteReply(activityKey, false);
+    },
+    [activityKey],
+  );
+  const reloadModel = setup.reloadModel;
+  const chatError = chat.error;
+  useEffect(() => {
+    if (remotePage && !busy) reloadModel();
+  }, [remotePage, busy, chatError, reloadModel]);
+  const [switching, setSwitching] = useState(false);
+  const showModel = setup.showModel;
+  const useThisComputer = () => {
+    if (conversationId === null) return;
+    const page = conversationId;
+    setSwitchError(null);
+    setSwitching(true);
+    switchPageToLocal(page)
+      .then(
+        (m) => {
+          showModel(page, m);
+          switched();
+        },
+        (e: unknown) => {
+          setSwitchError(errorText(e));
+        },
+      )
+      .finally(() => {
+        setSwitching(false);
+      });
+  };
+
   const fraction = memory && memory.capacity > 0 ? memory.used / memory.capacity : 0;
   const condensing =
     pending &&
@@ -246,7 +297,7 @@ export function ChatView({ conversationId, onCreated, onChanged, onManage }: Cha
         </div>
       </div>
       <div className="chat__foot">
-        {chat.error && (
+        {chat.error && !(remoteDown && chat.error === pageModel.message) && (
           <div className="banner" data-kind="error" role="alert">
             <p>{chat.error}</p>
             <button
@@ -302,6 +353,26 @@ export function ChatView({ conversationId, onCreated, onChanged, onManage }: Cha
               )
             )}
           </div>
+        )}
+        {remoteDown && (
+          <div className="page-model-note" role="alert" data-kind="remote-down">
+            {/* The reply itself carries the full reason; this note stays short. */}
+            <p>Your remote engine isn't answering. Start it again, or use this computer.</p>
+            <button
+              type="button"
+              className="secondary-button page-model-note__action"
+              disabled={busy || switching}
+              onClick={useThisComputer}
+            >
+              {SWITCH_TO_LOCAL}
+            </button>
+          </div>
+        )}
+        {remotePage && pageModel.available && (
+          <p className="remote-label" id="remote-label">
+            <Icon.Globe size={14} className="remote-label__icon" />
+            <span>{REMOTE_LABEL}</span>
+          </p>
         )}
         {chat.notice && (
           <div className="banner" data-kind="warning" role="status">

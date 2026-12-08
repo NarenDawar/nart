@@ -4,7 +4,8 @@
 // runs with MOSS_MOCK_IPC=1 (see vite.config.ts); it is never in a build.
 //
 // Pick a scene with `?scene=` (chat, empty, warn, long, setup, setup-error,
-// setup-blocked, setup-cpu, keymissing, missing-model; `&hold=1` freezes setup progress) and a theme with
+// setup-blocked, setup-cpu, keymissing, missing-model, remote, remote-drop,
+// remote-lan, remote-down; `&hold=1` freezes setup progress) and a theme with
 // `?theme=dark` or `?theme=light`. Settings (the sidebar button) also reads
 // `?log=empty` (an empty network log) and `?advanced=1` (advanced shown).
 import type {
@@ -20,6 +21,7 @@ import type {
   PageModel,
   Preset,
   PresetInput,
+  RemoteView,
   SendResult,
   Thread,
   ThreadMessage,
@@ -218,6 +220,13 @@ function streamReply(threadId: number, userText: string, parentId: number | null
       }
       return;
     }
+    if (scene === "remote-drop" && pageModelRef.get(threadId)?.kind === "remote" && i > 6) {
+      // The notebook stopped mid-reply: the partial text is kept.
+      reply.status = "interrupted";
+      if (remote) remote.reachable = false;
+      emit({ assistantMessageId: replyId, kind: "error", text: MSG_UNREACHABLE });
+      return;
+    }
     reply.content += w;
     emit({ assistantMessageId: replyId, kind: "token", text: w });
     setTimeout(tick, scene === "long" ? 400 : 70);
@@ -338,12 +347,55 @@ function presetFor(pageId: number): Preset {
   return presets.find((x) => x.id === id) ?? BALANCED;
 }
 
+// ---- remote engine (scenes: remote, remote-drop, remote-lan, remote-down) ----
+
+const REMOTE_MODEL = "qwen2.5-32b-instruct-q4_k_m.gguf";
+const MSG_UNREACHABLE =
+  "Your remote engine isn't reachable. It may have stopped. Start it again, or switch this page to a model on this computer.";
+const remoteScene = scene.startsWith("remote");
+let remote: RemoteView | null = remoteScene
+  ? {
+      id: 1,
+      label: scene === "remote-lan" ? "192.168.1.20" : "quiet-river-42.trycloudflare.com",
+      model: REMOTE_MODEL,
+      context: 16384,
+      lanHttpWarning: scene === "remote-lan",
+      reachable: scene === "remote-down" ? false : null,
+    }
+  : null;
+
+function connectRemote(code: string): Promise<never> | RemoteView {
+  const c = code.trim();
+  if (!c.startsWith("nart1:"))
+    return presetError(
+      "That isn't a Nart connection code. Copy the whole line the notebook printed, including the nart1 part at the start.",
+    );
+  if (c.length < 20)
+    return presetError(
+      "That connection code is damaged. Copy the whole line the notebook printed and paste it again.",
+    );
+  const lan = c.includes("lan");
+  remote = {
+    id: 1,
+    label: lan ? "192.168.1.20" : "quiet-river-42.trycloudflare.com",
+    model: REMOTE_MODEL,
+    context: 16384,
+    lanHttpWarning: lan,
+    reachable: true,
+  };
+  return remote;
+}
+
 // ---- page model ----
 
 /** Model per page; a page not listed uses the default model. In the
  * `missing-model` scene, page 1 uses a model whose file is gone. */
 const pageModelRef = new Map<number, ModelRef>(
-  scene === "missing-model" ? [[1, { kind: "local", modelId: 99 }]] : [],
+  scene === "missing-model"
+    ? [[1, { kind: "local", modelId: 99 }]]
+    : remoteScene
+      ? [[1, { kind: "remote", engineId: 1, model: REMOTE_MODEL }]]
+      : [],
 );
 
 function pageModelView(pageId: number): PageModel {
@@ -363,8 +415,21 @@ function pageModelView(pageId: number): PageModel {
     available: false,
     message: `This page's model (${name}) isn't available.`,
     fallback,
+    reachable: null,
   });
-  if (ref?.kind === "remote") return unavailable(ref.model, "remote");
+  if (ref?.kind === "remote") {
+    if (!remote || remote.model !== ref.model) return unavailable(ref.model, "remote");
+    const down = remote.reachable === false;
+    return {
+      place: "remote",
+      modelId: null,
+      name: ref.model,
+      available: true,
+      message: down ? MSG_UNREACHABLE : null,
+      fallback: down ? fallback : null,
+      reachable: remote.reachable,
+    };
+  }
   const id = ref?.modelId;
   const m =
     id === undefined
@@ -379,7 +444,30 @@ function pageModelView(pageId: number): PageModel {
     available: true,
     message: null,
     fallback: null,
+    reachable: null,
   };
+}
+
+/** Adds a model-switch marker under page `id`'s last message. */
+function addMarker(id: number, to: string, where: "local" | "remote") {
+  const t = threads.get(id);
+  const last = t?.messages.at(-1);
+  if (!t || !last) return;
+  const markerId = nextId++;
+  t.messages.push({
+    message: {
+      ...last.message,
+      id: markerId,
+      parentId: last.message.id,
+      role: "system",
+      content: "The model was switched here.",
+      status: "complete",
+    },
+    siblings: { index: 0, count: 1, ids: [markerId] },
+    attachments: [],
+    marker: { switch: "model", to, where },
+  });
+  t.leafId = markerId;
 }
 
 // ---- library ----
@@ -1043,10 +1131,16 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     case "set_page_model": {
       const id = args["conversationId"] as number;
       const ref = args["model"] as ModelRef;
-      if (ref.kind === "remote")
-        return presetError(
-          "That remote engine isn't connected. Choose a model on this computer instead.",
-        );
+      if (ref.kind === "remote") {
+        if (!remote || remote.id !== ref.engineId)
+          return presetError(
+            "That remote engine isn't connected. Choose a model on this computer instead.",
+          );
+        const was = pageModelRef.get(id);
+        pageModelRef.set(id, ref);
+        if (was?.kind !== "remote") addMarker(id, ref.model, "remote");
+        return clone(pageModelView(id)) as T;
+      }
       const target = libraryInstalled.find((x) => x.id === ref.modelId);
       if (!target) return presetError("That model is not installed.");
       const before = pageModelView(id);
@@ -1070,6 +1164,28 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         });
         t.leafId = markerId;
       }
+      return clone(pageModelView(id)) as T;
+    }
+    case "remote_status":
+      return clone(remote) as T;
+    case "connect_remote": {
+      await wait(700);
+      const r = connectRemote(args["code"] as string);
+      return (r instanceof Promise ? r : clone(r)) as T;
+    }
+    case "forget_remote":
+      remote = null;
+      return null as T;
+    case "use_local_for_page": {
+      const id = args["conversationId"] as number;
+      const target = libraryInstalled.find((x) => x.isDefault && x.filePresent);
+      if (!target)
+        return presetError(
+          "There is no model on this computer to switch to. Download one in Settings, under Models, then try again.",
+        );
+      const was = pageModelRef.get(id);
+      pageModelRef.set(id, { kind: "local", modelId: target.id });
+      if (was?.kind === "remote") addMarker(id, target.name, "local");
       return clone(pageModelView(id)) as T;
     }
     case "network_log":

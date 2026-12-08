@@ -3,6 +3,7 @@ import { APP_NAME } from "../../brand";
 import type { ReadingWidth, TextSize, ThemeChoice } from "../../ipc/bindings";
 import { Library } from "../library/Library";
 import { Presets } from "../presets/Presets";
+import { RemoteSettings } from "../remote/RemoteSettings";
 import { DataControls } from "./DataControls";
 import { NetworkLog } from "./NetworkLog";
 import { useSettings } from "./useSettings";
@@ -353,6 +354,7 @@ export function Settings({
               onSave={(contextOverride) => update({ contextOverride }, true)}
             />
           )}
+          <RemoteSettings />
         </section>
       </div>
     </div>

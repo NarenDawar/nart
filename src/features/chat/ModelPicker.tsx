@@ -9,6 +9,7 @@ import {
   type PageModel,
   type Preset,
   type PresetId,
+  type RemoteView,
 } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
@@ -28,6 +29,7 @@ export function usePageSetup(conversationId: ConversationId | null) {
   const [preset, setPreset] = useState<Preset | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [library, setLibrary] = useState<LibraryView | null>(null);
+  const [remote, setRemote] = useState<RemoteView | null>(null);
 
   // Another page: forget the old one's choices during render.
   if (shownId !== conversationId) {
@@ -45,6 +47,7 @@ export function usePageSetup(conversationId: ConversationId | null) {
   const loadLists = useCallback(() => {
     commands.libraryView().then(setLibrary, () => undefined);
     commands.listPresets().then(setPresets, () => undefined);
+    commands.remoteStatus().then(setRemote, () => undefined);
   }, []);
 
   useEffect(() => {
@@ -84,6 +87,22 @@ export function usePageSetup(conversationId: ConversationId | null) {
     [conversationId],
   );
 
+  /** Reads the page's model again (after a reply, to learn whether a remote engine answered). */
+  const reloadModel = useCallback(() => {
+    if (conversationId === null) return;
+    commands.getPageModel(conversationId).then(
+      (m) => {
+        if (currentId.current === conversationId) setModel(m);
+      },
+      () => undefined,
+    );
+  }, [conversationId]);
+
+  /** Shows a page model a command returned (for the page shown now only). */
+  const showModel = useCallback((forPage: ConversationId, m: PageModel) => {
+    if (currentId.current === forPage) setModel(m);
+  }, []);
+
   const switchPreset = useCallback(
     async (id: PresetId) => {
       if (conversationId === null) return;
@@ -97,7 +116,18 @@ export function usePageSetup(conversationId: ConversationId | null) {
     [conversationId],
   );
 
-  return { model, preset, presets, library, loadLists, switchModel, switchPreset };
+  return {
+    model,
+    preset,
+    presets,
+    library,
+    remote,
+    loadLists,
+    reloadModel,
+    showModel,
+    switchModel,
+    switchPreset,
+  };
 }
 
 export type PageSetup = ReturnType<typeof usePageSetup>;
@@ -123,7 +153,7 @@ function ModelMenu({
   onPick: (ref: ModelRef) => void;
   onManage?: (where: ManageTarget) => void;
 }) {
-  const { model, library } = setup;
+  const { model, library, remote } = setup;
   const installed = library?.installed ?? [];
   const defaultId = installed.find((m) => m.isDefault)?.id ?? null;
   const currentId =
@@ -166,7 +196,11 @@ function ModelMenu({
           <DropdownMenu.RadioGroup
             value={currentId}
             onValueChange={(v) => {
-              if (v === currentId || v === REMOTE) return;
+              if (v === currentId) return;
+              if (v === REMOTE) {
+                if (remote) onPick({ kind: "remote", engineId: remote.id, model: remote.model });
+                return;
+              }
               onPick({ kind: "local", modelId: Number(v) });
             }}
           >
@@ -193,17 +227,35 @@ function ModelMenu({
                 </DropdownMenu.RadioItem>
               );
             })}
+            {installed.length === 0 && (
+              <p className="picker-menu__empty">No models on this computer yet.</p>
+            )}
+            <DropdownMenu.Separator className="picker-menu__rule" />
+            <DropdownMenu.Label className="picker-menu__label">Remote</DropdownMenu.Label>
+            {remote && remote.model !== "" ? (
+              <DropdownMenu.RadioItem
+                value={REMOTE}
+                className="menu__item picker-menu__item"
+                disabled={remote.reachable === false && currentId !== REMOTE}
+              >
+                <span className="picker-menu__check">
+                  <DropdownMenu.ItemIndicator>
+                    <Icon.Check size={14} />
+                  </DropdownMenu.ItemIndicator>
+                </span>
+                <span className="picker-menu__name">{remote.model}</span>
+                <span className="picker-menu__aside">
+                  {remote.reachable === false ? "Not connected" : "Runs on your remote engine"}
+                </span>
+              </DropdownMenu.RadioItem>
+            ) : (
+              <DropdownMenu.Item className="menu__item picker-menu__item" disabled>
+                <span className="picker-menu__check" />
+                <span className="picker-menu__name">Remote engine</span>
+                <span className="picker-menu__aside">Not connected</span>
+              </DropdownMenu.Item>
+            )}
           </DropdownMenu.RadioGroup>
-          {installed.length === 0 && (
-            <p className="picker-menu__empty">No models on this computer yet.</p>
-          )}
-          <DropdownMenu.Separator className="picker-menu__rule" />
-          <DropdownMenu.Label className="picker-menu__label">Remote</DropdownMenu.Label>
-          <DropdownMenu.Item className="menu__item picker-menu__item" disabled>
-            <span className="picker-menu__check" />
-            <span className="picker-menu__name">Remote engine</span>
-            <span className="picker-menu__aside">Not connected</span>
-          </DropdownMenu.Item>
           {onManage && (
             <>
               <DropdownMenu.Separator className="picker-menu__rule" />

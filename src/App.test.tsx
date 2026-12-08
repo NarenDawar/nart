@@ -16,6 +16,7 @@ vi.mock("./ipc/bindings", () => ({
     hardwareReport: vi.fn(),
     libraryView: vi.fn(),
     listPresets: vi.fn(),
+    remoteStatus: vi.fn(),
   },
   events: {
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
@@ -50,6 +51,7 @@ beforeEach(() => {
   vi.mocked(commands.networkLog).mockResolvedValue([]);
   vi.mocked(commands.libraryView).mockResolvedValue({ catalog: [], installed: [], modelDir: "" });
   vi.mocked(commands.listPresets).mockResolvedValue([]);
+  vi.mocked(commands.remoteStatus).mockResolvedValue(null);
 });
 
 async function deleteEverything(user: ReturnType<typeof userEvent.setup>) {
