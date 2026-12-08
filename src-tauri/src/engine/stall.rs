@@ -54,6 +54,16 @@ impl StallPolicy {
         cap: Duration::from_secs(600),
     };
 
+    /// The limits for a remote engine: the network door's 120 s idle limit
+    /// once the reply is being written (`net::remote::REMOTE_IDLE_TIMEOUT`),
+    /// and before that the same prompt allowance and cap as locally, so a
+    /// queue or network wait before the first token is not a hang.
+    pub(crate) const REMOTE: Self = Self {
+        idle: crate::net::remote::REMOTE_IDLE_TIMEOUT,
+        per_token: Duration::from_millis(500),
+        cap: Duration::from_secs(600),
+    };
+
     /// The silence allowed while the server works through `tokens` tokens.
     pub(crate) fn for_tokens(&self, tokens: u64) -> Duration {
         let n = u32::try_from(tokens).unwrap_or(u32::MAX);

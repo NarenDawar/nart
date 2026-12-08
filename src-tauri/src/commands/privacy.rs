@@ -36,6 +36,7 @@ pub fn describe_purpose(label: &str) -> String {
         "model download" => "Downloading a model".to_string(),
         "Hugging Face search" => "Searching Hugging Face for models".to_string(),
         "update check" => "Checking for an update".to_string(),
+        "Remote engine" => "Talking to your remote engine".to_string(),
         other => {
             let mut c = other.chars();
             match c.next() {
@@ -464,6 +465,7 @@ mod tests {
             Purpose::ModelDownload,
             Purpose::HuggingFaceSearch,
             Purpose::UpdateCheck,
+            Purpose::RemoteEngine,
         ] {
             assert_ne!(describe_purpose(p.label()), p.label());
         }

@@ -5,6 +5,9 @@
 //! - `sidecar` starts llama-server on 127.0.0.1 and restarts it if it dies.
 //! - `job` (Windows) ties the server to the app's lifetime.
 //! - `llama` talks to the running server (localhost only).
+//! - `remote` talks to a llama-server on another computer, through `net::NetDoor`;
+//!   `remote_code` reads the connection code the notebook prints.
+//! - `wire` holds what both clients share: bodies, reply parsing, the stream loop.
 //! - `stall` decides when a silent reply stream means a stuck server.
 //! - `FakeEngine` is a scripted stand-in for tests.
 
@@ -13,9 +16,12 @@ pub mod context;
 #[cfg(windows)]
 pub mod job;
 pub mod llama;
+pub mod remote;
+pub mod remote_code;
 pub mod router;
 pub mod sidecar;
 pub(crate) mod stall;
+pub(crate) mod wire;
 
 pub use crate::store::conversations::Role;
 pub use llama::LlamaEngine;

@@ -3,6 +3,10 @@
 //! `scripts/check-no-direct-http.ps1` fails CI if `reqwest::` is used anywhere else.
 
 pub mod download;
+pub mod remote;
+pub mod secret;
+
+pub use secret::Secret;
 
 use crate::brand;
 use crate::error::{AppError, Result};
@@ -20,6 +24,8 @@ pub enum Purpose {
     ModelDownload,
     HuggingFaceSearch,
     UpdateCheck,
+    /// Every request to a remote engine (props, tokenize, chat).
+    RemoteEngine,
 }
 
 impl Purpose {
@@ -29,6 +35,7 @@ impl Purpose {
             Purpose::ModelDownload => "model download",
             Purpose::HuggingFaceSearch => "Hugging Face search",
             Purpose::UpdateCheck => "update check",
+            Purpose::RemoteEngine => "Remote engine",
         }
     }
 }
@@ -41,6 +48,11 @@ pub enum NetActivity {
 
 pub struct NetDoor {
     client: reqwest::Client,
+    /// For remote engines (`net::remote`): no read timeout of its own, since
+    /// each read gets its own silence limit there.
+    remote_client: reqwest::Client,
+    /// Longest silence between reads of a remote answer.
+    remote_idle: std::time::Duration,
     store: Arc<Store>,
     events: broadcast::Sender<NetActivity>,
     /// Requests in flight right now (a long body download counts until its
@@ -67,22 +79,31 @@ impl Drop for ActivityGuard {
 
 impl NetDoor {
     pub fn new(store: Arc<Store>) -> Result<Self> {
+        let not_ready = |e: reqwest::Error| {
+            crate::log_error!("network client could not be set up: {e}");
+            AppError::Network(
+                "The app could not get ready to go online. Close the app and open it again.".into(),
+            )
+        };
+        let user_agent = format!("{}/{}", brand::APP_NAME, env!("CARGO_PKG_VERSION"));
         let client = reqwest::Client::builder()
-            .user_agent(format!("{}/{}", brand::APP_NAME, env!("CARGO_PKG_VERSION")))
+            .user_agent(user_agent.clone())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(15))
             .read_timeout(std::time::Duration::from_secs(60))
             .build()
-            .map_err(|e| {
-                crate::log_error!("network client could not be set up: {e}");
-                AppError::Network(
-                    "The app could not get ready to go online. Close the app and open it again."
-                        .into(),
-                )
-            })?;
+            .map_err(not_ready)?;
+        let remote_client = reqwest::Client::builder()
+            .user_agent(user_agent)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(remote::REMOTE_CONNECT_TIMEOUT)
+            .build()
+            .map_err(not_ready)?;
         let (events, _) = broadcast::channel(64);
         Ok(NetDoor {
             client,
+            remote_client,
+            remote_idle: remote::REMOTE_IDLE_TIMEOUT,
             store,
             events,
             active: Arc::new(AtomicU32::new(0)),
