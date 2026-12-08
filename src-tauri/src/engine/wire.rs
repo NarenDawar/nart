@@ -259,7 +259,11 @@ where
                 return fail(&tx, &cancel, AppError::Engine(w.interrupted().into())).await;
             }
         };
-        for data in parser.feed(&bytes) {
+        let Ok(lines) = parser.feed(&bytes) else {
+            w.diag("engine reply had a line too long to keep; giving up".into());
+            return fail(&tx, &cancel, AppError::Engine(w.reply_failed().into())).await;
+        };
+        for data in lines {
             watch.observe(&data);
             for ev in reply.handle(&data) {
                 match ev {
@@ -284,15 +288,26 @@ where
     }
 }
 
+/// The longest single event-stream line kept while waiting for its end. A
+/// token chunk is a few hundred bytes; a line past this is a broken or
+/// hostile server, and the reply fails instead of filling memory.
+pub(crate) const SSE_LINE_MAX: usize = 1024 * 1024;
+
+/// A line went past `SSE_LINE_MAX` without ending.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LineTooLong;
+
 /// Splits a server-sent-events byte stream into the payloads of `data:` lines.
 /// Bytes may arrive split anywhere, including inside a UTF-8 character.
 #[derive(Default)]
 pub(crate) struct SseParser {
     buf: Vec<u8>,
+    /// A line went past the cap; every later feed is refused.
+    too_long: bool,
 }
 
 impl SseParser {
-    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
+    pub(crate) fn feed(&mut self, bytes: &[u8]) -> std::result::Result<Vec<String>, LineTooLong> {
         self.buf.extend_from_slice(bytes);
         let mut out = vec![];
         while let Some(nl) = self.buf.iter().position(|&b| b == b'\n') {
@@ -303,7 +318,13 @@ impl SseParser {
                 out.push(data.trim_start().to_string());
             }
         }
-        out
+        if self.too_long || self.buf.len() > SSE_LINE_MAX {
+            // Keep refusing; the reply is over.
+            self.too_long = true;
+            self.buf = Vec::new();
+            return Err(LineTooLong);
+        }
+        Ok(out)
     }
 }
 
@@ -386,7 +407,7 @@ mod tests {
         let mut r = ReplyState::default();
         let mut out = vec![];
         for part in parts {
-            for d in p.feed(part) {
+            for d in p.feed(part).unwrap() {
                 out.extend(r.handle(&d));
             }
         }
@@ -438,6 +459,30 @@ mod tests {
         let ev = run(&[&b[..5], &b[5..cut], &b[cut..]]);
         assert_eq!(ev[0], StreamEvent::Token("héllo".into()));
         assert!(matches!(ev[1], StreamEvent::Done { .. }));
+    }
+
+    #[test]
+    fn an_endless_line_is_refused_not_buffered() {
+        let mut p = SseParser::default();
+        // Lines up to the cap are fine, even when they arrive in pieces.
+        let ok = format!("data: {}\n", "a".repeat(SSE_LINE_MAX - 8));
+        let (head, tail) = ok.as_bytes().split_at(SSE_LINE_MAX / 2);
+        assert_eq!(p.feed(head), Ok(vec![]));
+        assert_eq!(p.feed(tail).unwrap().len(), 1);
+        // A line that never ends is refused once it passes the cap, and the
+        // parser keeps refusing.
+        let mut p = SseParser::default();
+        let piece = vec![b'x'; 64 * 1024];
+        let mut refused = false;
+        for _ in 0..(SSE_LINE_MAX / piece.len() + 2) {
+            if p.feed(&piece).is_err() {
+                refused = true;
+                break;
+            }
+        }
+        assert!(refused, "an endless line must be refused");
+        assert!(p.feed(b"\n").is_err());
+        assert!(p.buf.len() <= SSE_LINE_MAX + piece.len());
     }
 
     #[test]

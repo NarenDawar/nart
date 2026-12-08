@@ -42,7 +42,7 @@ pub const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const REMOTE_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// At most this much of an error answer is read (only for diagnostics and to
 /// recognise a context overflow); the rest is dropped.
-const ERROR_BODY_MAX: usize = 16 * 1024;
+pub(crate) const ERROR_BODY_MAX: usize = 16 * 1024;
 
 /// Why a remote address is refused. Each has a plain message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,9 +94,10 @@ pub struct RemoteUrl {
 ///   ranges only, and https works for IPv6. IPv4-mapped IPv6 is refused too.
 /// - 100.64/10 (carrier NAT, some VPNs) is not in the list, so http there
 ///   is refused.
-/// - This computer (127/8, `[::1]`, `localhost`) is allowed over http
-///   without a warning: the bytes never leave the computer (an SSH tunnel to
-///   the engine, for example).
+/// - This computer (127/8, `[::1]`, exactly `localhost`) is allowed over
+///   http without a warning: the bytes never leave the computer (an SSH
+///   tunnel to the engine, for example). `*.localhost` names are treated as
+///   public (a resolver may send them anywhere), so http there is refused.
 pub fn check_remote_url(u: &Url) -> Result<RemoteUrl, UrlRefusal> {
     let https = match u.scheme() {
         "https" => true,
@@ -125,7 +126,7 @@ pub fn check_remote_url(u: &Url) -> Result<RemoteUrl, UrlRefusal> {
         Host::Ipv6(ip) if ip.is_loopback() => Ok(RemoteUrl { lan_http: false }),
         Host::Domain(d) => {
             let d = d.trim_end_matches('.').to_ascii_lowercase();
-            if d == "localhost" || d.ends_with(".localhost") {
+            if d == "localhost" {
                 Ok(RemoteUrl { lan_http: false })
             } else if d.len() > ".local".len() && d.ends_with(".local") {
                 Ok(RemoteUrl { lan_http: true })
@@ -467,6 +468,10 @@ mod tests {
             "http://[fe80::1]",
             "http://[::ffff:192.168.1.1]",
             "http://evil.local.example.com",
+            // Only the exact name `localhost` is this computer; a
+            // `*.localhost` name is resolved like any other.
+            "http://gpu.localhost",
+            "http://a.b.localhost:8080",
         ] {
             assert_eq!(check(public), Err(UrlRefusal::HttpPublic), "{public}");
         }

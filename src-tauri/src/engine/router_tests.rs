@@ -216,7 +216,7 @@ impl Rig {
     fn set_model(&self, c: ConversationId, model: i64) -> Result<PageModel> {
         set_page_model(
             &self.store,
-            &self.streams,
+            &self.router,
             &self.catalog,
             c,
             ModelRef::Local { model_id: model },
@@ -241,7 +241,7 @@ async fn page_with_missing_model_offers_choice() {
 
     // The file is deleted outside the app.
     std::fs::remove_file(models::get(&r.store, r.y).unwrap().path).unwrap();
-    let v = page_model(&r.store, &r.catalog, c).unwrap();
+    let v = page_model(&r.store, &r.catalog, &r.router, c).unwrap();
     assert!(!v.available);
     assert_eq!(v.place, ModelPlace::Local);
     assert_eq!(v.name, y_name);
@@ -285,7 +285,7 @@ async fn page_with_missing_model_offers_choice() {
     let other = r.page(r.y);
     std::fs::write(models::get(&r.store, r.y).unwrap().path, b"back").unwrap();
     library::delete_model(&r.store, &r.streams, &r.catalog, r.y).unwrap();
-    let v = page_model(&r.store, &r.catalog, other).unwrap();
+    let v = page_model(&r.store, &r.catalog, &r.router, other).unwrap();
     assert!(!v.available);
     assert_eq!(v.message, Some(msg_unavailable(&y_name)));
     assert_eq!(v.fallback.as_ref().map(|f| f.model_id), Some(r.x));
@@ -317,7 +317,7 @@ async fn page_with_missing_model_offers_choice() {
         },
     )
     .unwrap();
-    let v = page_model(&r.store, &r.catalog, remote).unwrap();
+    let v = page_model(&r.store, &r.catalog, &r.router, remote).unwrap();
     assert_eq!(v.place, ModelPlace::Remote);
     assert!(!v.available);
     assert_eq!(v.message, Some(msg_unavailable("Big 70B")));
@@ -443,14 +443,16 @@ async fn new_page_uses_default_model() {
     assert_eq!(r.launcher.models(), vec![r.x]);
     // The reply (and then the title) came from the default model.
     assert!(!r.launcher.engine(r.x).requests().is_empty());
-    let v = page_model(&r.store, &r.catalog, c).unwrap();
+    let v = page_model(&r.store, &r.catalog, &r.router, c).unwrap();
     assert!(v.available);
     assert_eq!((v.model_id, v.name.clone()), (Some(r.x), r.name(r.x)));
 
     // A new default does not move existing pages; new pages use it.
     library::set_default_model(&r.store, &r.catalog, r.y).unwrap();
     assert_eq!(
-        page_model(&r.store, &r.catalog, c).unwrap().model_id,
+        page_model(&r.store, &r.catalog, &r.router, c)
+            .unwrap()
+            .model_id,
         Some(r.x)
     );
     let (c2, _) = r.exchange(None, "second page").await;
@@ -459,7 +461,7 @@ async fn new_page_uses_default_model() {
 
     // A page from before pages remembered their model follows the default.
     let old = create_conversation(&r.store, "old", None).unwrap();
-    let v = page_model(&r.store, &r.catalog, old).unwrap();
+    let v = page_model(&r.store, &r.catalog, &r.router, old).unwrap();
     assert_eq!((v.model_id, v.available), (None, true));
     assert_eq!(v.name, r.name(r.y));
 }
@@ -509,7 +511,7 @@ async fn marker_added_on_model_switch() {
     // A remote engine that is not saved is refused before anything changes.
     let err = set_page_model(
         &r.store,
-        &r.streams,
+        &r.router,
         &r.catalog,
         c,
         ModelRef::Remote {
@@ -849,4 +851,318 @@ async fn a_slotless_caller_never_stops_the_pages_own_reply() {
     // ...and a new page (no page yet) too.
     r.router.engine_for_unslotted(&r.store, None).await.unwrap();
     assert_eq!(r.launcher.models(), vec![r.x, r.y, r.x]);
+}
+
+// ------------------------------------------------------------ remote
+
+mod remote {
+    use super::*;
+    use crate::chat::service::ReplyOutcome;
+    use crate::engine::remote::MSG_UNREACHABLE;
+    use crate::engine::remote::tests::{MODEL, TOKEN, fake_llama, token};
+    use crate::net::{NetDoor, Secret};
+    use crate::store::conversations::{MessageStatus, get_engine_choice};
+    use crate::store::remote as saved_remote;
+    use httpmock::prelude::*;
+    use serde_json::json;
+
+    /// A fake llama-server. `chat`, when given, is the chat answer (it is
+    /// registered first, so it wins over the usual one); any text can be
+    /// tokenized.
+    async fn server(chat: Option<String>) -> MockServer {
+        let s = MockServer::start_async().await;
+        if let Some(body) = chat {
+            s.mock_async(|when, then| {
+                when.method(POST).path("/v1/chat/completions");
+                then.status(200)
+                    .header("content-type", "text/event-stream")
+                    .body(body);
+            })
+            .await;
+        }
+        fake_llama(&s).await;
+        s.mock_async(|when, then| {
+            when.method(POST).path("/tokenize");
+            then.status(200).json_body(json!({"tokens": [1, 2, 3]}));
+        })
+        .await;
+        s
+    }
+
+    impl Rig {
+        async fn connect(&self, s: &MockServer) -> i64 {
+            let door = Arc::new(NetDoor::new(self.store.clone()).unwrap());
+            self.router.set_door(door.clone());
+            let url = url::Url::parse(&s.base_url()).unwrap();
+            let code = crate::engine::remote_code::format(&url, &Secret::new(TOKEN));
+            crate::commands::remote::connect(&self.store, &self.router, door, &self.streams, &code)
+                .await
+                .unwrap()
+                .id
+        }
+
+        fn to_remote(&self, c: ConversationId, id: i64) -> Result<PageModel> {
+            set_page_model(
+                &self.store,
+                &self.router,
+                &self.catalog,
+                c,
+                ModelRef::Remote {
+                    engine_id: id,
+                    model: MODEL.into(),
+                },
+            )
+        }
+
+        /// Sends `text` on `c` and writes the reply; returns its events and outcome.
+        async fn send(
+            &self,
+            c: ConversationId,
+            text: &str,
+        ) -> (Vec<ChatStream>, ReplyOutcome, MessageId) {
+            let parent = get_conversation(&self.store, c).unwrap().active_leaf_id;
+            let p = service::send_message(
+                &self.store,
+                &self.engines(),
+                &self.streams,
+                Some(c),
+                parent,
+                text,
+                &[],
+            )
+            .await
+            .unwrap();
+            let id = p.result.assistant_message_id;
+            let seen = Mutex::new(Vec::new());
+            let emit = |e: ChatStream| seen.lock().unwrap().push(e);
+            let out = service::run_reply(&self.store, p, &emit).await;
+            (seen.into_inner().unwrap(), out, id)
+        }
+
+        fn page_model(&self, c: ConversationId) -> PageModel {
+            page_model(&self.store, &self.catalog, &self.router, c).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_drop_marks_interrupted_and_offers_local() {
+        let r = rig();
+        // The engine sends one token, then the connection is gone (the
+        // notebook stopped, or the tunnel dropped).
+        let s = server(Some(format!("data: {}\n\n", token("partial")))).await;
+        let id = r.connect(&s).await;
+        let (c, _) = r.exchange(None, "hello there").await;
+        let local_page = r.page(r.y);
+        r.to_remote(c, id).unwrap();
+        let launches = r.launcher.launches().len();
+        let v = r.page_model(c);
+        assert_eq!((v.place, v.available), (ModelPlace::Remote, true));
+        assert_eq!(v.reachable, Some(true));
+
+        let (events, out, reply) = r.send(c, "tell me more").await;
+        // The partial reply is kept and marked interrupted, with the plain reason.
+        assert_eq!(out.status, MessageStatus::Interrupted);
+        assert_eq!(out.content, "partial");
+        let saved = get_message(&r.store, reply).unwrap();
+        assert_eq!(
+            (saved.status, saved.content.as_str()),
+            (MessageStatus::Interrupted, "partial")
+        );
+        let last = events.last().unwrap();
+        assert_eq!(last.kind, service::StreamKind::Error);
+        assert_eq!(last.text.as_deref(), Some(MSG_UNREACHABLE));
+        // Nothing fell back to this computer.
+        assert_eq!(r.launcher.launches().len(), launches);
+
+        // The page says so and offers this computer's model.
+        let v = r.page_model(c);
+        assert_eq!(v.place, ModelPlace::Remote);
+        assert!(v.available, "the engine may come back; the page can retry");
+        assert_eq!(v.reachable, Some(false));
+        assert_eq!(v.message.as_deref(), Some(MSG_UNREACHABLE));
+        assert_eq!(v.fallback.as_ref().map(|f| f.model_id), Some(r.x));
+
+        // Local pages are unaffected.
+        let lv = r.page_model(local_page);
+        assert_eq!(
+            (lv.place, lv.available, lv.reachable),
+            (ModelPlace::Local, true, None)
+        );
+        let (_, local_out, _) = r.send(local_page, "still here?").await;
+        assert_eq!(local_out.status, MessageStatus::Complete);
+
+        // One click: the page moves to this computer, with a marker.
+        let v = use_local_for_page(&r.store, &r.router, &r.catalog, c).unwrap();
+        assert_eq!(
+            (v.place, v.available, v.model_id),
+            (ModelPlace::Local, true, Some(r.x))
+        );
+        assert!(v.message.is_none());
+        let t = service::get_thread(&r.store, None, c, None).await.unwrap();
+        let marker = t.messages.last().unwrap().marker.clone().unwrap();
+        assert_eq!(
+            (
+                marker.switch.as_str(),
+                marker.to.as_str(),
+                marker.place.as_str()
+            ),
+            ("model", r.name(r.x).as_str(), "local")
+        );
+        // The interrupted reply is still there, above the marker.
+        assert!(t.messages.iter().any(|m| m.message.id == reply
+            && m.message.status == MessageStatus::Interrupted
+            && m.message.content == "partial"));
+        // The next reply is written here.
+        let before = r.launcher.engine(r.x).requests().len();
+        let (_, next, _) = r.send(c, "go on").await;
+        assert_eq!(next.status, MessageStatus::Complete);
+        assert!(r.launcher.engine(r.x).requests().len() > before);
+    }
+
+    #[tokio::test]
+    async fn new_page_never_defaults_to_remote() {
+        let r = rig();
+        let s = server(None).await;
+        let id = r.connect(&s).await;
+        // The last page used was remote, and it worked.
+        let (c, _) = r.exchange(None, "hi").await;
+        r.to_remote(c, id).unwrap();
+        let (_, out, _) = r.send(c, "remote please").await;
+        assert_eq!(out.status, MessageStatus::Complete);
+        assert_eq!(out.content, "Hello");
+
+        // A new page is a local page on the default model, written here.
+        let before = r.launcher.engine(r.x).requests().len();
+        let (fresh, _) = r.exchange(None, "a new page").await;
+        let choice = get_engine_choice(&r.store, fresh).unwrap();
+        assert_eq!(choice.model_kind, ModelKind::Local);
+        assert_eq!(choice.model_id, Some(r.x));
+        assert_eq!((choice.remote_engine_id, choice.remote_model), (None, None));
+        let v = r.page_model(fresh);
+        assert_eq!((v.place, v.reachable), (ModelPlace::Local, None));
+        assert!(r.launcher.engine(r.x).requests().len() > before);
+        // And the engine for "no page yet" is never the remote one.
+        let e = r.router.engine_for_unslotted(&r.store, None).await.unwrap();
+        assert_eq!(
+            e.context_size(),
+            4096,
+            "the fake local engine, not the remote's 16384"
+        );
+    }
+
+    #[tokio::test]
+    async fn forget_remote_leaves_pages_readable() {
+        let r = rig();
+        let s = server(None).await;
+        let id = r.connect(&s).await;
+        let (c, _) = r.exchange(None, "hi").await;
+        r.to_remote(c, id).unwrap();
+        let (_, out, reply) = r.send(c, "remote please").await;
+        assert_eq!(out.content, "Hello");
+
+        // Not while a reply is being written with it.
+        let held = r.streams.reserve(c).unwrap();
+        let busy = crate::commands::remote::forget(&r.store, &r.router, &r.streams).unwrap_err();
+        assert_eq!(plain(busy), MSG_REMOTE_BUSY);
+        drop(held);
+
+        assert!(crate::commands::remote::forget(&r.store, &r.router, &r.streams).unwrap());
+        // The key is gone from the database.
+        let rows: i64 = r
+            .store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM remote_engines", [], |x| x.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        assert!(saved_remote::saved(&r.store).unwrap().is_none());
+        assert!(
+            crate::commands::remote::status(&r.store, &r.router)
+                .unwrap()
+                .is_none()
+        );
+
+        // The page opens with its history and names the missing model.
+        let t = service::get_thread(&r.store, None, c, None).await.unwrap();
+        assert!(
+            t.messages
+                .iter()
+                .any(|m| m.message.id == reply && m.message.content == "Hello")
+        );
+        let v = r.page_model(c);
+        assert_eq!(v.place, ModelPlace::Remote);
+        assert!(!v.available);
+        assert_eq!(v.name, MODEL);
+        assert_eq!(v.message, Some(msg_unavailable(MODEL)));
+        assert_eq!(v.fallback.as_ref().map(|f| f.model_id), Some(r.x));
+        // Sending is refused plainly; nothing is sent anywhere or loaded.
+        let launches = r.launcher.launches().len();
+        let err = r.engine(c).await.err().unwrap();
+        assert!(matches!(&err, AppError::EngineUnavailable(_)));
+        assert_eq!(plain(err), msg_unavailable(MODEL));
+        assert!(r.router.loaded_for(&r.store, Some(c)).is_none());
+        assert_eq!(r.launcher.launches().len(), launches);
+        // Choosing the remote engine again is refused; this computer works.
+        assert_eq!(
+            plain(r.to_remote(c, id).unwrap_err()),
+            MSG_REMOTE_NOT_CONNECTED
+        );
+        let v = use_local_for_page(&r.store, &r.router, &r.catalog, c).unwrap();
+        assert!(v.available);
+        let t = service::get_thread(&r.store, None, c, None).await.unwrap();
+        assert_eq!(
+            t.messages.last().unwrap().marker.as_ref().unwrap().place,
+            "local"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_remote_never_falls_back_to_local() {
+        let r = rig();
+        let s = server(None).await;
+        let id = r.connect(&s).await;
+        let (c, _) = r.exchange(None, "hi").await;
+        r.to_remote(c, id).unwrap();
+        let count = |r: &Rig| -> i64 {
+            r.store
+                .conn()
+                .query_row("SELECT COUNT(*) FROM messages", [], |x| x.get(0))
+                .unwrap()
+        };
+        let launches = r.launcher.launches().len();
+        let local_requests = r.launcher.engine(r.x).requests().len();
+        drop(s);
+        let before = count(&r);
+        let parent = get_conversation(&r.store, c).unwrap().active_leaf_id;
+        // The notebook stopped and nothing listens at the address any more.
+        r.store
+            .conn()
+            .execute("UPDATE remote_engines SET url = 'http://127.0.0.1:1/'", [])
+            .unwrap();
+
+        // After a restart the engine is connected again on first use; it is
+        // not there, and nothing falls back.
+        let fresh = EngineRouter::new(r.streams.clone(), r.slot.clone());
+        fresh.set_launcher(r.launcher.clone());
+        fresh.set_door(Arc::new(NetDoor::new(r.store.clone()).unwrap()));
+        let err = fresh.engine_for(&r.store, Some(c)).await.err().unwrap();
+        assert_eq!(plain(err), MSG_UNREACHABLE);
+        assert_eq!(fresh.remote_reachable(id), Some(false));
+        let engines = PageEngines {
+            router: fresh.clone(),
+            store: r.store.clone(),
+        };
+        let err =
+            service::send_message(&r.store, &engines, &r.streams, Some(c), parent, "more", &[])
+                .await
+                .err()
+                .unwrap();
+        assert_eq!(plain(err), MSG_UNREACHABLE);
+        assert_eq!(count(&r), before, "nothing is written");
+        assert_eq!(r.launcher.launches().len(), launches);
+        assert_eq!(r.launcher.engine(r.x).requests().len(), local_requests);
+        assert_eq!(
+            get_engine_choice(&r.store, c).unwrap().model_kind,
+            ModelKind::Remote
+        );
+    }
 }

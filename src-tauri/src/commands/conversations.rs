@@ -97,7 +97,12 @@ pub fn get_page_model(
     state: State<'_, AppState>,
     conversation_id: ConversationId,
 ) -> Result<PageModel> {
-    router::page_model(&*state.store()?, &crate::catalog::load(), conversation_id)
+    router::page_model(
+        &*state.store()?,
+        &crate::catalog::load(),
+        &state.router,
+        conversation_id,
+    )
 }
 
 /// Gives a page another model and notes the switch in the page. The model
@@ -111,7 +116,7 @@ pub fn set_page_model(
 ) -> Result<PageModel> {
     router::set_page_model(
         &*state.store()?,
-        &state.active_streams,
+        &state.router,
         &crate::catalog::load(),
         conversation_id,
         model,

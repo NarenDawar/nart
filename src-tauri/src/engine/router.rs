@@ -21,30 +21,46 @@
 //!   across an await, so the status line and `AppState::engine` never wait
 //!   for a load.
 //!
-//! A page whose model file is gone, or whose remote engine was forgotten (or,
-//! until the remote engine is built, any remote page), is refused with
-//! "This page's model (<name>) isn't available." It is never served by
-//! another model; `page_model` offers the default model instead, and taking
-//! that offer adds a switch marker like any other switch.
+//! A page whose model file is gone, or whose remote engine was forgotten, is
+//! refused with "This page's model (<name>) isn't available." It is never
+//! served by another model; `page_model` offers the default model instead,
+//! and taking that offer adds a switch marker like any other switch.
+//!
+//! Remote pages (one saved remote engine at a time, `store::remote`):
+//! - `engine_for` returns the remote engine, connected on first use from the
+//!   saved row (its key is read here, inside Rust, and nowhere else) and
+//!   kept until it is forgotten or replaced. It never loads, stops or waits
+//!   for the local engine, and a failure is returned as it is: nothing ever
+//!   falls back from remote to local, or the other way.
+//! - Its context size is the server's (`/props`); the page's preset and the
+//!   Settings context size do not apply.
+//! - Whether it was reachable the last time it was asked is remembered, so
+//!   a page can offer "switch this page to a model on this computer"
+//!   (`use_local_for_page`) after it dropped.
 
 use crate::catalog::{self, Catalog};
 use crate::chat::service::ActiveStreams;
 use crate::commands::first_run::{EnginePhase, EngineSlot};
-use crate::engine::{Engine, EngineSource};
+use crate::engine::remote::{self as remote_engine, RemoteEngine};
+use crate::engine::{ChatMessage, ChatRequest, Engine, EngineSource, StreamEvent};
 use crate::error::{AppError, Result};
 use crate::library;
+use crate::net::NetDoor;
 use crate::store::Store;
 use crate::store::conversations::{
     ConversationId, ModelKind, SwitchMarker, get_engine_choice, insert_switch_marker,
     set_engine_choice,
 };
 use crate::store::models::{self, InstalledModel};
+use crate::store::remote as saved_remote;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 /// Refused switch: another page is writing with the loaded engine.
 pub const MSG_SWITCH_BUSY: &str = "Another page is writing a reply with the model that is loaded now. Wait for it to finish, or stop it, then send again.";
@@ -54,6 +70,12 @@ pub const MSG_UNLOAD_BUSY: &str =
 /// `set_page_model` with a remote engine that is not saved.
 pub const MSG_REMOTE_NOT_CONNECTED: &str =
     "That remote engine isn't connected. Choose a model on this computer instead.";
+/// `set_page_model` with a model the saved remote engine does not serve.
+pub const MSG_REMOTE_OTHER_MODEL: &str = "Your remote engine doesn't offer that model now. Choose the model it offers, or a model on this computer.";
+/// `use_local_for_page` with no usable model on this computer.
+pub const MSG_NO_LOCAL_MODEL: &str = "There is no model on this computer to switch to. Download one in Settings, under Models, then try again.";
+/// Forgetting or replacing the remote engine while it writes a reply.
+pub const MSG_REMOTE_BUSY: &str = "A reply is being written with your remote engine. Wait for it to finish, or stop it, then try again.";
 /// A local model with no name on record (it was removed before names were kept).
 pub const UNKNOWN_MODEL_NAME: &str = "a model that was removed";
 /// How long an unload waits for the old engine to exit, so its memory and
@@ -121,10 +143,16 @@ pub struct PageModel {
     pub name: String,
     /// False: the page opens read-only and shows `message`.
     pub available: bool,
-    /// "This page's model (<name>) isn't available."
+    /// "This page's model (<name>) isn't available.", or, for a remote page
+    /// whose engine could not be reached last time, the plain reason (the
+    /// page can still try again).
     pub message: Option<String>,
     /// Offered when the page's model is not available.
     pub fallback: Option<FallbackModel>,
+    /// A remote page: whether its engine answered the last time it was
+    /// asked (`null`: not asked yet since the app opened). Always `null`
+    /// for a local page.
+    pub reachable: Option<bool>,
 }
 
 /// Which local model and context size an engine was started with.
@@ -200,6 +228,16 @@ struct Loaded {
     cpu_only: bool,
 }
 
+/// The connected remote engine.
+#[derive(Clone)]
+struct RemoteSlot {
+    engine_id: i64,
+    engine: Arc<RemoteEngine>,
+}
+
+/// Whether the remote engine answered the last time: `(engine id, reachable)`.
+type Health = Arc<Mutex<Option<(i64, bool)>>>;
+
 struct Inner {
     launcher: OnceLock<Arc<dyn EngineLauncher>>,
     streams: Arc<ActiveStreams>,
@@ -209,6 +247,16 @@ struct Inner {
     next_generation: AtomicU64,
     /// The model being loaded, for "Loading <model>…".
     loading: Mutex<Option<String>>,
+    /// The door remote requests go through (set once the notebook opens).
+    door: OnceLock<Arc<NetDoor>>,
+    /// The connected remote engine, if any.
+    remote: Mutex<Option<RemoteSlot>>,
+    /// One remote connection attempt at a time.
+    remote_connect: tokio::sync::Mutex<()>,
+    /// Bumped when the remote engine is forgotten or replaced, so a
+    /// connection that was under way is not kept afterwards.
+    remote_epoch: AtomicU64,
+    health: Health,
 }
 
 /// See the module docs. Cheap to clone; clones share everything.
@@ -226,10 +274,16 @@ enum Target {
     Unavailable {
         name: String,
     },
+    /// The saved remote engine, serving `model`.
+    Remote {
+        engine_id: i64,
+        model: String,
+    },
 }
 
 /// The installed model a page uses (its own, else the default for a page
-/// from before pages remembered their model), or why it cannot be used.
+/// from before pages remembered their model), the remote engine it uses,
+/// or why it cannot be used. A page created now (`None`) is always local.
 fn resolve(store: &Store, catalog: &Catalog, page: Option<ConversationId>) -> Result<Target> {
     let choice = match page {
         Some(c) => Some(get_engine_choice(store, c)?),
@@ -238,13 +292,23 @@ fn resolve(store: &Store, catalog: &Catalog, page: Option<ConversationId>) -> Re
     if let Some(ch) = &choice
         && ch.model_kind == ModelKind::Remote
     {
-        // No remote engine is built yet (Tasks 10-11): every remote page,
-        // forgotten engine or not, takes the plain read-only path.
         let name = ch
             .remote_model
             .clone()
             .unwrap_or_else(|| "a remote model".to_string());
-        return Ok(Target::Unavailable { name });
+        // Forgotten (the column is cleared with the row), or replaced by an
+        // engine that serves another model: read-only, never another model.
+        let row = match ch.remote_engine_id {
+            Some(id) => saved_remote::get(store, id)?,
+            None => None,
+        };
+        return Ok(match row {
+            Some(r) if r.last_model.as_deref().is_none_or(|m| m == name) => Target::Remote {
+                engine_id: r.id,
+                model: name,
+            },
+            _ => Target::Unavailable { name },
+        });
     }
     let id = match choice.and_then(|ch| ch.model_id) {
         Some(id) => id,
@@ -324,6 +388,11 @@ impl EngineRouter {
                 loaded: Mutex::new(None),
                 next_generation: AtomicU64::new(1),
                 loading: Mutex::new(None),
+                door: OnceLock::new(),
+                remote: Mutex::new(None),
+                remote_connect: tokio::sync::Mutex::new(()),
+                remote_epoch: AtomicU64::new(0),
+                health: Arc::new(Mutex::new(None)),
             }),
         }
     }
@@ -331,6 +400,118 @@ impl EngineRouter {
     /// Sets how models are started. Only the first call has an effect.
     pub fn set_launcher(&self, launcher: Arc<dyn EngineLauncher>) {
         let _ = self.inner.launcher.set(launcher);
+    }
+
+    /// Sets the door remote requests go through. Only the first call has an effect.
+    pub fn set_door(&self, door: Arc<NetDoor>) {
+        let _ = self.inner.door.set(door);
+    }
+
+    // ------------------------------------------------------------ remote
+
+    fn remote_slot(&self) -> Option<RemoteSlot> {
+        self.inner
+            .remote
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn set_health(&self, engine_id: i64, reachable: bool) {
+        set_health(&self.inner.health, engine_id, reachable);
+    }
+
+    /// Whether remote engine `engine_id` answered the last time it was
+    /// asked (`None`: not asked since the app opened).
+    pub fn remote_reachable(&self, engine_id: i64) -> Option<bool> {
+        match *self.inner.health.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some((id, r)) if id == engine_id => Some(r),
+            _ => None,
+        }
+    }
+
+    /// Makes `engine` (just connected and saved as `engine_id`) the remote
+    /// engine, replacing any other.
+    pub fn install_remote(&self, engine_id: i64, engine: RemoteEngine) {
+        self.inner.remote_epoch.fetch_add(1, Ordering::SeqCst);
+        *self.inner.remote.lock().unwrap_or_else(|e| e.into_inner()) = Some(RemoteSlot {
+            engine_id,
+            engine: Arc::new(engine),
+        });
+        self.set_health(engine_id, true);
+    }
+
+    /// Drops the remote engine (it was forgotten). A reply already being
+    /// written with it is not cut off here; callers refuse while one is.
+    pub fn drop_remote(&self) {
+        self.inner.remote_epoch.fetch_add(1, Ordering::SeqCst);
+        *self.inner.remote.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.inner.health.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The remote engine for a page that uses `engine_id` serving `model`:
+    /// the connected one, else a new connection from the saved row. Never
+    /// touches the local engine.
+    async fn remote_for(
+        &self,
+        store: &Store,
+        engine_id: i64,
+        model: &str,
+    ) -> Result<Arc<dyn Engine>> {
+        let unavailable = || AppError::EngineUnavailable(msg_unavailable(model));
+        let serve = |slot: RemoteSlot| -> Result<Arc<dyn Engine>> {
+            if slot.engine.model() != model {
+                return Err(unavailable());
+            }
+            Ok(Arc::new(TrackedRemote {
+                engine_id: slot.engine_id,
+                inner: slot.engine,
+                health: self.inner.health.clone(),
+            }))
+        };
+        if let Some(slot) = self.remote_slot().filter(|s| s.engine_id == engine_id) {
+            return serve(slot);
+        }
+        let _one = self.inner.remote_connect.lock().await;
+        // Another page may have connected meanwhile.
+        if let Some(slot) = self.remote_slot().filter(|s| s.engine_id == engine_id) {
+            return serve(slot);
+        }
+        let epoch = self.inner.remote_epoch.load(Ordering::SeqCst);
+        let door = self
+            .inner
+            .door
+            .get()
+            .cloned()
+            .ok_or_else(|| AppError::Failed(crate::MSG_LOCKED.into()))?;
+        let row = saved_remote::get(store, engine_id)?.ok_or_else(unavailable)?;
+        let url = url::Url::parse(&row.url)
+            .map_err(|_| AppError::Engine(remote_engine::MSG_NOT_COMPATIBLE.into()))?;
+        let key = saved_remote::secret_of(store, engine_id)?;
+        let engine = match RemoteEngine::connect(&url, key, door).await {
+            Ok(e) => e,
+            Err(e) => {
+                if is_unreachable(&e) {
+                    self.set_health(engine_id, false);
+                }
+                return Err(e);
+            }
+        };
+        if self.inner.remote_epoch.load(Ordering::SeqCst) != epoch {
+            // Forgotten or replaced while connecting: not kept.
+            return Err(unavailable());
+        }
+        self.set_health(engine_id, true);
+        if saved_remote::note_seen(store, engine_id, engine.model(), engine.context_size()).is_err()
+        {
+            crate::log_error!("could not note what the remote engine serves");
+        }
+        let slot = RemoteSlot {
+            engine_id,
+            engine: Arc::new(engine),
+        };
+        *self.inner.remote.lock().unwrap_or_else(|e| e.into_inner()) = Some(slot.clone());
+        serve(slot)
     }
 
     fn loaded(&self) -> Option<Loaded> {
@@ -378,6 +559,12 @@ impl EngineRouter {
         store: &Store,
         page: Option<ConversationId>,
     ) -> Option<Arc<dyn Engine>> {
+        if page_is_remote(store, page).ok()? {
+            return match resolve(store, &catalog::load(), page).ok()? {
+                Target::Remote { engine_id, model } => self.remote_loaded_for(engine_id, &model),
+                _ => None,
+            };
+        }
         let l = self.loaded()?;
         let Some(key) = l.key else {
             return Some(l.running.engine());
@@ -386,6 +573,19 @@ impl EngineRouter {
             Target::Local { row, .. } if row.id == key.model_id => Some(l.running.engine()),
             _ => None,
         }
+    }
+
+    /// `loaded_for` for a remote page: the connected remote engine if it
+    /// serves the page; never connects.
+    fn remote_loaded_for(&self, engine_id: i64, model: &str) -> Option<Arc<dyn Engine>> {
+        let slot = self
+            .remote_slot()
+            .filter(|s| s.engine_id == engine_id && s.engine.model() == model)?;
+        Some(Arc::new(TrackedRemote {
+            engine_id: slot.engine_id,
+            inner: slot.engine,
+            health: self.inner.health.clone(),
+        }))
     }
 
     /// The engine that answers `page` (see the module docs). Call it while
@@ -420,18 +620,34 @@ impl EngineRouter {
         // Only a caller holding the page's slot may mark it or be left out
         // of the "someone is writing" check.
         let user = page.filter(|_| holds_slot);
-        // The dev model answers every page.
+        let catalog = catalog::load();
+        // A remote page is answered by its remote engine or not at all:
+        // never by the dev model or any local one.
+        if page_is_remote(store, page)? {
+            return match resolve(store, &catalog, page)? {
+                Target::Remote { engine_id, model } => {
+                    self.remote_for(store, engine_id, &model).await
+                }
+                Target::Unavailable { name } | Target::Local { name, .. } => {
+                    Err(AppError::EngineUnavailable(msg_unavailable(&name)))
+                }
+            };
+        }
+        // The dev model answers every local page.
         if let Some(l) = self.loaded()
             && l.key.is_none()
         {
             self.mark(user, l.generation);
             return Ok(l.running.engine());
         }
-        let catalog = catalog::load();
         let (row, name) = match resolve(store, &catalog, page)? {
             Target::Local { row, name } => (row, name),
             Target::Unavailable { name } => {
                 return Err(AppError::EngineUnavailable(msg_unavailable(&name)));
+            }
+            // Only remote pages resolve to the remote engine (handled above).
+            Target::Remote { model, .. } => {
+                return Err(AppError::EngineUnavailable(msg_unavailable(&model)));
             }
         };
         let key = LoadKey {
@@ -624,8 +840,10 @@ impl EngineRouter {
         self.install(None, running, cpu_only).generation
     }
 
-    /// Stops the loaded engine without waiting. Returns whether there was one.
+    /// Stops the loaded engine without waiting, and lets go of the remote
+    /// engine (delete all). Returns whether a local engine was loaded.
     pub fn unload_now(&self) -> bool {
+        self.drop_remote();
         match self.take_loaded() {
             Some(l) => {
                 l.running.stop();
@@ -683,8 +901,83 @@ impl EngineSource for PageEngines {
     }
 }
 
-/// A page's model, whether it can be used, and what to offer if not.
-pub fn page_model(store: &Store, catalog: &Catalog, c: ConversationId) -> Result<PageModel> {
+/// Whether `page` is a remote page (a page not created yet never is).
+fn page_is_remote(store: &Store, page: Option<ConversationId>) -> Result<bool> {
+    Ok(match page {
+        Some(c) => get_engine_choice(store, c)?.model_kind == ModelKind::Remote,
+        None => false,
+    })
+}
+
+/// The remote engine could not be reached (as opposed to refusing the key
+/// or not being a compatible engine). Remote failures are told apart by
+/// their plain sentence (`engine::remote::MSG_*`), never by server text.
+pub fn is_unreachable(e: &AppError) -> bool {
+    matches!(e, AppError::Engine(m) if m == remote_engine::MSG_UNREACHABLE)
+}
+
+fn set_health(health: &Health, engine_id: i64, reachable: bool) {
+    *health.lock().unwrap_or_else(|e| e.into_inner()) = Some((engine_id, reachable));
+}
+
+/// The remote engine as a page gets it: every answer (or failure to get
+/// one) updates whether the engine is reachable, so the page can offer the
+/// local switch after a drop. Otherwise it is the remote engine itself.
+struct TrackedRemote {
+    engine_id: i64,
+    inner: Arc<RemoteEngine>,
+    health: Health,
+}
+
+impl TrackedRemote {
+    fn note<T>(&self, r: &Result<T>) {
+        match r {
+            Ok(_) => set_health(&self.health, self.engine_id, true),
+            Err(e) if is_unreachable(e) => set_health(&self.health, self.engine_id, false),
+            Err(_) => {}
+        }
+    }
+}
+
+#[async_trait]
+impl Engine for TrackedRemote {
+    fn context_size(&self) -> u32 {
+        self.inner.context_size()
+    }
+
+    async fn count_tokens(&self, text: &str) -> Result<u32> {
+        let r = self.inner.count_tokens(text).await;
+        self.note(&r);
+        r
+    }
+
+    async fn count_chat_tokens(&self, msgs: &[ChatMessage]) -> Result<u32> {
+        let r = self.inner.count_chat_tokens(msgs).await;
+        self.note(&r);
+        r
+    }
+
+    async fn stream(
+        &self,
+        req: ChatRequest,
+        tx: mpsc::Sender<StreamEvent>,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        let r = self.inner.stream(req, tx, cancel).await;
+        self.note(&r);
+        r
+    }
+}
+
+/// A page's model, whether it can be used, and what to offer if not. A
+/// remote page whose engine dropped the last time stays usable (it may be
+/// back) but says so, and offers the switch to this computer.
+pub fn page_model(
+    store: &Store,
+    catalog: &Catalog,
+    router: &EngineRouter,
+    c: ConversationId,
+) -> Result<PageModel> {
     let choice = get_engine_choice(store, c)?;
     let place = match choice.model_kind {
         ModelKind::Local => ModelPlace::Local,
@@ -702,7 +995,25 @@ pub fn page_model(store: &Store, catalog: &Catalog, c: ConversationId) -> Result
             available: true,
             message: None,
             fallback: None,
+            reachable: None,
         },
+        Target::Remote { engine_id, model } => {
+            let reachable = router.remote_reachable(engine_id);
+            let down = reachable == Some(false);
+            PageModel {
+                place,
+                model_id,
+                name: model,
+                available: true,
+                message: down.then(|| remote_engine::MSG_UNREACHABLE.to_string()),
+                fallback: if down {
+                    fallback(store, catalog, None)
+                } else {
+                    None
+                },
+                reachable,
+            }
+        }
         Target::Unavailable { name } => PageModel {
             place,
             model_id,
@@ -710,6 +1021,7 @@ pub fn page_model(store: &Store, catalog: &Catalog, c: ConversationId) -> Result
             fallback: fallback(store, catalog, model_id),
             name,
             available: false,
+            reachable: None,
         },
     })
 }
@@ -717,16 +1029,17 @@ pub fn page_model(store: &Store, catalog: &Catalog, c: ConversationId) -> Result
 /// Gives a page another model and notes the switch in the page. The engine
 /// loads on the page's next send. Refused while a reply is being written on
 /// that page. Choosing the model the page already uses adds no note; a page
-/// with no messages yet gets no note either.
+/// with no messages yet gets no note either. A remote model must be the one
+/// the saved remote engine serves.
 pub fn set_page_model(
     store: &Store,
-    streams: &Arc<ActiveStreams>,
+    router: &EngineRouter,
     catalog: &Catalog,
     c: ConversationId,
     target: ModelRef,
 ) -> Result<PageModel> {
     // Holding the page's slot keeps a send from starting mid-switch.
-    let _slot = streams.reserve(c)?;
+    let _slot = router.inner.streams.reserve(c)?;
     let mut choice = get_engine_choice(store, c)?;
     let (same, to, place) = match &target {
         ModelRef::Local { model_id } => {
@@ -749,13 +1062,11 @@ pub fn set_page_model(
             (same, library::model_name(catalog, &row), ModelKind::Local)
         }
         ModelRef::Remote { engine_id, model } => {
-            let known: bool = store.conn().query_row(
-                "SELECT EXISTS (SELECT 1 FROM remote_engines WHERE id = ?1)",
-                [engine_id],
-                |r| r.get(0),
-            )?;
-            if !known {
+            let Some(row) = saved_remote::get(store, *engine_id)? else {
                 return Err(AppError::Invalid(MSG_REMOTE_NOT_CONNECTED.into()));
+            };
+            if row.last_model.as_deref() != Some(model.as_str()) {
+                return Err(AppError::Invalid(MSG_REMOTE_OTHER_MODEL.into()));
             }
             let same = choice.model_kind == ModelKind::Remote
                 && choice.remote_engine_id == Some(*engine_id)
@@ -779,7 +1090,39 @@ pub fn set_page_model(
             },
         )?;
     }
-    page_model(store, catalog, c)
+    page_model(store, catalog, router, c)
+}
+
+/// "Switch this page to a model on this computer": the page gets the
+/// default local model (else the first one on this computer), with a switch
+/// marker in its transcript. Only ever the person's click; nothing calls
+/// this on its own.
+pub fn use_local_for_page(
+    store: &Store,
+    router: &EngineRouter,
+    catalog: &Catalog,
+    c: ConversationId,
+) -> Result<PageModel> {
+    let Some(local) = fallback(store, catalog, None) else {
+        return Err(AppError::Invalid(MSG_NO_LOCAL_MODEL.into()));
+    };
+    set_page_model(
+        store,
+        router,
+        catalog,
+        c,
+        ModelRef::Local {
+            model_id: local.model_id,
+        },
+    )
+}
+
+/// Whether a page that uses the remote engine is writing a reply now.
+pub fn remote_reply_in_flight(store: &Store, streams: &ActiveStreams) -> bool {
+    streams
+        .active_conversations()
+        .into_iter()
+        .any(|c| page_is_remote(store, Some(c)).unwrap_or(false))
 }
 
 #[cfg(test)]

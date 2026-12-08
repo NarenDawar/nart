@@ -112,6 +112,7 @@ impl AppState {
             return Ok(());
         }
         let door = Arc::new(NetDoor::new(store.clone())?);
+        self.router.set_door(door.clone());
         let _ = self.door.set(door);
         let _ = self.store.set(store);
         self.set_open_state(OpenState::Opened);
@@ -230,7 +231,7 @@ impl AppState {
 /// Integer ids are exported as `number`: they are SQLite row ids, far below
 /// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    use commands::{chat, conversations, first_run, library, presets, privacy, settings};
+    use commands::{chat, conversations, first_run, library, presets, privacy, remote, settings};
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             chat::send_message,
@@ -282,6 +283,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             privacy::export_conversation,
             privacy::export_all,
             privacy::delete_all_data,
+            remote::connect_remote,
+            remote::remote_status,
+            remote::forget_remote,
+            remote::use_local_for_page,
         ])
         .events(tauri_specta::collect_events![
             ChatStream,

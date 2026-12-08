@@ -195,6 +195,20 @@ export const commands = {
 	 *  result says what could not be finished (the models).
 	 */
 	deleteAllData: (alsoModels: boolean, options?: InvokeOptions) => __TAURI_INVOKE<DeleteOutcome>("delete_all_data", { alsoModels }, options),
+	/**
+	 *  Connect to a remote engine with the code its notebook printed. Replaces
+	 *  the saved one.
+	 */
+	connectRemote: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteView>("connect_remote", { code }, options),
+	/**  The saved remote engine, or null. */
+	remoteStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RemoteView | null>("remote_status", undefined, options),
+	/**  Forget the remote engine and its key. */
+	forgetRemote: (options?: InvokeOptions) => __TAURI_INVOKE<null>("forget_remote", undefined, options),
+	/**
+	 *  Switch a page to the default model on this computer, with a note in
+	 *  the page. Only on the person's click.
+	 */
+	useLocalForPage: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<PageModel>("use_local_for_page", { conversationId }, options),
 };
 
 /** Events */
@@ -538,10 +552,20 @@ export type PageModel = {
 	name: string,
 	/**  False: the page opens read-only and shows `message`. */
 	available: boolean,
-	/**  "This page's model (<name>) isn't available." */
+	/**
+	 *  "This page's model (<name>) isn't available.", or, for a remote page
+	 *  whose engine could not be reached last time, the plain reason (the
+	 *  page can still try again).
+	 */
 	message: string | null,
 	/**  Offered when the page's model is not available. */
 	fallback: FallbackModel | null,
+	/**
+	 *  A remote page: whether its engine answered the last time it was
+	 *  asked (`null`: not asked yet since the app opened). Always `null`
+	 *  for a local page.
+	 */
+	reachable: boolean | null,
 };
 
 /**  Room on a page for the next message (see `AttachmentInfo`). */
@@ -593,6 +617,24 @@ export type ReadingWidth = "narrow" | "medium" | "wide";
 export type Recommendation = {
 	modelId: string,
 	reason: string,
+};
+
+/**  The saved remote engine as the window sees it. Never holds the key. */
+export type RemoteView = {
+	id: number,
+	/**  The engine's host name. */
+	label: string,
+	/**  The model it serves (as it said the last time it was reached). */
+	model: string,
+	/**  Its context size in tokens (the server's own). */
+	context: number,
+	/**  Plain http on the local network: show the warning. */
+	lanHttpWarning: boolean,
+	/**
+	 *  Whether it answered the last time it was asked (`null`: not asked
+	 *  since the app opened).
+	 */
+	reachable: boolean | null,
 };
 
 export type Role = "system" | "user" | "assistant";

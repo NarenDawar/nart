@@ -82,6 +82,11 @@ impl std::fmt::Debug for RemoteEngine {
 impl RemoteEngine {
     /// Checks the address, then reads `/props` and `/v1/models`.
     pub async fn connect(url: &Url, key: Secret, door: Arc<NetDoor>) -> Result<Self> {
+        // A short key is no protection, and an empty one would make the log
+        // redaction (`replace(key, ..)`) mangle every line.
+        if key.expose().chars().count() < super::remote_code::MIN_KEY_CHARS {
+            return Err(super::remote_code::CodeError::ShortKey.into());
+        }
         let checked = check_remote_url(url).map_err(|r| AppError::Invalid(r.message().into()))?;
         // Only the scheme, host and port are kept; the paths are the engine's.
         let base = url
@@ -207,7 +212,7 @@ impl RemoteEngine {
         let s = r.map_err(|f| self.failure(PATH, f))?;
         if !(200..300).contains(&s.status()) {
             let status = s.status();
-            let text = s.read_truncated(16 * 1024).await;
+            let text = s.read_truncated(crate::net::remote::ERROR_BODY_MAX).await;
             return Err(self.status_error(PATH, status, &String::from_utf8_lossy(&text)));
         }
         Ok(RemoteBody(s))
@@ -357,7 +362,7 @@ fn clean_model_name(raw: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::engine::Role;
     use crate::net::tests::door;
@@ -366,18 +371,18 @@ mod tests {
     use httpmock::prelude::*;
     use serde_json::json;
 
-    const TOKEN: &str = "SENTINEL-KEY-0123456789abcdefghijklmnopqrstu";
-    const MODEL: &str = "qwen2.5-32b-instruct-q4_k_m.gguf";
+    pub(crate) const TOKEN: &str = "SENTINEL-KEY-0123456789abcdefghijklmnopqrstu";
+    pub(crate) const MODEL: &str = "qwen2.5-32b-instruct-q4_k_m.gguf";
 
     fn key() -> Secret {
         Secret::new(TOKEN)
     }
 
-    fn auth() -> String {
+    pub(crate) fn auth() -> String {
         format!("Bearer {TOKEN}")
     }
 
-    fn sse(parts: &[Value]) -> String {
+    pub(crate) fn sse(parts: &[Value]) -> String {
         parts
             .iter()
             .map(|p| format!("data: {p}\n\n"))
@@ -385,13 +390,13 @@ mod tests {
             + "data: [DONE]\n\n"
     }
 
-    fn token(t: &str) -> Value {
+    pub(crate) fn token(t: &str) -> Value {
         json!({"choices":[{"index":0,"finish_reason":null,"delta":{"content":t}}]})
     }
 
     /// A fake llama-server: props, models, tokenize, apply-template and a
     /// streamed chat reply, all behind the key.
-    async fn fake_llama(server: &MockServer) {
+    pub(crate) async fn fake_llama(server: &MockServer) {
         server
             .mock_async(|when, then| {
                 when.method(GET)
@@ -758,6 +763,109 @@ mod tests {
         assert!(r.is_err());
         assert!(t0.elapsed() < Duration::from_secs(5));
         assert!(e.recent_log().iter().any(|l| l.contains("went silent")));
+        assert_eq!(door.active(), 0);
+    }
+
+    // The process-wide logger is held for the whole test on purpose: no other
+    // logging test may swap it while these requests run.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_release_log_never_holds_the_key_or_the_path() {
+        use crate::logging::{self, LOG_NAME};
+        let _g = logging::tests::GLOBAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        logging::tests::reset();
+        let dir = tempfile::tempdir().unwrap();
+        logging::init(dir.path());
+        let (_d, _s, door) = door();
+        let door = Arc::new(door);
+        // Unreachable: the door logs the failure.
+        let dead = Url::parse("http://127.0.0.1:1/").unwrap();
+        let e1 = RemoteEngine::connect(&dead, key(), door.clone())
+            .await
+            .unwrap_err();
+        // A redirect: logged, not followed.
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.any_request();
+                then.status(307)
+                    .header("location", format!("http://127.0.0.1:1/x?k={TOKEN}"));
+            })
+            .await;
+        let e2 = RemoteEngine::connect(&base(&server), key(), door.clone())
+            .await
+            .unwrap_err();
+        // Sending an error to the window logs its cause too.
+        for e in [&e1, &e2] {
+            let _ = serde_json::to_value(e).unwrap();
+        }
+        let text = std::fs::read_to_string(dir.path().join(LOG_NAME)).unwrap();
+        logging::tests::reset();
+        assert!(
+            text.contains("remote engine at 127.0.0.1"),
+            "premise: the failures were logged: {text}"
+        );
+        for banned in [TOKEN, "/props", "props", "/v1", "Bearer", "k="] {
+            assert!(!text.contains(banned), "{banned} in the log: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_refuses_an_empty_or_short_key_before_any_request() {
+        let (_d, store, door) = door();
+        let door = Arc::new(door);
+        let server = MockServer::start_async().await;
+        fake_llama(&server).await;
+        for short in [
+            "",
+            "a",
+            &"k".repeat(crate::engine::remote_code::MIN_KEY_CHARS - 1),
+        ] {
+            let err = RemoteEngine::connect(&base(&server), Secret::new(short), door.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                crate::engine::remote_code::CodeError::ShortKey.message()
+            );
+        }
+        // Nothing was sent.
+        assert!(rows(&store).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_endless_line_from_the_engine_fails_the_reply_plainly() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 8192];
+            let _ = s.read(&mut buf).await;
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let _ = s.write_all(head.as_bytes()).await;
+            // A line with no end: 4 MB of it, in 64 KB pieces.
+            let piece = vec![b'x'; 64 * 1024];
+            for _ in 0..64 {
+                let c = format!("{:x}\r\n", piece.len());
+                if s.write_all(c.as_bytes()).await.is_err()
+                    || s.write_all(&piece).await.is_err()
+                    || s.write_all(b"\r\n").await.is_err()
+                {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let (_d, _s, door) = door();
+        let door = Arc::new(door);
+        let e = engine_at(port, door.clone());
+        let (ev, r) = collect(&e).await;
+        assert_eq!(ev, vec![StreamEvent::Error(MSG_REPLY_FAILED.into())]);
+        assert!(r.is_err());
+        assert!(e.recent_log().iter().any(|l| l.contains("too long")));
         assert_eq!(door.active(), 0);
     }
 

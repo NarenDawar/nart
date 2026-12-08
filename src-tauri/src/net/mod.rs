@@ -93,8 +93,11 @@ impl NetDoor {
             .read_timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(not_ready)?;
+        // No proxy from the environment: the remote engine's key goes
+        // straight to the engine, never through a proxy someone else set.
         let remote_client = reqwest::Client::builder()
             .user_agent(user_agent)
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(remote::REMOTE_CONNECT_TIMEOUT)
             .build()

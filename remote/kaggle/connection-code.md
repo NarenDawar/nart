@@ -47,8 +47,9 @@ whitespace inside the JSON do not matter.
     `192.168.0.0/16`, `169.254.0.0/16`, or a name ending in `.local`.
     Nart accepts these with a visible warning that anyone on that network
     could read the messages and the key;
-  - this computer (`127.0.0.0/8`, `[::1]`, `localhost`), for an SSH tunnel.
-    No warning: the bytes never leave the computer.
+  - this computer (`127.0.0.0/8`, `[::1]`, or exactly `localhost`), for an
+    SSH tunnel. No warning: the bytes never leave the computer. A name
+    ending in `.localhost` is treated as public and refused over `http://`.
 - `http://` to anything else is refused, including IPv6 addresses other than
   `[::1]`, IPv4-mapped IPv6, and `100.64.0.0/10`.
 - No sign-in part (`user:pw@`), no path other than `/`, no `?query`, no

@@ -193,13 +193,13 @@ macro_rules! log_info {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Tests that touch the process-wide logger run one at a time.
-    static GLOBAL: Mutex<()> = Mutex::new(());
+    pub(crate) static GLOBAL: Mutex<()> = Mutex::new(());
 
-    fn reset() {
+    pub(crate) fn reset() {
         *LOGGER.lock().unwrap_or_else(|e| e.into_inner()) = None;
         EARLY.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
