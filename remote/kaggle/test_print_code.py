@@ -318,3 +318,79 @@ def test_clear_if_due_only_clears_after_the_wait():
     now[0] = 700.0
     assert shown.clear_if_due() is True
     assert len(screen.updated) == 1
+
+
+# --- the streaming probe ---------------------------------------------------
+
+
+def sse(text: str, field: str = "content") -> bytes:
+    return b"data: " + json.dumps({"choices": [{"delta": {field: text}}]}).encode() + b"\n"
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        (sse("1"), True),
+        (sse("hmm", field="reasoning_content"), True),
+        (sse(""), False),
+        (b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n', False),
+        (b"data: [DONE]\n", False),
+        (b": keep-alive\n", False),
+        (b"\n", False),
+        (b"data: not json\n", False),
+        (b'data: {"choices":[]}\n', False),
+    ],
+)
+def test_only_pieces_with_text_count(line, expected):
+    assert print_code.chunk_has_text(line) is expected
+
+
+def test_collect_arrivals_records_when_each_text_piece_came():
+    now = [10.0]
+    script = [(0.4, sse("a")), (0.1, b"\n"), (0.5, sse("b")), (0.5, b"data: [DONE]\n")]
+
+    def lines():
+        for step, line in script:
+            now[0] += step
+            yield line
+
+    arrivals, total = print_code.collect_arrivals(lines(), clock=lambda: now[0])
+    assert arrivals == pytest.approx([0.4, 1.0])
+    assert total == pytest.approx(1.5)
+
+
+def spread(n, first, last):
+    return [first + (last - first) * i / (n - 1) for i in range(n)]
+
+
+def test_pieces_spread_over_the_reply_mean_streaming_works():
+    verdict = print_code.judge_streaming(spread(60, 0.4, 3.0), 3.0)
+    assert verdict.streaming is True
+    assert "looks fine" in verdict.message
+
+
+def test_a_fast_stream_is_not_called_buffered():
+    # 60 pieces in about half a second after a short wait is still streaming.
+    assert print_code.judge_streaming(spread(60, 0.3, 0.9), 0.9).streaming is True
+
+
+def test_pieces_that_all_arrive_at_the_end_mean_buffered():
+    verdict = print_code.judge_streaming(spread(60, 4.00, 4.05), 4.05)
+    assert verdict.streaming is False
+    assert "all at once" in verdict.message
+    assert "120 seconds" in verdict.message
+    assert "do not support" in verdict.message
+
+
+def test_too_few_pieces_cannot_be_judged():
+    verdict = print_code.judge_streaming([0.2, 0.9], 1.0)
+    assert verdict.streaming is False
+    assert "could not tell" in verdict.message.lower()
+    assert print_code.judge_streaming([], 1.0).streaming is False
+
+
+def test_stream_messages_are_plain_and_hold_no_key():
+    for arrivals, total in ([spread(60, 0.4, 3.0), 3.0], [spread(60, 4.0, 4.05), 4.05], [[], 0.0]):
+        text = print_code.judge_streaming(arrivals, total).message
+        assert "—" not in text
+        assert KEY not in text

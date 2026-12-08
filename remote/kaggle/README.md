@@ -45,9 +45,10 @@ So: **do not save, share or publish a version of the notebook while it is runnin
 
 ## Rules and limits
 
-- **Kaggle's terms apply.** As far as the owner can tell they do not clearly allow or ban this use, and Kaggle can close accounts that break its terms. Read them yourself, use the notebook within them and accept the risk. Nart is not responsible for what happens to your Kaggle account.
+- **Kaggle's terms apply.** Nart has not checked whether Kaggle's terms allow this. Kaggle can close accounts that break its terms. Read them and accept the risk, and use the notebook within them. Nart is not responsible for what happens to your Kaggle account.
 - **A session lasts at most 12 hours.** After that the engine disappears and the next message from Nart fails with a plain message.
 - **The free GPU quota is 30 GPU hours a week**, shared with everything else you run on Kaggle. Time spent downloading and loading the model counts.
+- **Replies may not stream.** Cloudflare says its quick tunnels do not support streaming (server-sent events), and Nart streams every reply. Step 6 asks for a short streamed reply through the tunnel and warns you if the pieces arrive all at once instead of one by one. If it warns, replies still arrive, but they may appear all at once, and Nart gives up on a silent wait after about 120 seconds, so a very long reply could be cut off. This is unverified until the owner runs the notebook once.
 - Kaggle may also stop an idle session sooner. The running last cell is meant to count as activity, which is unverified.
 
 ## What the notebook runs

@@ -239,3 +239,78 @@ class CodeDisplay:
                 remaining -= step
         finally:
             self.clear()
+
+
+# --- does the tunnel stream? ------------------------------------------------
+#
+# Cloudflare says quick tunnels do not support server-sent events, and Nart
+# always streams. The notebook asks for a short streamed reply through the
+# tunnel and times the pieces. The rule is deliberately simple:
+#
+#   streaming works  =  at least MIN_PIECES pieces of text came back, and the
+#                       gap between the first and the last piece is at least
+#                       a quarter of the whole wait.
+#
+# A buffered tunnel sends everything at the end, so the gap is close to zero.
+# A working stream sends pieces as they are made, so the first one arrives
+# early and the gap is most of the wait, even for a fast model.
+
+MIN_PIECES = 5
+MIN_SPREAD_SHARE = 0.25
+
+
+def chunk_has_text(line: bytes) -> bool:
+    """True for a streamed line that carries some of the reply's text."""
+    line = line.strip()
+    if not line.startswith(b"data:"):
+        return False
+    body = line[5:].strip()
+    if not body or body == b"[DONE]":
+        return False
+    try:
+        choices = json.loads(body).get("choices") or []
+        delta = choices[0].get("delta") or {}
+    except (ValueError, AttributeError, IndexError):
+        return False
+    return bool(delta.get("content") or delta.get("reasoning_content"))
+
+
+def collect_arrivals(lines, clock=time.monotonic):
+    """Read streamed lines as they come. Returns (arrival seconds of each text piece, total wait)."""
+    start = clock()
+    arrivals = []
+    for line in lines:
+        if chunk_has_text(line):
+            arrivals.append(clock() - start)
+    return arrivals, clock() - start
+
+
+class StreamVerdict:
+    def __init__(self, streaming: bool, message: str):
+        self.streaming = streaming
+        self.message = message
+
+
+def judge_streaming(arrivals, total: float) -> StreamVerdict:
+    n = len(arrivals)
+    if n < MIN_PIECES:
+        return StreamVerdict(
+            False,
+            f"WARNING: could not tell if replies stream through the tunnel (only {n} pieces came back). "
+            "Replies will probably still work, but they might appear all at once.",
+        )
+    gap = arrivals[-1] - arrivals[0]
+    if total > 0 and gap >= MIN_SPREAD_SHARE * total:
+        return StreamVerdict(
+            True,
+            f"Streaming looks fine: {n} pieces arrived over {gap:.1f} seconds, spread through the reply.",
+        )
+    return StreamVerdict(
+        False,
+        "WARNING: the tunnel looks like it holds replies back. "
+        f"{n} pieces arrived together at the end instead of one by one. "
+        "Cloudflare says quick tunnels do not support streaming. "
+        "Replies will still arrive, but they may appear all at once, and a long reply may look stuck. "
+        "Nart gives up on a silent wait after about 120 seconds, so a very long reply could be cut off. "
+        "Ask for short replies, or use the engine from another computer without this tunnel.",
+    )

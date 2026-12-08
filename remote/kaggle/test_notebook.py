@@ -97,9 +97,9 @@ def test_helper_cell_is_the_real_helper_file():
     assert len(cells) == 1
     body = cells[0].source.split("\n", 1)[1]
     assert body.rstrip("\n") == HELPER.read_text(encoding="utf-8").rstrip("\n")
-    # It sits before the cell that imports it.
+    # It sits before the first cell that imports it (the tunnel check in step 6).
     assert nb.cells.index(cells[0]) < nb.cells.index(
-        next(c for c in CODE if c.source.startswith("# Step 7"))
+        next(c for c in CODE if c.source.startswith("# Step 6"))
     )
 
 
@@ -201,6 +201,18 @@ def test_tunnel_is_a_no_account_quick_tunnel():
     assert '"tunnel"' in s and '"--url"' in s
     assert "127.0.0.1" in s
     assert "trycloudflare.com" in s
+
+
+def test_step_6_probes_streaming_through_the_tunnel():
+    s = step_cells()[6]
+    assert "import print_code" in s
+    assert '"stream": True' in s
+    assert "/v1/chat/completions" in s
+    assert "collect_arrivals" in s and "judge_streaming" in s
+    assert "ProxyHandler({})" in s  # no proxy sees the key header
+    assert "print(verdict.message)" in s
+    # A buffered tunnel only warns; it must not stop the notebook.
+    assert "stop_here(verdict" not in s
 
 
 def test_step_7_prints_through_the_helper_and_warns():
