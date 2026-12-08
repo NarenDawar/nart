@@ -96,7 +96,7 @@ async fn secret_never_leaves_rust() {
         format!("nart2:{KEY}"),
         KEY.to_string(),
     ] {
-        let e = connect(&store, &router, door.clone(), &streams, &bad)
+        let e = connect(&store, &router, door.clone(), &streams, &bad, false)
             .await
             .unwrap_err();
         seen.push(json_of(&e));
@@ -109,6 +109,7 @@ async fn secret_never_leaves_rust() {
         door.clone(),
         &streams,
         &code("http://127.0.0.1:1/"),
+        false,
     )
     .await
     .unwrap_err();
@@ -127,6 +128,7 @@ async fn secret_never_leaves_rust() {
         door.clone(),
         &streams,
         &code(&echo.base_url()),
+        false,
     )
     .await
     .unwrap_err();
@@ -143,6 +145,7 @@ async fn secret_never_leaves_rust() {
         door.clone(),
         &streams,
         &code(&s.base_url()),
+        false,
     )
     .await
     .unwrap();
@@ -204,6 +207,47 @@ async fn secret_never_leaves_rust() {
     let settings_json: Value = serde_json::to_value(settings::get_view(&store).unwrap()).unwrap();
     assert_eq!(settings_json.get("secret"), None);
     let _ = json!(null);
+}
+
+/// A plain-http LAN code sends nothing (no request, no network log row,
+/// nothing saved) until the person says yes; the check that lets the
+/// window ask first sends nothing either.
+#[tokio::test]
+async fn a_lan_http_code_sends_nothing_until_the_person_says_yes() {
+    let (_d, _k, store) = fresh();
+    let store = Arc::new(store);
+    let streams = Arc::new(ActiveStreams::default());
+    let router = EngineRouter::new(streams.clone(), Arc::new(Default::default()));
+    let door = Arc::new(NetDoor::new(store.clone()).unwrap());
+    router.set_door(door.clone());
+    let lan = code("http://192.168.1.20:9/");
+
+    let c = check(&lan).unwrap();
+    assert_eq!(
+        c,
+        RemoteCodeCheck {
+            label: "192.168.1.20".into(),
+            lan_http: true
+        }
+    );
+    assert!(!json_of(&c).contains(KEY_PART));
+    assert!(
+        !check(&code("https://gpu.example.com/")).unwrap().lan_http,
+        "only plain http on the local network asks"
+    );
+
+    let e = connect(&store, &router, door.clone(), &streams, &lan, false)
+        .await
+        .unwrap_err();
+    assert!(format!("{e:?}").contains(MSG_LAN_HTTP_UNCONFIRMED), "{e:?}");
+    assert!(!json_of(&e).contains(KEY_PART));
+    assert!(
+        crate::store::network_log::list(&store, 50)
+            .unwrap()
+            .is_empty(),
+        "nothing was sent"
+    );
+    assert!(status(&store, &router).unwrap().is_none(), "nothing saved");
 }
 
 /// The key column is read in exactly one place (`store::remote::secret_of`),

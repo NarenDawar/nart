@@ -195,11 +195,14 @@ export const commands = {
 	 *  result says what could not be finished (the models).
 	 */
 	deleteAllData: (alsoModels: boolean, options?: InvokeOptions) => __TAURI_INVOKE<DeleteOutcome>("delete_all_data", { alsoModels }, options),
+	/**  Check a pasted code without sending anything. */
+	checkRemoteCode: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteCodeCheck>("check_remote_code", { code }, options),
 	/**
 	 *  Connect to a remote engine with the code its notebook printed. Replaces
-	 *  the saved one.
+	 *  the saved one. `allow_lan_http`: the person said yes to plain http on
+	 *  the local network.
 	 */
-	connectRemote: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteView>("connect_remote", { code }, options),
+	connectRemote: (code: string, allowLanHttp: boolean, options?: InvokeOptions) => __TAURI_INVOKE<RemoteView>("connect_remote", { code, allowLanHttp }, options),
 	/**  The saved remote engine, or null. */
 	remoteStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RemoteView | null>("remote_status", undefined, options),
 	/**  Forget the remote engine and its key. */
@@ -617,6 +620,14 @@ export type ReadingWidth = "narrow" | "medium" | "wide";
 export type Recommendation = {
 	modelId: string,
 	reason: string,
+};
+
+/**  What a pasted code says, found without sending anything anywhere. */
+export type RemoteCodeCheck = {
+	/**  The engine's host name. */
+	label: string,
+	/**  Plain http on the local network: ask before connecting. */
+	lanHttp: boolean,
 };
 
 /**  The saved remote engine as the window sees it. Never holds the key. */

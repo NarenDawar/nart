@@ -364,7 +364,11 @@ let remote: RemoteView | null = remoteScene
     }
   : null;
 
-function connectRemote(code: string): Promise<never> | RemoteView {
+const MSG_LAN_HTTP_UNCONFIRMED =
+  "This engine uses plain http on your local network, so the key would travel unprotected. Confirm that you trust this network, then connect again.";
+
+/** Like `check_remote_code`: reads the code, sends nothing. */
+function checkRemoteCode(code: string): Promise<never> | { label: string; lanHttp: boolean } {
   const c = code.trim();
   if (!c.startsWith("nart1:"))
     return presetError(
@@ -375,6 +379,14 @@ function connectRemote(code: string): Promise<never> | RemoteView {
       "That connection code is damaged. Copy the whole line the notebook printed and paste it again.",
     );
   const lan = c.includes("lan");
+  return { label: lan ? "192.168.1.20" : "quiet-river-42.trycloudflare.com", lanHttp: lan };
+}
+
+function connectRemote(code: string, allowLanHttp: boolean): Promise<never> | RemoteView {
+  const checked = checkRemoteCode(code);
+  if (checked instanceof Promise) return checked;
+  const lan = checked.lanHttp;
+  if (lan && !allowLanHttp) return presetError(MSG_LAN_HTTP_UNCONFIRMED);
   remote = {
     id: 1,
     label: lan ? "192.168.1.20" : "quiet-river-42.trycloudflare.com",
@@ -1168,9 +1180,13 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     }
     case "remote_status":
       return clone(remote) as T;
+    case "check_remote_code": {
+      const r = checkRemoteCode(args["code"] as string);
+      return (r instanceof Promise ? r : clone(r)) as T;
+    }
     case "connect_remote": {
       await wait(700);
-      const r = connectRemote(args["code"] as string);
+      const r = connectRemote(args["code"] as string, args["allowLanHttp"] as boolean);
       return (r instanceof Promise ? r : clone(r)) as T;
     }
     case "forget_remote":

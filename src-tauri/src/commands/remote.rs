@@ -40,6 +40,29 @@ pub struct RemoteView {
     pub reachable: Option<bool>,
 }
 
+/// Refused when a plain-http LAN code was sent without the person's yes.
+pub const MSG_LAN_HTTP_UNCONFIRMED: &str = "This engine uses plain http on your local network, so the key would travel unprotected. Confirm that you trust this network, then connect again.";
+
+/// What a pasted code says, found without sending anything anywhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteCodeCheck {
+    /// The engine's host name.
+    pub label: String,
+    /// Plain http on the local network: ask before connecting.
+    pub lan_http: bool,
+}
+
+/// Checks a code with no network: the window asks about a plain-http LAN
+/// engine before the key is sent anywhere.
+pub fn check(code: &str) -> Result<RemoteCodeCheck> {
+    let code = remote_code::parse(code)?;
+    Ok(RemoteCodeCheck {
+        label: code.url.host_str().unwrap_or("remote engine").to_string(),
+        lan_http: code.lan_http,
+    })
+}
+
 fn view(row: &RemoteRow, router: &EngineRouter) -> RemoteView {
     let lan_http_warning = url::Url::parse(&row.url)
         .ok()
@@ -57,16 +80,22 @@ fn view(row: &RemoteRow, router: &EngineRouter) -> RemoteView {
 
 /// Checks the code, connects (through the door) and saves the engine,
 /// replacing the saved one (the window asks first). A bad code, an engine
-/// that cannot be reached or one that refuses the key saves nothing.
+/// that cannot be reached or one that refuses the key saves nothing. A
+/// plain-http LAN engine is refused, before anything is sent, unless the
+/// person said yes to it (`allow_lan_http`).
 pub async fn connect(
     store: &Store,
     router: &EngineRouter,
     door: Arc<NetDoor>,
     streams: &ActiveStreams,
     code: &str,
+    allow_lan_http: bool,
 ) -> Result<RemoteView> {
     // Checked before anything is sent anywhere.
     let code = remote_code::parse(code)?;
+    if code.lan_http && !allow_lan_http {
+        return Err(AppError::Invalid(MSG_LAN_HTTP_UNCONFIRMED.into()));
+    }
     if router::remote_reply_in_flight(store, streams) {
         return Err(AppError::Invalid(MSG_REMOTE_BUSY.into()));
     }
@@ -104,14 +133,34 @@ pub fn forget(store: &Store, router: &EngineRouter, streams: &ActiveStreams) -> 
     Ok(had)
 }
 
-/// Connect to a remote engine with the code its notebook printed. Replaces
-/// the saved one.
+/// Check a pasted code without sending anything.
 #[tauri::command]
 #[specta::specta]
-pub async fn connect_remote(state: State<'_, AppState>, code: String) -> Result<RemoteView> {
+pub fn check_remote_code(code: String) -> Result<RemoteCodeCheck> {
+    check(&code)
+}
+
+/// Connect to a remote engine with the code its notebook printed. Replaces
+/// the saved one. `allow_lan_http`: the person said yes to plain http on
+/// the local network.
+#[tauri::command]
+#[specta::specta]
+pub async fn connect_remote(
+    state: State<'_, AppState>,
+    code: String,
+    allow_lan_http: bool,
+) -> Result<RemoteView> {
     let store = state.store()?;
     let door = state.door()?;
-    connect(&store, &state.router, door, &state.active_streams, &code).await
+    connect(
+        &store,
+        &state.router,
+        door,
+        &state.active_streams,
+        &code,
+        allow_lan_http,
+    )
+    .await
 }
 
 /// The saved remote engine, or null.

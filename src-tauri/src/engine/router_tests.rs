@@ -895,10 +895,17 @@ mod remote {
             self.router.set_door(door.clone());
             let url = url::Url::parse(&s.base_url()).unwrap();
             let code = crate::engine::remote_code::format(&url, &Secret::new(TOKEN));
-            crate::commands::remote::connect(&self.store, &self.router, door, &self.streams, &code)
-                .await
-                .unwrap()
-                .id
+            crate::commands::remote::connect(
+                &self.store,
+                &self.router,
+                door,
+                &self.streams,
+                &code,
+                false,
+            )
+            .await
+            .unwrap()
+            .id
         }
 
         fn to_remote(&self, c: ConversationId, id: i64) -> Result<PageModel> {

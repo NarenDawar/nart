@@ -283,6 +283,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             privacy::export_conversation,
             privacy::export_all,
             privacy::delete_all_data,
+            remote::check_remote_code,
             remote::connect_remote,
             remote::remote_status,
             remote::forget_remote,

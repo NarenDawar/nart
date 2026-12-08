@@ -31,25 +31,25 @@ function CodeForm({
   const [code, setCode] = useState("");
   const [working, setWorking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  /** Asking before connecting: replacing the saved engine, plain http, or both. */
+  const [confirm, setConfirm] = useState<{ lanHttp: boolean } | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
-  const connect = () => {
-    setConfirming(false);
+  const fail = (e: unknown) => {
+    setWorking(false);
+    setProblem(errorText(e));
+    input.current?.focus();
+  };
+
+  const connect = (allowLanHttp: boolean) => {
+    setConfirm(null);
     setWorking(true);
     setProblem(null);
-    commands.connectRemote(code.trim()).then(
-      (v) => {
-        setWorking(false);
-        setCode("");
-        onConnected(v);
-      },
-      (e: unknown) => {
-        setWorking(false);
-        setProblem(errorText(e));
-        input.current?.focus();
-      },
-    );
+    commands.connectRemote(code.trim(), allowLanHttp).then((v) => {
+      setWorking(false);
+      setCode("");
+      onConnected(v);
+    }, fail);
   };
 
   const submit = (e: SyntheticEvent) => {
@@ -60,8 +60,13 @@ function CodeForm({
       input.current?.focus();
       return;
     }
-    if (replacing) setConfirming(true);
-    else connect();
+    setProblem(null);
+    // Read the code first, sending nothing, so a plain-http engine on the
+    // local network is asked about before the key goes anywhere.
+    commands.checkRemoteCode(code.trim()).then((c) => {
+      if (c.lanHttp || replacing) setConfirm({ lanHttp: c.lanHttp });
+      else connect(false);
+    }, fail);
   };
 
   return (
@@ -111,26 +116,49 @@ function CodeForm({
         </p>
       )}
       <AlertDialog.Root
-        open={confirming}
+        open={confirm !== null}
         onOpenChange={(open) => {
-          setConfirming(open);
+          if (!open) setConfirm(null);
         }}
       >
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="dialog__overlay" />
-          <AlertDialog.Content className="dialog">
+          <AlertDialog.Content
+            className="dialog"
+            onCloseAutoFocus={(e) => {
+              // Back to the code, not the Connect button.
+              if (input.current) {
+                e.preventDefault();
+                input.current.focus();
+              }
+            }}
+          >
             <AlertDialog.Title className="dialog__title">
-              Replace your remote engine?
+              {confirm?.lanHttp ? "Connect over plain http?" : "Replace your remote engine?"}
             </AlertDialog.Title>
-            <AlertDialog.Description className="dialog__body">
-              {replacing
-                ? `The saved engine (${replacing.label}) and its key will be forgotten. Pages that use it move to the new one if it offers the same model; otherwise they ask you to choose.`
-                : ""}
+            <AlertDialog.Description asChild>
+              <div className="dialog__body">
+                {confirm?.lanHttp && <p>{LAN_WARNING}</p>}
+                {replacing && (
+                  <p>
+                    The saved engine ({replacing.label}) and its key will be forgotten. Pages that
+                    use it move to the new one if it offers the same model; otherwise they ask you
+                    to choose.
+                  </p>
+                )}
+              </div>
             </AlertDialog.Description>
             <div className="dialog__actions">
-              <AlertDialog.Cancel className="text-button">Keep the saved one</AlertDialog.Cancel>
-              <AlertDialog.Action className="primary-button" onClick={connect}>
-                Replace it
+              <AlertDialog.Cancel className="text-button">
+                {replacing ? "Keep the saved one" : "Cancel"}
+              </AlertDialog.Cancel>
+              <AlertDialog.Action
+                className="primary-button"
+                onClick={() => {
+                  connect(confirm?.lanHttp ?? false);
+                }}
+              >
+                {confirm?.lanHttp ? "Connect anyway" : "Replace it"}
               </AlertDialog.Action>
             </div>
           </AlertDialog.Content>
