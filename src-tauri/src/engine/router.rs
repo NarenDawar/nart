@@ -388,17 +388,43 @@ impl EngineRouter {
         }
     }
 
-    /// The engine that answers `page` (see the module docs).
+    /// The engine that answers `page` (see the module docs). Call it while
+    /// holding `page`'s stream slot (the chat service does): the page itself
+    /// is then not counted as a writer that blocks the switch.
     pub async fn engine_for(
         &self,
         store: &Store,
         page: Option<ConversationId>,
     ) -> Result<Arc<dyn Engine>> {
+        self.engine_for_as(store, page, true).await
+    }
+
+    /// `engine_for` for a caller that does not hold `page`'s slot (attaching
+    /// a file, measuring room). `page` counts like any other page here: if
+    /// it is writing a reply with the loaded engine, a switch is refused, so
+    /// its own reply is never cut off.
+    pub async fn engine_for_unslotted(
+        &self,
+        store: &Store,
+        page: Option<ConversationId>,
+    ) -> Result<Arc<dyn Engine>> {
+        self.engine_for_as(store, page, false).await
+    }
+
+    async fn engine_for_as(
+        &self,
+        store: &Store,
+        page: Option<ConversationId>,
+        holds_slot: bool,
+    ) -> Result<Arc<dyn Engine>> {
+        // Only a caller holding the page's slot may mark it or be left out
+        // of the "someone is writing" check.
+        let user = page.filter(|_| holds_slot);
         // The dev model answers every page.
         if let Some(l) = self.loaded()
             && l.key.is_none()
         {
-            self.mark(page, l.generation);
+            self.mark(user, l.generation);
             return Ok(l.running.engine());
         }
         let catalog = catalog::load();
@@ -412,7 +438,7 @@ impl EngineRouter {
             model_id: row.id,
             ctx_request: crate::commands::settings::context_request(store, page),
         };
-        let l = self.ensure(store, &catalog, key, &row, name, page).await?;
+        let l = self.ensure(store, &catalog, key, &row, name, user).await?;
         Ok(l.running.engine())
     }
 
@@ -424,8 +450,9 @@ impl EngineRouter {
     }
 
     /// Makes `key` the loaded engine, under the switch lock: returns the
-    /// running one when it matches, else stops it (refused while another
-    /// page writes with it) and starts `row`.
+    /// running one when it matches, else stops it (refused while a page other
+    /// than `user` writes with it) and starts `row`. `user` is the page whose
+    /// slot the caller holds, if any.
     async fn ensure(
         &self,
         store: &Store,
@@ -433,15 +460,15 @@ impl EngineRouter {
         key: LoadKey,
         row: &InstalledModel,
         name: String,
-        page: Option<ConversationId>,
+        user: Option<ConversationId>,
     ) -> Result<Loaded> {
         let _switch = self.inner.switch.lock().await;
         if let Some(l) = self.loaded() {
             if l.key.is_none() || l.key == Some(key) {
-                self.mark(page, l.generation);
+                self.mark(user, l.generation);
                 return Ok(l);
             }
-            if self.inner.streams.engine_in_use(l.generation, page) {
+            if self.inner.streams.engine_in_use(l.generation, user) {
                 return Err(AppError::Invalid(MSG_SWITCH_BUSY.into()));
             }
         }
@@ -475,7 +502,7 @@ impl EngineRouter {
         if models::touch_last_used(store, key.model_id).is_err() {
             crate::log_error!("could not note when the model was last used");
         }
-        self.mark(page, l.generation);
+        self.mark(user, l.generation);
         Ok(l)
     }
 

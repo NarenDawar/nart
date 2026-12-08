@@ -795,3 +795,58 @@ async fn a_real_supervisor_that_gives_up_leaves_a_retryable_failure() {
     assert!(r.router.current().is_none());
     assert!(r.slot.begin_start());
 }
+
+#[tokio::test]
+async fn a_slotless_caller_never_stops_the_pages_own_reply() {
+    let r = rig();
+    let p = r.page(r.x);
+    // P is writing a reply with x (slot held, engine taken).
+    let slot_p = r.streams.reserve(p).unwrap();
+    r.engine(p).await.unwrap();
+    // P's key changes while it writes: the Settings context size.
+    crate::store::settings::set(
+        &r.store,
+        crate::commands::settings::CONTEXT_OVERRIDE,
+        &4096u32,
+    )
+    .unwrap();
+    // Attaching a file or measuring room on P (no slot held) must not
+    // unload the engine P is writing with.
+    let err = r
+        .router
+        .engine_for_unslotted(&r.store, Some(p))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(plain(err), MSG_SWITCH_BUSY);
+    assert_eq!(r.launcher.running(0).stops(), 0);
+    assert_eq!(r.launcher.launches().len(), 1);
+    // The same key is still served to a slot-less caller while P writes.
+    r.store
+        .conn()
+        .execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [crate::commands::settings::CONTEXT_OVERRIDE],
+        )
+        .unwrap();
+    assert!(
+        r.router
+            .engine_for_unslotted(&r.store, Some(p))
+            .await
+            .is_ok()
+    );
+    assert_eq!(r.launcher.launches().len(), 1);
+    // A slot-less call does not mark P: once P's reply ends nothing holds x.
+    drop(slot_p);
+    // An idle page still loads and switches as before through the slot-less path.
+    let q = r.page(r.y);
+    r.router
+        .engine_for_unslotted(&r.store, Some(q))
+        .await
+        .unwrap();
+    assert_eq!(r.launcher.models(), vec![r.x, r.y]);
+    assert_eq!(r.launcher.running(0).stops(), 1);
+    // ...and a new page (no page yet) too.
+    r.router.engine_for_unslotted(&r.store, None).await.unwrap();
+    assert_eq!(r.launcher.models(), vec![r.x, r.y, r.x]);
+}

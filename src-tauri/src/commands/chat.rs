@@ -191,7 +191,10 @@ pub async fn attach_file(
     leaf_id: Option<MessageId>,
 ) -> Result<AttachmentInfo, AppError> {
     let store = state.store()?;
-    let engine = state.router.engine_for(&store, conversation_id).await?;
+    let engine = state
+        .router
+        .engine_for_unslotted(&store, conversation_id)
+        .await?;
     attachments::attach(
         &store,
         &*engine,
@@ -213,7 +216,10 @@ pub async fn page_room(
     leaf_id: Option<MessageId>,
 ) -> Result<PageRoom, AppError> {
     let store = state.store()?;
-    let engine = state.router.engine_for(&store, conversation_id).await?;
+    let engine = state
+        .router
+        .engine_for_unslotted(&store, conversation_id)
+        .await?;
     service::page_room(&store, &*engine, conversation_id, leaf_id).await
 }
 
