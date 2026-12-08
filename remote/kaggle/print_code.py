@@ -249,7 +249,8 @@ class CodeDisplay:
 #
 #   streaming works  =  at least MIN_PIECES pieces of text came back, and the
 #                       gap between the first and the last piece is at least
-#                       a quarter of the whole wait.
+#                       a quarter of the whole wait, counted from the moment
+#                       the request was sent (not from when the headers came).
 #
 # A buffered tunnel sends everything at the end, so the gap is close to zero.
 # A working stream sends pieces as they are made, so the first one arrives
@@ -275,9 +276,15 @@ def chunk_has_text(line: bytes) -> bool:
     return bool(delta.get("content") or delta.get("reasoning_content"))
 
 
-def collect_arrivals(lines, clock=time.monotonic):
-    """Read streamed lines as they come. Returns (arrival seconds of each text piece, total wait)."""
-    start = clock()
+def collect_arrivals(lines, clock=time.monotonic, start=None):
+    """Read streamed lines as they come. Returns (arrival seconds of each text piece, total wait).
+
+    Pass `start`, the clock reading taken just before the request was sent, so
+    the times count from the request. A hop that holds the response headers
+    until the whole reply is ready would otherwise look like a stream.
+    """
+    if start is None:
+        start = clock()
     arrivals = []
     for line in lines:
         if chunk_has_text(line):

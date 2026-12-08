@@ -394,3 +394,50 @@ def test_stream_messages_are_plain_and_hold_no_key():
         text = print_code.judge_streaming(arrivals, total).message
         assert "—" not in text
         assert KEY not in text
+
+
+def test_wait_is_measured_from_the_request_not_from_the_headers():
+    # A buffering hop can hold the response headers until the whole body is
+    # ready. The clock below reads 4.0 s when the first line is read (the
+    # request went out at 0.0), and the 60 pieces then arrive within 50 ms.
+    now = [4.0]
+
+    def lines():
+        for _ in range(60):
+            now[0] += 0.05 / 59
+            yield sse("x")
+        yield b"data: [DONE]\n"
+
+    arrivals, total = print_code.collect_arrivals(lines(), clock=lambda: now[0], start=0.0)
+    assert arrivals[0] == pytest.approx(4.0, abs=0.01)
+    assert total == pytest.approx(4.05, abs=0.01)
+    verdict = print_code.judge_streaming(arrivals, total)
+    assert verdict.streaming is False
+    assert "all at once" in verdict.message
+
+
+def test_same_pieces_read_from_the_headers_would_have_passed_wrongly():
+    # Documents why the start matters: without it the same buffered reply
+    # looks like it streamed.
+    now = [4.0]
+
+    def lines():
+        for _ in range(60):
+            now[0] += 0.05 / 59
+            yield sse("x")
+
+    arrivals, total = print_code.collect_arrivals(lines(), clock=lambda: now[0])
+    assert print_code.judge_streaming(arrivals, total).streaming is True
+
+
+def test_a_real_stream_still_passes_when_measured_from_the_request():
+    now = [0.6]  # request out at 0.0; headers and the first piece at 0.6 s
+
+    def lines():
+        for _ in range(60):
+            yield sse("x")
+            now[0] += 0.05
+
+    arrivals, total = print_code.collect_arrivals(lines(), clock=lambda: now[0], start=0.0)
+    assert arrivals[0] == pytest.approx(0.6)
+    assert print_code.judge_streaming(arrivals, total).streaming is True

@@ -210,6 +210,9 @@ def test_step_6_probes_streaming_through_the_tunnel():
     assert "/v1/chat/completions" in s
     assert "collect_arrivals" in s and "judge_streaming" in s
     assert "ProxyHandler({})" in s  # no proxy sees the key header
+    # The clock starts before the request goes out, not when the headers arrive.
+    assert s.index("time.monotonic()") < s.index("OPENER.open(request, timeout=120)")
+    assert "start=started" in s
     assert "print(verdict.message)" in s
     # A buffered tunnel only warns; it must not stop the notebook.
     assert "stop_here(verdict" not in s
