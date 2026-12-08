@@ -1,5 +1,5 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commands,
   type ConversationId,
@@ -36,6 +36,12 @@ export function usePageSetup(conversationId: ConversationId | null) {
     setPreset(null);
   }
 
+  /** The page shown now; a switch that returns after the page changed is dropped. */
+  const currentId = useRef(conversationId);
+  useEffect(() => {
+    currentId.current = conversationId;
+  }, [conversationId]);
+
   const loadLists = useCallback(() => {
     commands.libraryView().then(setLibrary, () => undefined);
     commands.listPresets().then(setPresets, () => undefined);
@@ -67,7 +73,13 @@ export function usePageSetup(conversationId: ConversationId | null) {
   const switchModel = useCallback(
     async (ref: ModelRef) => {
       if (conversationId === null) return;
-      setModel(await commands.setPageModel(conversationId, ref));
+      try {
+        const m = await commands.setPageModel(conversationId, ref);
+        if (currentId.current === conversationId) setModel(m);
+      } catch (e) {
+        // A refusal for a page no longer shown is not this page's problem.
+        if (currentId.current === conversationId) throw e;
+      }
     },
     [conversationId],
   );
@@ -75,7 +87,12 @@ export function usePageSetup(conversationId: ConversationId | null) {
   const switchPreset = useCallback(
     async (id: PresetId) => {
       if (conversationId === null) return;
-      setPreset(await commands.setPagePreset(conversationId, id));
+      try {
+        const p = await commands.setPagePreset(conversationId, id);
+        if (currentId.current === conversationId) setPreset(p);
+      } catch (e) {
+        if (currentId.current === conversationId) throw e;
+      }
     },
     [conversationId],
   );

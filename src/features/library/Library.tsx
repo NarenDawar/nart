@@ -1,6 +1,6 @@
 import * as AlertDialog from "@radix-ui/react-alert-dialog";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commands,
   type InstalledView,
@@ -150,6 +150,15 @@ function InstalledRow({
 
 function CatalogRow({ entry, download }: { entry: LibraryEntry; download: Download }) {
   const [confirming, setConfirming] = useState(false);
+  const downloadButton = useRef<HTMLButtonElement>(null);
+  const backToButton = useRef(false);
+  // After Cancel, focus goes back to the Download button it came from.
+  useEffect(() => {
+    if (!confirming && backToButton.current) {
+      backToButton.current = false;
+      downloadButton.current?.focus();
+    }
+  }, [confirming]);
   const { model } = entry;
   const mine = download.state?.modelId === model.id ? download.state : null;
 
@@ -186,6 +195,7 @@ function CatalogRow({ entry, download }: { entry: LibraryEntry; download: Downlo
           </span>
         ) : (
           <button
+            ref={downloadButton}
             type="button"
             className="secondary-button lib-button"
             aria-label={`Download ${model.name}`}
@@ -206,6 +216,7 @@ function CatalogRow({ entry, download }: { entry: LibraryEntry; download: Downlo
             name={model.name}
             onConfirm={start}
             onCancel={() => {
+              backToButton.current = true;
               setConfirming(false);
             }}
           />

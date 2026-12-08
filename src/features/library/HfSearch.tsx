@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { commands, type HfFile, type HfFiles, type HfRepo } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
@@ -39,6 +39,15 @@ function FileRow({
   download: Download;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const downloadButton = useRef<HTMLButtonElement>(null);
+  const backToButton = useRef(false);
+  // After Cancel, focus goes back to the Download button it came from.
+  useEffect(() => {
+    if (!confirming && backToButton.current) {
+      backToButton.current = false;
+      downloadButton.current?.focus();
+    }
+  }, [confirming]);
   const modelId = `hf:${repo}/${file.file}`;
   const mine = download.state?.modelId === modelId ? download.state : null;
 
@@ -64,6 +73,7 @@ function FileRow({
       </div>
       <div className="lib-row__action">
         <button
+          ref={downloadButton}
           type="button"
           className="secondary-button lib-button"
           aria-label={`Download ${file.file}`}
@@ -82,6 +92,7 @@ function FileRow({
             name={file.file}
             onConfirm={start}
             onCancel={() => {
+              backToButton.current = true;
               setConfirming(false);
             }}
           />

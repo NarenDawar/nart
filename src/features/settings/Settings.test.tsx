@@ -81,7 +81,8 @@ test("advanced settings are hidden until Show advanced is on", async () => {
   expect(field).toBeInTheDocument();
   // Honest about the automatic size and when a change applies.
   expect(screen.getByText(/fits this computer.s memory, up to 32768/)).toBeInTheDocument();
-  expect(screen.getByText(/next time the model starts/i)).toBeInTheDocument();
+  expect(screen.getByText(/next time the model loads/i)).toBeInTheDocument();
+  expect(screen.queryByText(/reopen/i)).not.toBeInTheDocument();
 
   await user.click(screen.getByRole("switch", { name: "Show advanced settings" }));
   expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, showAdvanced: false });

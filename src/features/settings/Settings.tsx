@@ -149,8 +149,9 @@ function ContextSize({
       <p className="setting__help" id={helpId}>
         How much a page can hold before older messages are condensed. Automatic picks the largest
         size that fits this computer's memory, up to 32768. A larger size lets pages grow longer,
-        but uses more memory and can stop the model from loading. This applies the next time the
-        model starts, so close and reopen {APP_NAME} after changing it.
+        but uses more memory and can stop the model from loading. A preset with its own context size
+        uses that instead. A change takes effect the next time the model loads, not on a model that
+        is already running.
       </p>
       <div className="advanced-field__row">
         <input

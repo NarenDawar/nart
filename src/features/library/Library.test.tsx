@@ -141,6 +141,21 @@ test("too big models cannot be downloaded without a warning", async () => {
   expect(commands.downloadLibraryModel).toHaveBeenCalledWith("qwen3.5-27b-q4km");
 });
 
+test("the too-big warning takes focus, and Cancel gives it back", async () => {
+  const user = userEvent.setup();
+  render(<Library />);
+  const download = await screen.findByRole("button", { name: "Download Qwen3.5 27B" });
+  await user.click(download);
+  const warning = screen.getByRole("group", { name: "Qwen3.5 27B is too big for this PC" });
+  // Entering the group reads its warning too.
+  expect(warning).toHaveAccessibleDescription(/may not load at all/);
+  expect(within(warning).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("group", { name: /too big/ })).not.toBeInTheDocument();
+  expect(download).toHaveFocus();
+  expect(commands.downloadLibraryModel).not.toHaveBeenCalled();
+});
+
 test("a model that fits downloads at once", async () => {
   const user = userEvent.setup();
   render(<Library />);

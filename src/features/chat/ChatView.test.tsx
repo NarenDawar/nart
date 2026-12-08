@@ -801,3 +801,36 @@ test("the picker is closed to changes while a reply is written, and shows refusa
   await user.click(await screen.findByRole("menuitemradio", { name: /Qwen3\.5 9B/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent(/Wait for it to finish, then switch/);
 });
+
+test("a switch that returns after another page opened leaves the new page alone", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  let finish: (m: PageModel) => void = () => undefined;
+  vi.mocked(commands.setPageModel).mockReturnValue(
+    new Promise<PageModel>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const { rerender } = render(<ChatView conversationId={1} />);
+  await user.click(await screen.findByRole("button", { name: "Model for this page: Qwen3.5 4B" }));
+  await user.click(await screen.findByRole("menuitemradio", { name: /Qwen3\.5 9B/ }));
+  expect(commands.setPageModel).toHaveBeenCalledWith(1, { kind: "local", modelId: 2 });
+
+  // Page 2 opens while page 1's switch is still on its way.
+  rerender(<ChatView conversationId={2} />);
+  expect(
+    await screen.findByRole("button", { name: "Model for this page: Qwen3.5 4B" }),
+  ).toBeInTheDocument();
+  await act(async () => {
+    finish(pageModel("Qwen3.5 9B", 2));
+    await Promise.resolve();
+  });
+  expect(
+    screen.getByRole("button", { name: "Model for this page: Qwen3.5 4B" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Model for this page: Qwen3.5 9B" }),
+  ).not.toBeInTheDocument();
+});

@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
 import { formatBytes, formatSpeed, formatTimeLeft } from "../first-run/format";
 import type { DownloadState } from "./useDownload";
 
@@ -93,17 +93,24 @@ export function TooBigConfirm({
   onCancel: () => void;
 }) {
   const titleId = useId();
+  const bodyId = useId();
+  const cancel = useRef<HTMLButtonElement>(null);
+  // The Download button is disabled while this shows, so focus moves here;
+  // entering the group reads its title and warning.
+  useEffect(() => {
+    cancel.current?.focus();
+  }, []);
   return (
-    <div className="lib-confirm" role="group" aria-labelledby={titleId}>
+    <div className="lib-confirm" role="group" aria-labelledby={titleId} aria-describedby={bodyId}>
       <p className="lib-confirm__title" id={titleId}>
         {name} is too big for this PC
       </p>
-      <p className="lib-confirm__body">
+      <p className="lib-confirm__body" id={bodyId}>
         It needs more memory than this computer has. It may not load at all, or it may make the
         whole computer slow while it writes. Download it only if you want to try anyway.
       </p>
       <div className="lib-confirm__actions">
-        <button type="button" className="secondary-button" onClick={onCancel}>
+        <button ref={cancel} type="button" className="secondary-button" onClick={onCancel}>
           Cancel
         </button>
         <button type="button" className="danger-button" onClick={onConfirm}>
