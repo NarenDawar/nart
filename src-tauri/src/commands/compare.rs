@@ -11,9 +11,10 @@
 
 use crate::AppState;
 use crate::catalog;
-use crate::chat::service::{ActiveStreams, COMPARE_SLOT};
+use crate::catalog::Catalog;
+use crate::chat::service::{ActiveStreams, COMPARE_SLOT, StreamGuard};
 use crate::compare::run::{
-    CompareRun, CompareStream, CompareStreamKind, MSG_ALREADY_RUNNING, RunCtx, Sink,
+    CompareRun, CompareStream, CompareStreamKind, MSG_ALREADY_RUNNING, RunCtx, Sink, reserve_slot,
 };
 use crate::compare::{MSG_COMPARE_RUNNING, keep};
 use crate::error::{AppError, Result};
@@ -131,10 +132,10 @@ pub fn list(store: &Store) -> Result<Vec<CompareSummary>> {
 /// The name of installed model `id`, or why it cannot be used. This runs
 /// before any answer exists, so naming the model tells the person nothing
 /// they do not know.
-fn usable_model(store: &Store, id: i64) -> Result<String> {
+fn usable_model(store: &Store, catalog: &Catalog, id: i64) -> Result<String> {
     match models::get(store, id) {
         Ok(row) => {
-            let name = library::model_name(&catalog::load(), &row);
+            let name = library::model_name(catalog, &row);
             if Path::new(&row.path).is_file() {
                 Ok(name)
             } else {
@@ -158,14 +159,19 @@ fn usable_model(store: &Store, id: i64) -> Result<String> {
 /// anything is saved: an empty or over-long question, the same model twice,
 /// a model that is not installed or whose file is gone, and a comparison
 /// already running.
+///
+/// The busy check is the claim itself: the returned guard holds
+/// `COMPARE_SLOT` and goes to `launch`, so of two calls at once exactly one
+/// succeeds, and the other is refused before any session row, side write or
+/// event. Dropping the guard frees the slot.
 pub fn begin(
     store: &Store,
-    streams: &ActiveStreams,
+    streams: &Arc<ActiveStreams>,
     prompt: &str,
     one: i64,
     two: i64,
     swap: bool,
-) -> Result<CompareId> {
+) -> Result<(CompareId, StreamGuard)> {
     let prompt = prompt.trim();
     if prompt.is_empty() {
         return Err(AppError::Invalid(MSG_EMPTY_PROMPT.into()));
@@ -176,17 +182,17 @@ pub fn begin(
     if one == two {
         return Err(AppError::Invalid(MSG_SAME_MODEL.into()));
     }
-    let name_one = usable_model(store, one)?;
-    let name_two = usable_model(store, two)?;
-    if streams.is_active(COMPARE_SLOT) {
-        return Err(AppError::Invalid(MSG_ALREADY_RUNNING.into()));
-    }
+    let catalog = catalog::load();
+    let name_one = usable_model(store, &catalog, one)?;
+    let name_two = usable_model(store, &catalog, two)?;
+    let guard = reserve_slot(streams, MSG_ALREADY_RUNNING)?;
     let (a, b) = if swap {
         ((two, name_two), (one, name_one))
     } else {
         ((one, name_one), (two, name_two))
     };
-    repo::create_session(store, prompt, (a.0, &a.1), (b.0, &b.1))
+    let id = repo::create_session(store, prompt, (a.0, &a.1), (b.0, &b.1))?;
+    Ok((id, guard))
 }
 
 /// A plain sentence for a run that could not start. Comparison wording: a
@@ -202,10 +208,18 @@ fn start_failure_text(e: &AppError) -> String {
 /// A run that could not start: every side it was to write is marked
 /// `Failed` (the session stays, so the person can retry or delete it) and
 /// each gets an `Error` event, which also ends any loading shown. The log
-/// line carries the session id only.
+/// line carries the session id and the kind of error only (never its
+/// detail, which could quote a model file).
+///
+/// A refusal because a comparison already holds the slot is not this run's
+/// failure: it writes nothing and sends nothing (the sides belong to the
+/// run that holds the slot).
 fn fail_start(ctx: &RunCtx, id: CompareId, sides: &[Side], e: &AppError) {
+    crate::log_warn!("comparison {} could not start ({})", id.0, e.kind());
+    if is_busy(e) {
+        return;
+    }
     let text = start_failure_text(e);
-    crate::log_warn!("comparison {} could not start", id.0);
     for &side in sides {
         if repo::set_side(&ctx.store, id, side, SideStatus::Failed, None).is_err() {
             crate::log_error!(
@@ -223,11 +237,16 @@ fn fail_start(ctx: &RunCtx, id: CompareId, sides: &[Side], e: &AppError) {
     }
 }
 
-/// Starts writing `sides` of `id` and waits for the run to end. If it cannot
-/// start (the question does not fit the model, a model is gone, a stop came
-/// during loading), the sides are marked failed and an event says so.
-pub async fn launch(ctx: RunCtx, id: CompareId, sides: Vec<Side>) {
-    match CompareRun::start(ctx.clone(), id, sides.clone()).await {
+fn is_busy(e: &AppError) -> bool {
+    matches!(e, AppError::Invalid(m) if m == MSG_ALREADY_RUNNING || m == MSG_COMPARE_RUNNING)
+}
+
+/// Starts writing `sides` of `id` (holding `guard`, from `begin` or
+/// `begin_retry`) and waits for the run to end. If it cannot start (the
+/// question does not fit the model, a model is gone, a stop came during
+/// loading), the sides are marked failed and an event says so.
+pub async fn launch(ctx: RunCtx, id: CompareId, sides: Vec<Side>, guard: StreamGuard) {
+    match CompareRun::start_reserved(ctx.clone(), id, sides.clone(), guard).await {
         Ok(run) => run.finished().await,
         Err(e) => fail_start(&ctx, id, &sides, &e),
     }
@@ -235,11 +254,14 @@ pub async fn launch(ctx: RunCtx, id: CompareId, sides: Vec<Side>) {
 
 /// The sides `retry_compare` runs: every side that is not `Done`. Refused
 /// while any comparison runs, for a voted session, and when nothing is left
-/// to run.
-pub fn begin_retry(store: &Store, streams: &ActiveStreams, id: CompareId) -> Result<Vec<Side>> {
-    if streams.is_active(COMPARE_SLOT) {
-        return Err(AppError::Invalid(MSG_COMPARE_RUNNING.into()));
-    }
+/// to run. Like `begin`, it claims `COMPARE_SLOT` in the same step as the
+/// busy check and returns the guard for `launch`.
+pub fn begin_retry(
+    store: &Store,
+    streams: &Arc<ActiveStreams>,
+    id: CompareId,
+) -> Result<(Vec<Side>, StreamGuard)> {
+    let guard = reserve_slot(streams, MSG_COMPARE_RUNNING)?;
     let s = repo::get_session(store, id)?;
     if s.vote.is_some() {
         return Err(AppError::Failed(repo::MSG_PICKED.into()));
@@ -252,7 +274,7 @@ pub fn begin_retry(store: &Store, streams: &ActiveStreams, id: CompareId) -> Res
     if sides.is_empty() {
         return Err(AppError::Invalid(MSG_ALL_DONE.into()));
     }
-    Ok(sides)
+    Ok((sides, guard))
 }
 
 /// Asks the running comparison to stop. Returns whether one was running.
@@ -298,6 +320,7 @@ fn run_in_background(
     store: Arc<Store>,
     id: CompareId,
     sides: Vec<Side>,
+    guard: StreamGuard,
 ) {
     let ctx = RunCtx {
         store,
@@ -305,7 +328,7 @@ fn run_in_background(
         streams: state.active_streams.clone(),
         sink: tauri_sink(app),
     };
-    tauri::async_runtime::spawn(launch(ctx, id, sides));
+    tauri::async_runtime::spawn(launch(ctx, id, sides, guard));
 }
 
 /// Starts a comparison of two installed models on one question and returns
@@ -322,7 +345,7 @@ pub fn start_compare(
     model_two: i64,
 ) -> Result<CompareId> {
     let store = state.store()?;
-    let id = begin(
+    let (id, guard) = begin(
         &store,
         &state.active_streams,
         &prompt,
@@ -330,7 +353,7 @@ pub fn start_compare(
         model_two,
         random_swap()?,
     )?;
-    run_in_background(app, &state, store, id, vec![Side::A, Side::B]);
+    run_in_background(app, &state, store, id, vec![Side::A, Side::B], guard);
     Ok(id)
 }
 
@@ -348,8 +371,8 @@ pub fn stop_compare(state: State<'_, AppState>, id: CompareId) {
 #[specta::specta]
 pub fn retry_compare(app: AppHandle, state: State<'_, AppState>, id: CompareId) -> Result<()> {
     let store = state.store()?;
-    let sides = begin_retry(&store, &state.active_streams, id)?;
-    run_in_background(app, &state, store, id, sides);
+    let (sides, guard) = begin_retry(&store, &state.active_streams, id)?;
+    run_in_background(app, &state, store, id, sides, guard);
     Ok(())
 }
 
@@ -408,6 +431,17 @@ mod tests {
     const NAME_C: &str = "Okapi-9B";
     const NAME_D: &str = "Lynx-3B";
 
+    /// Claims the slot, then runs `sides` of `id` to the end (what the
+    /// commands do after `begin` / `begin_retry`).
+    async fn run_owned(ctx: RunCtx, id: CompareId, sides: Vec<Side>) {
+        let guard = reserve_slot(&ctx.streams, "busy").unwrap();
+        launch(ctx, id, sides, guard).await;
+    }
+
+    async fn run(r: &Rig, id: CompareId, sides: Vec<Side>) {
+        run_owned(r.ctx.clone(), id, sides).await;
+    }
+
     fn add_models(r: &Rig) -> (i64, i64) {
         let dir = Path::new(&models::get(&r.ctx.store, r.a).unwrap().path)
             .parent()
@@ -453,13 +487,15 @@ mod tests {
         r.launcher.engine(c).push_reply("alpha answer");
         r.launcher.engine(d).push_reply("beta answer");
         let streams = &r.ctx.streams;
-        let id = begin(&r.ctx.store, streams, "Why is the sky blue?", c, d, false).unwrap();
+        let id = begin(&r.ctx.store, streams, "Why is the sky blue?", c, d, false)
+            .unwrap()
+            .0;
         let ids = [c, d];
         // Before anything ran.
         assert_blind(&get(&r.ctx.store, id).unwrap(), &ids, "fresh view");
         assert_blind(&list(&r.ctx.store).unwrap(), &ids, "fresh list");
 
-        launch(r.ctx.clone(), id, vec![Side::A, Side::B]).await;
+        run(&r, id, vec![Side::A, Side::B]).await;
         for e in r.events() {
             assert_blind(&e, &ids, "event");
         }
@@ -501,8 +537,10 @@ mod tests {
             StreamEvent::Token("x".into()),
             StreamEvent::Error(format!("could not read models/{NAME_D}.gguf")),
         ]);
-        let id = begin(&r.ctx.store, &r.ctx.streams, "p", c, d, false).unwrap();
-        launch(r.ctx.clone(), id, vec![Side::A, Side::B]).await;
+        let id = begin(&r.ctx.store, &r.ctx.streams, "p", c, d, false)
+            .unwrap()
+            .0;
+        run(&r, id, vec![Side::A, Side::B]).await;
         for e in r.events() {
             assert_blind(&e, &[c, d], "event");
         }
@@ -515,7 +553,9 @@ mod tests {
     async fn start_refuses_same_model_and_missing_file() {
         let r = rig();
         let (store, streams) = (&r.ctx.store, &r.ctx.streams);
-        let go = |p: &str, one: i64, two: i64| begin(store, streams, p, one, two, false);
+        let go = |p: &str, one: i64, two: i64| {
+            begin(store, streams, p, one, two, false).map(|(id, _guard)| id)
+        };
         let msg = |res: Result<CompareId>| res.unwrap_err().to_string();
         let none = || assert!(repo::list_sessions(store).unwrap().is_empty());
 
@@ -563,8 +603,8 @@ mod tests {
     async fn the_sides_are_assigned_at_random_by_the_caller() {
         let r = rig();
         let (store, streams) = (&r.ctx.store, &r.ctx.streams);
-        let plain = begin(store, streams, "p", r.a, r.b, false).unwrap();
-        let swapped = begin(store, streams, "p", r.a, r.b, true).unwrap();
+        let plain = begin(store, streams, "p", r.a, r.b, false).unwrap().0;
+        let swapped = begin(store, streams, "p", r.a, r.b, true).unwrap().0;
         let s = repo::get_session(store, plain).unwrap();
         assert_eq!((s.model_a, s.name_a.as_str()), (r.a, NAME_A));
         assert_eq!((s.model_b, s.name_b.as_str()), (r.b, NAME_B));
@@ -575,7 +615,7 @@ mod tests {
         assert_eq!(
             repo::get_session(
                 store,
-                begin(store, streams, "  q \n", r.a, r.b, false).unwrap()
+                begin(store, streams, "  q \n", r.a, r.b, false).unwrap().0
             )
             .unwrap()
             .prompt,
@@ -602,8 +642,9 @@ mod tests {
             r.b,
             false,
         )
-        .unwrap();
-        launch(r.ctx.clone(), id, vec![Side::A, Side::B]).await;
+        .unwrap()
+        .0;
+        run(&r, id, vec![Side::A, Side::B]).await;
 
         let s = r.get(id);
         assert_eq!(
@@ -657,11 +698,15 @@ mod tests {
         let a = r.launcher.engine(r.a);
         a.push_reply(&long_reply(200));
         a.set_delay(Some(Duration::from_millis(10)));
-        let id = begin(&r.ctx.store, &r.ctx.streams, "one", r.a, r.b, false).unwrap();
-        let task = tokio::spawn(launch(r.ctx.clone(), id, vec![Side::A, Side::B]));
+        let id = begin(&r.ctx.store, &r.ctx.streams, "one", r.a, r.b, false)
+            .unwrap()
+            .0;
+        let task = tokio::spawn(run_owned(r.ctx.clone(), id, vec![Side::A, Side::B]));
         r.wait_for_token().await;
 
-        let err = begin(&r.ctx.store, &r.ctx.streams, "two", r.a, r.b, false).unwrap_err();
+        let err = begin(&r.ctx.store, &r.ctx.streams, "two", r.a, r.b, false)
+            .err()
+            .unwrap();
         assert_eq!(err.to_string(), MSG_ALREADY_RUNNING);
         assert_eq!(repo::list_sessions(&r.ctx.store).unwrap().len(), 1);
 
@@ -670,7 +715,8 @@ mod tests {
         for target in [id, other] {
             assert_eq!(
                 begin_retry(&r.ctx.store, &r.ctx.streams, target)
-                    .unwrap_err()
+                    .err()
+                    .unwrap()
                     .to_string(),
                 MSG_COMPARE_RUNNING
             );
@@ -707,19 +753,21 @@ mod tests {
             StreamEvent::Token("half".into()),
             StreamEvent::Error(MSG_INTERRUPTED.into()),
         ]);
-        let id = begin(store, &r.ctx.streams, "p", r.a, r.b, false).unwrap();
+        let id = begin(store, &r.ctx.streams, "p", r.a, r.b, false)
+            .unwrap()
+            .0;
         // Nothing has run: both sides would run.
         assert_eq!(
-            begin_retry(store, &r.ctx.streams, id).unwrap(),
+            begin_retry(store, &r.ctx.streams, id).unwrap().0,
             vec![Side::A, Side::B]
         );
-        launch(r.ctx.clone(), id, vec![Side::A, Side::B]).await;
+        run(&r, id, vec![Side::A, Side::B]).await;
         assert!(vote(store, id, Verdict::A).is_err());
 
-        let sides = begin_retry(store, &r.ctx.streams, id).unwrap();
+        let sides = begin_retry(store, &r.ctx.streams, id).unwrap().0;
         assert_eq!(sides, vec![Side::B]);
         r.launcher.engine(r.b).push_reply("whole b");
-        launch(r.ctx.clone(), id, sides).await;
+        run(&r, id, sides).await;
         let s = r.get(id);
         assert_eq!(
             (s.answer_a.as_str(), s.answer_b.as_str()),
@@ -730,7 +778,8 @@ mod tests {
         // Everything done: nothing to retry. A Done side is never run again.
         assert_eq!(
             begin_retry(store, &r.ctx.streams, id)
-                .unwrap_err()
+                .err()
+                .unwrap()
                 .to_string(),
             MSG_ALL_DONE
         );
@@ -743,7 +792,8 @@ mod tests {
         vote(store, id, Verdict::Tie).unwrap();
         assert_eq!(
             begin_retry(store, &r.ctx.streams, id)
-                .unwrap_err()
+                .err()
+                .unwrap()
                 .to_string(),
             repo::MSG_PICKED
         );
@@ -751,6 +801,90 @@ mod tests {
             begin_retry(store, &r.ctx.streams, CompareId(99)),
             Err(AppError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn back_to_back_retries_give_exactly_one_ok() {
+        let r = rig();
+        let store = &r.ctx.store;
+        let id = r.session("p");
+        let before = r.get(id);
+
+        let first = begin_retry(store, &r.ctx.streams, id);
+        let second = begin_retry(store, &r.ctx.streams, id);
+        assert_eq!([first.is_ok(), second.is_ok()], [true, false]);
+        assert_eq!(
+            second.err().unwrap().to_string(),
+            MSG_COMPARE_RUNNING,
+            "the loser is told plainly"
+        );
+        // The loser wrote nothing and sent nothing, while the winner holds on.
+        assert_eq!(r.get(id), before);
+        assert!(r.events().is_empty());
+
+        // The winner runs both sides to the end, untouched by the loser.
+        let (sides, guard) = first.unwrap();
+        assert_eq!(sides, vec![Side::A, Side::B]);
+        launch(r.ctx.clone(), id, sides, guard).await;
+        let s = r.get(id);
+        assert_eq!(
+            (s.status_a, s.status_b),
+            (SideStatus::Done, SideStatus::Done)
+        );
+        assert!(
+            r.events()
+                .iter()
+                .all(|e| e.kind != CompareStreamKind::Error)
+        );
+        assert!(r.ctx.streams.is_idle());
+        // Once it has ended, the slot is free again.
+        assert!(begin_retry(store, &r.ctx.streams, id).is_err());
+        assert!(r.ctx.streams.is_idle());
+    }
+
+    #[tokio::test]
+    async fn back_to_back_starts_make_exactly_one_session() {
+        let r = rig();
+        let store = &r.ctx.store;
+        let first = begin(store, &r.ctx.streams, "one", r.a, r.b, false);
+        let second = begin(store, &r.ctx.streams, "two", r.a, r.b, true);
+        assert_eq!([first.is_ok(), second.is_ok()], [true, false]);
+        assert_eq!(second.err().unwrap().to_string(), MSG_ALREADY_RUNNING);
+        // One row, no junk entry, no event.
+        let rows = repo::list_sessions(store).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].prompt, "one");
+        assert!(r.events().is_empty());
+
+        // A refusal for bad input holds nothing either.
+        drop(first);
+        assert!(begin(store, &r.ctx.streams, "", r.a, r.b, false).is_err());
+        assert!(begin(store, &r.ctx.streams, "x", r.a, r.a, false).is_err());
+        assert!(r.ctx.streams.is_idle());
+        assert_eq!(repo::list_sessions(store).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_busy_refusal_never_writes_for_a_run_it_does_not_own() {
+        let r = rig();
+        r.launcher.engine(r.a).push_reply("whole a");
+        r.launcher.engine(r.b).push_reply("whole b");
+        let id = r.session("p");
+        run(&r, id, vec![Side::A, Side::B]).await;
+        let before = r.get(id);
+        let events = r.events().len();
+        // Even if a busy refusal reaches `fail_start`, a finished side stays
+        // finished and nothing is sent.
+        for msg in [MSG_ALREADY_RUNNING, MSG_COMPARE_RUNNING] {
+            fail_start(
+                &r.ctx,
+                id,
+                &[Side::A, Side::B],
+                &AppError::Invalid(msg.into()),
+            );
+        }
+        assert_eq!(&r.get(id), &before);
+        assert_eq!(r.events().len(), events);
     }
 
     #[tokio::test]
@@ -762,10 +896,12 @@ mod tests {
             StreamEvent::Token("part".into()),
             StreamEvent::Error(MSG_INTERRUPTED.into()),
         ]);
-        let id = begin(store, &r.ctx.streams, "p", r.a, r.b, false).unwrap();
+        let id = begin(store, &r.ctx.streams, "p", r.a, r.b, false)
+            .unwrap()
+            .0;
         // Not yet run, then one side Failed: both refused.
         assert!(vote(store, id, Verdict::A).is_err());
-        launch(r.ctx.clone(), id, vec![Side::A, Side::B]).await;
+        run(&r, id, vec![Side::A, Side::B]).await;
         assert_eq!(r.get(id).status_b, SideStatus::Failed);
         assert!(!get(store, id).unwrap().can_vote);
         assert!(vote(store, id, Verdict::A).is_err());
@@ -773,7 +909,7 @@ mod tests {
 
         // Finish it, vote once, and the second vote is refused.
         r.launcher.engine(r.b).push_reply("b text");
-        launch(r.ctx.clone(), id, vec![Side::B]).await;
+        run(&r, id, vec![Side::B]).await;
         assert!(get(store, id).unwrap().can_vote);
         let reveal = vote(store, id, Verdict::A).unwrap();
         assert_eq!(reveal.verdict, Verdict::A);

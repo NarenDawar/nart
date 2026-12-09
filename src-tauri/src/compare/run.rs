@@ -86,6 +86,16 @@ pub struct RunCtx {
     pub sink: Sink,
 }
 
+/// Claims `COMPARE_SLOT` now. A comparison already running (or one being
+/// started) is refused with `busy` as a plain message, so a second caller
+/// learns it lost before it writes anything.
+pub fn reserve_slot(streams: &Arc<ActiveStreams>, busy: &str) -> Result<StreamGuard> {
+    streams.reserve(COMPARE_SLOT).map_err(|e| match e {
+        AppError::Busy => AppError::Invalid(busy.to_string()),
+        other => other,
+    })
+}
+
 /// A started comparison. Dropping it does not stop it.
 pub struct CompareRun {
     cancel: CancellationToken,
@@ -105,10 +115,22 @@ impl CompareRun {
         if sides.is_empty() {
             return Err(AppError::Invalid(MSG_NO_SIDES.into()));
         }
-        let guard = ctx.streams.reserve(COMPARE_SLOT).map_err(|e| match e {
-            AppError::Busy => AppError::Invalid(MSG_ALREADY_RUNNING.into()),
-            other => other,
-        })?;
+        let guard = reserve_slot(&ctx.streams, MSG_ALREADY_RUNNING)?;
+        Self::start_reserved(ctx, id, sides, guard).await
+    }
+
+    /// `start` for a caller that already holds `COMPARE_SLOT` (from
+    /// `reserve_slot`), so the busy check and the claim are one step. The
+    /// guard is released on every error and when the run ends.
+    pub async fn start_reserved(
+        ctx: RunCtx,
+        id: CompareId,
+        sides: Vec<Side>,
+        guard: StreamGuard,
+    ) -> Result<CompareRun> {
+        if sides.is_empty() {
+            return Err(AppError::Invalid(MSG_NO_SIDES.into()));
+        }
         let session = compare::get_session(&ctx.store, id)?;
         if session.vote.is_some() {
             return Err(AppError::Failed(compare::MSG_PICKED.into()));
