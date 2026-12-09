@@ -119,7 +119,7 @@ pub fn engine_build() -> String {
         .lines()
         .find_map(|line| {
             let rest = line.trim().strip_prefix("build")?;
-            let value = rest.strip_prefix('=')?.trim();
+            let value = rest.trim_start().strip_prefix('=')?.trim();
             Some(value.trim_matches('"').to_string())
         })
         .unwrap_or_default()
