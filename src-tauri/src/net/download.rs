@@ -91,6 +91,7 @@ fn content_range_start(resp: &reqwest::Response) -> Option<u64> {
 pub async fn download_file(
     door: &NetDoor,
     url: &Url,
+    purpose: Purpose,
     dest: &Path,
     expected_sha256: &str,
     progress: impl Fn(DownloadProgress) + Send,
@@ -112,7 +113,7 @@ pub async fn download_file(
         let (resp, guard) = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(AppError::Cancelled),
-            r = door.get_ranged(url, Purpose::ModelDownload, range) => r?,
+            r = door.get_ranged(url, purpose, range) => r?,
         };
         let status = resp.status();
         if range.is_some() && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
@@ -255,6 +256,7 @@ mod tests {
         let out = download_file(
             &door,
             &url(&server),
+            Purpose::ModelDownload,
             &dest,
             &sha(&all),
             |_| {},
@@ -286,6 +288,7 @@ mod tests {
         download_file(
             &door,
             &url(&server),
+            Purpose::ModelDownload,
             &dest,
             &sha(&all),
             |_| {},
@@ -312,6 +315,7 @@ mod tests {
         let err = download_file(
             &door,
             &url(&server),
+            Purpose::ModelDownload,
             &dest,
             &sha(b"something else"),
             |_| {},
@@ -340,7 +344,7 @@ mod tests {
             .await;
         let token = CancellationToken::new();
         token.cancel();
-        let err = download_file(&door, &url(&server), &dest, &sha(&all), |_| {}, token).await;
+        let err = download_file(&door, &url(&server), Purpose::ModelDownload, &dest, &sha(&all), |_| {}, token).await;
         assert!(matches!(err, Err(AppError::Cancelled)));
         assert_eq!(std::fs::read(&part).unwrap(), &all[..1000]);
         assert!(!dest.exists());
@@ -360,6 +364,7 @@ mod tests {
         let err = download_file(
             &door,
             &url(&server),
+            Purpose::ModelDownload,
             &dest,
             "00",
             |_| {},
@@ -400,6 +405,7 @@ mod tests {
         download_file(
             &door,
             &url(&server),
+            Purpose::ModelDownload,
             &dest,
             &sha(&all),
             |_| {},
@@ -437,6 +443,7 @@ mod tests {
         download_file(
             &door,
             &url(&server),
+            Purpose::ModelDownload,
             &dest,
             &sha(&all),
             |_| {},
@@ -475,6 +482,7 @@ mod tests {
         download_file(
             &door,
             &url(&server),
+            Purpose::ModelDownload,
             &dest,
             &sha(&all),
             |_| {},
@@ -504,6 +512,7 @@ mod tests {
         let err = download_file(
             &door,
             &url(&server),
+            Purpose::ModelDownload,
             &dest,
             &sha(&all),
             move |_| t2.cancel(),
@@ -541,7 +550,7 @@ mod tests {
             t2.cancel();
         });
         let started = Instant::now();
-        let err = download_file(&door, &url(&server), &dest, &sha(&all), |_| {}, token).await;
+        let err = download_file(&door, &url(&server), Purpose::ModelDownload, &dest, &sha(&all), |_| {}, token).await;
         assert!(matches!(err, Err(AppError::Cancelled)));
         // The server holds its answer for a minute, so ending well before
         // that proves the cancel did not wait for the headers. The bound is

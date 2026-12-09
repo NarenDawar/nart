@@ -11,6 +11,7 @@
 //! - `stall` decides when a silent reply stream means a stuck server.
 //! - `FakeEngine` is a scripted stand-in for tests.
 
+pub mod builds;
 pub mod calibrate;
 pub mod context;
 #[cfg(windows)]

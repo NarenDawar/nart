@@ -17,7 +17,7 @@ use crate::engine::router::{EngineLauncher, LaunchSpec, Launched};
 use crate::engine::sidecar::{MSG_CPU_ONLY, Supervisor, small_batches_for};
 use crate::error::{AppError, Result};
 use crate::hardware::{self, Recommendation};
-use crate::net::NetDoor;
+use crate::net::{NetDoor, Purpose};
 use crate::net::download::{DownloadProgress, download_file, human_bytes};
 use crate::store::key::KeySource;
 use crate::store::models::{self, InstalledModel};
@@ -309,7 +309,16 @@ pub async fn download_model_as(
         return Ok(m.id);
     }
     check_space(model, &dest, free_disk)?;
-    let path = download_file(door, &model.url, &dest, &model.sha256, progress, cancel).await?;
+    let path = download_file(
+        door,
+        &model.url,
+        Purpose::ModelDownload,
+        &dest,
+        &model.sha256,
+        progress,
+        cancel,
+    )
+    .await?;
     let id = register(store, model, &path)?;
     if make_default {
         settings::set(store, DEFAULT_MODEL_ID, &model.id)?;
