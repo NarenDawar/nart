@@ -125,6 +125,12 @@ export const Icon = {
       <path d="m7 10 5 5 5-5" />
     </>,
   ),
+  Columns: svg(
+    <>
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="M12 3v18" />
+    </>,
+  ),
   X: svg(
     <>
       <path d="M18 6 6 18" />

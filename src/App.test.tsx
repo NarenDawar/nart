@@ -18,11 +18,17 @@ vi.mock("./ipc/bindings", () => ({
     listPresets: vi.fn(),
     remoteStatus: vi.fn(),
     keyMode: vi.fn(),
+    listCompares: vi.fn(),
+    getCompare: vi.fn(),
+    keepChatting: vi.fn(),
+    getPageModel: vi.fn(),
+    getPagePreset: vi.fn(),
   },
   events: {
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     chatStream: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     setupDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    compareStream: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -54,6 +60,7 @@ beforeEach(() => {
   vi.mocked(commands.libraryView).mockResolvedValue({ catalog: [], installed: [], modelDir: "" });
   vi.mocked(commands.listPresets).mockResolvedValue([]);
   vi.mocked(commands.remoteStatus).mockResolvedValue(null);
+  vi.mocked(commands.listCompares).mockResolvedValue([]);
 });
 
 async function deleteEverything(user: ReturnType<typeof userEvent.setup>) {
@@ -99,6 +106,65 @@ test("when the notebook stays, it is remounted with a fresh page list", async ()
     expect(vi.mocked(commands.listConversations).mock.calls.length).toBeGreaterThan(listCalls);
   });
   expect(screen.queryByText(/could not be removed/)).not.toBeInTheDocument();
+});
+
+test("Compare opens from the sidebar, and keep chatting opens the new page", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.listConversations).mockResolvedValue([
+    {
+      id: 55,
+      title: "Tides for a ten year old",
+      createdAt: 1,
+      updatedAt: 1,
+      modelId: null,
+      activeLeafId: null,
+      pinned: false,
+    },
+  ]);
+  const reveal = { nameA: "Zephyr Quill 7B", nameB: "Orchid Lantern 3B", verdict: "a" as const };
+  vi.mocked(commands.listCompares).mockResolvedValue([
+    { id: 7, prompt: "Explain tides", createdAt: 1, voted: true, reveal },
+  ]);
+  vi.mocked(commands.getCompare).mockResolvedValue({
+    id: 7,
+    prompt: "Explain tides",
+    answerA: "One.",
+    answerB: "Two.",
+    statusA: "done",
+    statusB: "done",
+    canVote: false,
+    reveal,
+  });
+  vi.mocked(commands.keepChatting).mockResolvedValue(55);
+  vi.mocked(commands.getThread).mockReturnValue(new Promise(() => undefined));
+  vi.mocked(commands.getPageModel).mockReturnValue(new Promise(() => undefined));
+  vi.mocked(commands.getPagePreset).mockReturnValue(new Promise(() => undefined));
+  render(<App />);
+
+  await user.click(await screen.findByRole("button", { name: "Compare" }));
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Compare");
+  expect(screen.getByRole("button", { name: "Compare" })).toHaveAttribute("aria-current", "page");
+
+  await user.click(await screen.findByRole("button", { name: /^Explain tides/ }));
+  await user.click(
+    await screen.findByRole("button", { name: "Keep chatting with Zephyr Quill 7B" }),
+  );
+  expect(commands.keepChatting).toHaveBeenCalledWith(7, "a");
+  await vi.waitFor(() => {
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Tides for a ten year old");
+  });
+});
+
+test("Compare sends someone without two models to Settings, at Models", async () => {
+  const user = userEvent.setup();
+  // jsdom has no scrolling; Settings scrolls to the section it opens at.
+  Element.prototype.scrollIntoView = vi.fn();
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Compare" }));
+  await user.click(await screen.findByRole("button", { name: "Open Models in Settings" }));
+  expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Settings");
+  expect(screen.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
 });
 
 test("a notebook whose key does not match goes to the recovery screen", async () => {

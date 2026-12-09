@@ -5,11 +5,15 @@
 //
 // Pick a scene with `?scene=` (chat, empty, warn, long, setup, setup-error,
 // setup-blocked, setup-cpu, keymissing, locked, missing-model, remote, remote-drop,
-// remote-lan, remote-down; `&hold=1` freezes setup progress) and a theme with
+// remote-lan, remote-down, compare, compare-loading, compare-fail, compare-voted,
+// compare-one-model; `&hold=1` freezes setup progress) and a theme with
 // `?theme=dark` or `?theme=light`. Settings (the sidebar button) also reads
 // `?log=empty` (an empty network log) and `?advanced=1` (advanced shown).
 import type {
   ChatStream,
+  CompareStream,
+  CompareSummary,
+  CompareView,
   ConversationSummary,
   HfFiles,
   HfRepo,
@@ -25,6 +29,7 @@ import type {
   SendResult,
   Thread,
   ThreadMessage,
+  Verdict,
 } from "../ipc/bindings";
 
 type Handler = (e: { event: string; id: number; payload: unknown }) => void;
@@ -659,6 +664,293 @@ function downloadLibraryModel(modelId: string): Promise<never> | null {
   clearTimeout(libraryDl);
   libraryDl = setTimeout(step, 200);
   return null;
+}
+
+// ---- compare (scenes: compare, compare-loading, compare-fail, compare-voted, compare-one-model) ----
+//
+// Open Compare from the sidebar. "compare" streams a new comparison
+// normally; "compare-loading" holds B at "Loading the second model";
+// "compare-fail" stops B with a reason partway; "compare-voted" lists a
+// voted comparison first (open it for the names); "compare-one-model" has
+// one usable model (the second's file is missing).
+
+const compareScene = scene.startsWith("compare");
+
+function compareModel(id: number, name: string, isDefault: boolean, present = true): InstalledView {
+  return {
+    id,
+    name,
+    file: `${name.replaceAll(" ", "-")}-Q4_K_M.gguf`,
+    repo: `someone/${name.replaceAll(" ", "-")}-GGUF`,
+    quant: "Q4_K_M",
+    sizeBytes: 2_400_000_000,
+    license: "Apache-2.0",
+    installedAt: now - 9 * day,
+    lastUsed: null,
+    isDefault,
+    filePresent: present,
+  };
+}
+
+if (compareScene) {
+  libraryInstalled =
+    scene === "compare-one-model"
+      ? [
+          compareModel(11, "Zephyr Quill 7B", true),
+          compareModel(12, "Orchid Lantern 3B", false, false),
+        ]
+      : [
+          compareModel(11, "Zephyr Quill 7B", true),
+          compareModel(12, "Orchid Lantern 3B", false),
+          compareModel(13, "Basalt Finch 1B", false),
+        ];
+}
+
+type MockCompare = CompareView & { nameA: string; nameB: string; createdAt: number };
+
+const TIDES_A = `The sea is pulled by the moon. The moon's gravity tugs on the ocean a little, so the water on the side of Earth facing the moon bulges out. That bulge is a **high tide**.
+
+There is a second bulge on the far side of Earth too, so most beaches get two high tides and two low tides every day.`;
+const TIDES_B = `Imagine the moon has a very gentle magnet for water. As Earth spins, your beach passes under that pull and the water climbs up the sand, then slides back as you turn away.
+
+- High tide: the water comes up.
+- Low tide: it goes back out.
+
+The sun pulls a little too, which is why some tides are bigger than others.`;
+const HAIKU_A = `Rain on the tin roof,
+a thousand small fingers drum,
+the kettle answers.`;
+const HAIKU_B = `Tin roof, steady rain:
+the house becomes a soft drum
+and I fall asleep.`;
+
+function seedCompare(
+  id: number,
+  prompt: string,
+  ageHours: number,
+  patch: Partial<MockCompare>,
+): MockCompare {
+  return {
+    id,
+    prompt,
+    answerA: "",
+    answerB: "",
+    statusA: "done",
+    statusB: "done",
+    canVote: false,
+    reveal: null,
+    nameA: "Zephyr Quill 7B",
+    nameB: "Orchid Lantern 3B",
+    createdAt: now - ageHours * hour,
+    ...patch,
+  };
+}
+
+let compares: MockCompare[] = compareScene
+  ? [
+      seedCompare(3, "Explain tides to a ten year old", scene === "compare-voted" ? 30 : 1, {
+        answerA: TIDES_A,
+        answerB: TIDES_B,
+        canVote: true,
+        nameA: "Orchid Lantern 3B",
+        nameB: "Zephyr Quill 7B",
+      }),
+      seedCompare(
+        2,
+        "Write a haiku about rain on a tin roof",
+        scene === "compare-voted" ? 0.1 : 26,
+        {
+          answerA: HAIKU_A,
+          answerB: HAIKU_B,
+          reveal: { nameA: "Zephyr Quill 7B", nameB: "Basalt Finch 1B", verdict: "b" },
+          nameB: "Basalt Finch 1B",
+        },
+      ),
+      seedCompare(1, "Plan three slow days in Lisbon for someone who hates crowds", 75, {
+        answerA:
+          "Stay in Graça rather than Baixa. Mornings at the Jardim do Torel, a long lunch in Campo de Ourique, and the tram before nine.",
+        answerB: "Start with the viewpoints early in the day, before the",
+        statusB: "failed",
+        nameB: "Basalt Finch 1B",
+      }),
+    ]
+  : [];
+let compareNextId = 10;
+let compareRunning: number | null = null;
+let compareStop = false;
+
+const COMPARE_STREAM_A =
+  "Sourdough starts with flour and water left to sit. Wild yeast and bacteria from the flour wake up, eat the sugars, and make gas and acid. Feed it every day for about a week and it becomes strong enough to raise bread.";
+const COMPARE_STREAM_B =
+  "Think of a starter as a small pet made of flour. You mix flour and water, wait, and feed it. After five to seven days of feeding it bubbles reliably, smells pleasantly sour, and doubles within a few hours. Then it is ready.";
+
+function emitCompare(payload: CompareStream) {
+  for (const h of handlers.get("compare://stream") ?? [])
+    h({ event: "compare://stream", id: 0, payload });
+}
+
+function compareSummary(c: MockCompare): CompareSummary {
+  return {
+    id: c.id,
+    prompt: c.prompt.slice(0, 120),
+    createdAt: c.createdAt,
+    voted: c.reveal !== null,
+    reveal: c.reveal,
+  };
+}
+
+/** What `get_compare` returns: no names before the vote. */
+function compareView(c: MockCompare): CompareView {
+  return {
+    id: c.id,
+    prompt: c.prompt,
+    answerA: c.answerA,
+    answerB: c.answerB,
+    statusA: c.statusA,
+    statusB: c.statusB,
+    canVote: c.reveal === null && c.statusA === "done" && c.statusB === "done",
+    reveal: c.reveal,
+  };
+}
+
+/** Writes the unfinished sides of `c`, A then B, like the run service. */
+function runCompare(c: MockCompare) {
+  const sides = (["a", "b"] as const).filter((s) =>
+    s === "a" ? c.statusA !== "done" : c.statusB !== "done",
+  );
+  compareRunning = c.id;
+  compareStop = false;
+  if (sides.includes("a")) c.statusA = "pending";
+  if (sides.includes("b")) c.statusB = "pending";
+  const end = () => {
+    compareRunning = null;
+  };
+  const fail = (side: "a" | "b", text: string) => {
+    if (side === "a") c.statusA = "failed";
+    else c.statusB = "failed";
+    emitCompare({ session: c.id, side, kind: "error", text });
+    end();
+  };
+  const runSide = (i: number) => {
+    const side = sides[i];
+    if (side === undefined) {
+      end();
+      return;
+    }
+    const full = side === "a" ? COMPARE_STREAM_A : COMPARE_STREAM_B;
+    const words = full.split(/(?= )/);
+    const begin = () => {
+      if (compareStop) {
+        fail(side, "Stopped. The answer so far is kept.");
+        return;
+      }
+      if (side === "a") {
+        c.statusA = "running";
+        c.answerA = "";
+      } else {
+        c.statusB = "running";
+        c.answerB = "";
+      }
+      let w = 0;
+      const tick = () => {
+        if (compareStop) {
+          fail(side, "Stopped. The answer so far is kept.");
+          return;
+        }
+        if (scene === "compare-fail" && side === "b" && w > 14) {
+          fail(side, "The model stopped while writing this answer. Try again.");
+          return;
+        }
+        const word = words[w++];
+        if (word === undefined) {
+          if (side === "a") c.statusA = "done";
+          else c.statusB = "done";
+          emitCompare({ session: c.id, side, kind: "done", text: null });
+          runSide(i + 1);
+          return;
+        }
+        if (side === "a") c.answerA += word;
+        else c.answerB += word;
+        emitCompare({ session: c.id, side, kind: "token", text: word });
+        setTimeout(tick, 60);
+      };
+      setTimeout(tick, 200);
+    };
+    // The model loads before each side but the first after a start.
+    if (i > 0 || sides.length === 1) {
+      emitCompare({ session: c.id, side, kind: "loading", text: null });
+      setTimeout(begin, scene === "compare-loading" ? 600_000 : 1500);
+    } else {
+      begin();
+    }
+  };
+  setTimeout(() => {
+    runSide(0);
+  }, 120);
+}
+
+function startCompare(prompt: string, one: number, two: number): Promise<never> | number {
+  if (compareRunning !== null) return presetError("A comparison is already running.");
+  const p = prompt.trim();
+  if (p === "") return presetError("Type a question to compare the answers to.");
+  if (one === two) return presetError("Pick two different models to compare.");
+  const m1 = libraryInstalled.find((m) => m.id === one);
+  const m2 = libraryInstalled.find((m) => m.id === two);
+  if (!m1 || !m2 || !m1.filePresent || !m2.filePresent)
+    return presetError(
+      "One of the two models isn't available now. Check Settings, under Models, then try again.",
+    );
+  const swap = Math.random() < 0.5;
+  const c: MockCompare = {
+    id: compareNextId++,
+    prompt: p,
+    answerA: "",
+    answerB: "",
+    statusA: "pending",
+    statusB: "pending",
+    canVote: false,
+    reveal: null,
+    nameA: swap ? m2.name : m1.name,
+    nameB: swap ? m1.name : m2.name,
+    createdAt: Date.now(),
+  };
+  compares = [c, ...compares];
+  runCompare(c);
+  return c.id;
+}
+
+function voteCompare(id: number, verdict: Verdict): Promise<never> | MockCompare["reveal"] {
+  const c = compares.find((x) => x.id === id);
+  if (!c) return presetError("That item no longer exists.");
+  if (c.reveal !== null) return presetError("This comparison already has a vote.");
+  if (c.statusA !== "done" || c.statusB !== "done")
+    return presetError("Both answers have to finish before you can vote.");
+  c.reveal = { nameA: c.nameA, nameB: c.nameB, verdict };
+  return c.reveal;
+}
+
+function keepChatting(id: number, side: "a" | "b"): Promise<never> | number {
+  const c = compares.find((x) => x.id === id);
+  if (!c?.reveal)
+    return presetError(
+      "Pick the better answer first. Then you can keep chatting with either model.",
+    );
+  const pageId = nextId++;
+  const title = c.prompt.slice(0, 60);
+  pages = [page(pageId, title, Date.now()), ...pages];
+  const userId = nextId++;
+  const replyId = nextId++;
+  const user = m(userId, "user", c.prompt, null);
+  const reply = m(replyId, "assistant", side === "a" ? c.answerA : c.answerB, userId);
+  user.conversationId = pageId;
+  reply.conversationId = pageId;
+  threads.set(pageId, {
+    ...emptyThread(pageId),
+    title,
+    leafId: replyId,
+    messages: [tm(user), tm(reply)],
+  });
+  return pageId;
 }
 
 // ---- Hugging Face ----
