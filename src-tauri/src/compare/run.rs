@@ -42,6 +42,9 @@ pub const MSG_STOPPED: &str = "Stopped. The answer so far is kept.";
 pub const MSG_SIDE_FAILED: &str = "This answer could not be finished. Try again.";
 /// `start` with no side to run.
 pub const MSG_NO_SIDES: &str = "Pick an answer to write first.";
+/// `start` with a side that is already finished: a whole answer is never
+/// replaced by a new one (or by a partial one).
+pub const MSG_SIDE_DONE: &str = "That answer is already finished, so it cannot be written again.";
 /// How often an answer being written is saved: a crash loses at most this.
 pub const SAVE_EVERY: Duration = Duration::from_secs(2);
 
@@ -94,8 +97,10 @@ impl CompareRun {
     /// another comparison runs), takes the engine for the first of `sides`
     /// and checks the prompt fits it, then writes the sides in that order in
     /// a task. Refused before anything is stored when the session already
-    /// has its vote, when the first side's model cannot be used, or when the
-    /// prompt cannot fit it (`AppError::TooBig`). Errors never name a model.
+    /// has its vote, when any of `sides` is already `Done` (`MSG_SIDE_DONE`:
+    /// a whole answer is never replaced), when the first side's model cannot
+    /// be used, or when the prompt cannot fit it (`AppError::TooBig`).
+    /// Errors never name a model.
     pub async fn start(ctx: RunCtx, id: CompareId, sides: Vec<Side>) -> Result<CompareRun> {
         if sides.is_empty() {
             return Err(AppError::Invalid(MSG_NO_SIDES.into()));
@@ -107,6 +112,12 @@ impl CompareRun {
         let session = compare::get_session(&ctx.store, id)?;
         if session.vote.is_some() {
             return Err(AppError::Failed(compare::MSG_PICKED.into()));
+        }
+        if sides
+            .iter()
+            .any(|s| status_of(&session, *s) == SideStatus::Done)
+        {
+            return Err(AppError::Invalid(MSG_SIDE_DONE.into()));
         }
         let cancel = guard.cancel.clone();
         let first = prepare_side(&ctx, &session, sides[0], &cancel)
@@ -144,6 +155,13 @@ fn model_of(session: &Session, side: Side) -> i64 {
     match side {
         Side::A => session.model_a,
         Side::B => session.model_b,
+    }
+}
+
+fn status_of(session: &Session, side: Side) -> SideStatus {
+    match side {
+        Side::A => session.status_a,
+        Side::B => session.status_b,
     }
 }
 
@@ -412,7 +430,7 @@ async fn run_sides(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::engine::FakeEngine;
     use crate::engine::router::{EngineLauncher, LaunchSpec, Launched, RunningEngine};
@@ -454,14 +472,14 @@ mod tests {
     /// One `FakeEngine` per model; remembers each launch and how many
     /// engines were still running when it started.
     #[derive(Default)]
-    struct Launcher {
+    pub(crate) struct Launcher {
         engines: Mutex<HashMap<i64, FakeEngine>>,
         launches: Mutex<Vec<(i64, usize)>>,
         live: Arc<AtomicUsize>,
     }
 
     impl Launcher {
-        fn engine(&self, model: i64) -> FakeEngine {
+        pub(crate) fn engine(&self, model: i64) -> FakeEngine {
             self.engines
                 .lock()
                 .unwrap()
@@ -469,7 +487,7 @@ mod tests {
                 .or_insert_with(|| FakeEngine::new(4096))
                 .clone()
         }
-        fn set_engine(&self, model: i64, e: FakeEngine) {
+        pub(crate) fn set_engine(&self, model: i64, e: FakeEngine) {
             self.engines.lock().unwrap().insert(model, e);
         }
         fn models(&self) -> Vec<i64> {
@@ -499,20 +517,20 @@ mod tests {
         }
     }
 
-    struct Rig {
+    pub(crate) struct Rig {
         _d: tempfile::TempDir,
         _k: crate::store::key::MemoryKeySource,
-        ctx: RunCtx,
-        launcher: Arc<Launcher>,
-        events: Arc<Mutex<Vec<CompareStream>>>,
-        a: i64,
-        b: i64,
+        pub(crate) ctx: RunCtx,
+        pub(crate) launcher: Arc<Launcher>,
+        pub(crate) events: Arc<Mutex<Vec<CompareStream>>>,
+        pub(crate) a: i64,
+        pub(crate) b: i64,
     }
 
-    const NAME_A: &str = "Zebra-9B";
-    const NAME_B: &str = "Quokka-4B";
+    pub(crate) const NAME_A: &str = "Zebra-9B";
+    pub(crate) const NAME_B: &str = "Quokka-4B";
 
-    fn install(store: &Store, dir: &std::path::Path, name: &str) -> i64 {
+    pub(crate) fn install(store: &Store, dir: &std::path::Path, name: &str) -> i64 {
         std::fs::create_dir_all(dir).unwrap();
         let file = format!("{name}.gguf");
         let path = dir.join(&file);
@@ -536,7 +554,7 @@ mod tests {
         .unwrap()
     }
 
-    fn rig() -> Rig {
+    pub(crate) fn rig() -> Rig {
         let (d, k, store) = fresh();
         let dir = d.path().join("models");
         let a = install(&store, &dir, NAME_A);
@@ -566,13 +584,13 @@ mod tests {
     }
 
     impl Rig {
-        fn session(&self, prompt: &str) -> CompareId {
+        pub(crate) fn session(&self, prompt: &str) -> CompareId {
             create_session(&self.ctx.store, prompt, (self.a, NAME_A), (self.b, NAME_B)).unwrap()
         }
-        fn get(&self, id: CompareId) -> Session {
+        pub(crate) fn get(&self, id: CompareId) -> Session {
             get_session(&self.ctx.store, id).unwrap()
         }
-        fn events(&self) -> Vec<CompareStream> {
+        pub(crate) fn events(&self) -> Vec<CompareStream> {
             self.events.lock().unwrap().clone()
         }
         /// (side, kind) of every event, tokens folded into one entry per run.
@@ -588,14 +606,14 @@ mod tests {
             }
             out
         }
-        async fn run(&self, id: CompareId, sides: Vec<Side>) {
+        pub(crate) async fn run(&self, id: CompareId, sides: Vec<Side>) {
             CompareRun::start(self.ctx.clone(), id, sides)
                 .await
                 .unwrap()
                 .finished()
                 .await;
         }
-        async fn wait_for_token(&self) {
+        pub(crate) async fn wait_for_token(&self) {
             for _ in 0..500 {
                 if self
                     .events()
@@ -610,7 +628,7 @@ mod tests {
         }
     }
 
-    fn long_reply(words: usize) -> String {
+    pub(crate) fn long_reply(words: usize) -> String {
         (0..words)
             .map(|i| format!("w{i}"))
             .collect::<Vec<_>>()
@@ -713,6 +731,44 @@ mod tests {
                 .is_err()
         );
         assert!(r.ctx.streams.is_idle());
+    }
+
+    #[tokio::test]
+    async fn a_done_side_is_never_run_again() {
+        let r = rig();
+        r.launcher.engine(r.a).push_reply("whole answer");
+        r.launcher.engine(r.b).push_reply("b answer");
+        let id = r.session("p");
+        r.run(id, vec![Side::A, Side::B]).await;
+        let before = r.get(id);
+        let events_before = r.events().len();
+
+        for sides in [
+            vec![Side::A],
+            vec![Side::B],
+            vec![Side::B, Side::A],
+            vec![Side::A, Side::B],
+        ] {
+            let err = CompareRun::start(r.ctx.clone(), id, sides)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(err.to_string(), MSG_SIDE_DONE);
+        }
+        // Nothing changed, nothing was sent, and the slot is free.
+        assert_eq!(r.get(id), before);
+        assert_eq!(r.events().len(), events_before);
+        assert_eq!(r.launcher.engine(r.a).requests().len(), 1);
+        assert!(r.ctx.streams.is_idle());
+
+        // A side that is not Done can still be run next to a Done one.
+        let half = r.session("q");
+        r.launcher.engine(r.a).push_reply("a for q");
+        r.run(half, vec![Side::A]).await;
+        r.launcher.engine(r.b).push_reply("b for q");
+        r.run(half, vec![Side::B]).await;
+        assert_eq!(r.get(half).answer_a, "a for q");
+        assert_eq!(r.get(half).answer_b, "b for q");
     }
 
     #[tokio::test]

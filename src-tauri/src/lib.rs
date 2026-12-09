@@ -245,7 +245,8 @@ impl AppState {
 /// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use commands::{
-        chat, conversations, first_run, library, passphrase, presets, privacy, remote, settings,
+        chat, compare, conversations, first_run, library, passphrase, presets, privacy, remote,
+        settings,
     };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
@@ -258,6 +259,14 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             chat::attach_file,
             chat::drop_attachment,
             chat::page_room,
+            compare::start_compare,
+            compare::stop_compare,
+            compare::retry_compare,
+            compare::get_compare,
+            compare::list_compares,
+            compare::vote_compare,
+            compare::delete_compare,
+            compare::keep_chatting,
             conversations::list_conversations,
             conversations::get_page_model,
             conversations::set_page_model,
@@ -310,6 +319,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         ])
         .events(tauri_specta::collect_events![
             ChatStream,
+            crate::compare::run::CompareStream,
             SetupDownload,
             privacy::NetActivityEvent
         ])

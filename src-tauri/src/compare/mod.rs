@@ -6,6 +6,8 @@
 //! `chat::service::COMPARE_SLOT`, so it never stops a model a page is
 //! writing with, and no page stops the model it is writing with.
 
+pub mod export;
+pub mod keep;
 pub mod run;
 
 /// `delete_model` while a comparison runs (any model: its sides may load

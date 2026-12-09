@@ -372,16 +372,23 @@ fn new_export_folder(parent: &Path) -> Result<PathBuf> {
 }
 
 /// Writes every page, one file each, into a new folder inside `dest_dir`.
+/// When any comparison was voted on, one more file holds them
+/// (`comparisons.json` / `comparisons.md`); `count` is still the pages.
 pub fn write_all(store: &Store, format: ExportFormat, dest_dir: &Path) -> Result<ExportAllResult> {
     check_dest(dest_dir)?;
     if !dest_dir.is_dir() {
         return Err(AppError::Invalid(MSG_BAD_DEST.into()));
     }
     let pages: Vec<ConversationSummary> = conversations::list_conversations(store, None)?;
+    let comparisons = crate::compare::export::render(store, format)?;
     let folder = new_export_folder(dest_dir)?;
     for p in &pages {
         let text = render(store, p.id, format)?;
         let file = folder.join(file_name(&p.title, p.id, format));
+        std::fs::write(&file, text).map_err(|e| write_failed(&file, &e))?;
+    }
+    if let Some(text) = comparisons {
+        let file = folder.join(crate::compare::export::file_name(format));
         std::fs::write(&file, text).map_err(|e| write_failed(&file, &e))?;
     }
     Ok(ExportAllResult {
@@ -767,6 +774,65 @@ mod tests {
             write_all(&s, ExportFormat::Json, &d.path().join("missing")),
             Err(AppError::Invalid(m)) if m == MSG_BAD_DEST
         ));
+    }
+
+    #[test]
+    fn export_all_includes_voted_comparisons() {
+        use crate::store::compare::{
+            Side, SideStatus, Verdict, cast_vote, create_session, set_side,
+        };
+        let (_d, _k, s) = fresh();
+        create_conversation(&s, "A page", None).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let names = |folder: &str| -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(folder)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+
+        // None at all, and one nobody voted on: no comparisons file.
+        let r = write_all(&s, ExportFormat::Json, out.path()).unwrap();
+        assert_eq!(names(&r.folder).len(), 1);
+        let hidden =
+            create_session(&s, "hidden prompt", (1, "Zebra-9B"), (2, "Quokka-4B")).unwrap();
+        set_side(&s, hidden, Side::A, SideStatus::Done, Some("hidden a")).unwrap();
+        set_side(&s, hidden, Side::B, SideStatus::Done, Some("hidden b")).unwrap();
+        let r = write_all(&s, ExportFormat::Markdown, out.path()).unwrap();
+        assert_eq!(names(&r.folder).len(), 1);
+
+        // A voted one: the file appears (and the page count is still pages).
+        let id = create_session(
+            &s,
+            "Why is the sky blue?",
+            (1, "Zebra-9B"),
+            (2, "Quokka-4B"),
+        )
+        .unwrap();
+        set_side(&s, id, Side::A, SideStatus::Done, Some("Light scatters.")).unwrap();
+        set_side(&s, id, Side::B, SideStatus::Done, Some("Because air.")).unwrap();
+        cast_vote(&s, id, Verdict::Tie).unwrap();
+        for (format, file) in [
+            (ExportFormat::Json, "comparisons.json"),
+            (ExportFormat::Markdown, "comparisons.md"),
+        ] {
+            let r = write_all(&s, format, out.path()).unwrap();
+            assert_eq!(r.count, 1);
+            assert!(names(&r.folder).contains(&file.to_string()));
+            let text = std::fs::read_to_string(PathBuf::from(&r.folder).join(file)).unwrap();
+            for must in [
+                "Why is the sky blue?",
+                "Light scatters.",
+                "Because air.",
+                "Zebra-9B",
+                "Quokka-4B",
+            ] {
+                assert!(text.contains(must), "{file} lacks {must}");
+            }
+            assert!(!text.contains("hidden"), "{file} has an unvoted comparison");
+        }
     }
 
     #[test]
