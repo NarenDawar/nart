@@ -1649,6 +1649,22 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       return null as T;
     case "keep_chatting":
       return keepChatting(args["id"] as number, args["side"] as "a" | "b") as T;
+    case "beta_hardware_report":
+      return `## Nart hardware report
+
+- Nart version: 0.1.0
+- Windows version: Windows 11 Home 26300
+- CPU: AMD Ryzen 7 7730U (16 threads)
+- RAM: 16.0 GB
+- GPU 1: AMD Radeon(TM) Graphics, AMD, 0.5 GB dedicated, 8.0 GB shared, integrated
+- Engine: b12329 (Vulkan)
+- CPU-only remembered: no
+- Speed check: 12.3 tokens per second
+- Last used model: 2.4 GB, Q4_K_M
+- Context: 8192 tokens
+
+Nothing here was sent anywhere. You pasted it yourself.
+` as T;
     default:
       // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
       return Promise.reject(appError("invalid", `Unknown command ${cmd}`));

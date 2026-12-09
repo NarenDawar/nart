@@ -184,6 +184,47 @@ pub fn update_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Resu
     apply_patch(&*state.store()?, &patch)
 }
 
+/// A plain Markdown report of this PC and how the engine is set up, for a beta
+/// tester to paste into a GitHub hardware report.
+#[tauri::command]
+#[specta::specta]
+pub async fn beta_hardware_report(state: State<'_, AppState>) -> Result<String> {
+    let store = state.store()?;
+    let dir = state.models_dir()?;
+    let hw = tauri::async_runtime::spawn_blocking(move || crate::hardware::detect(&dir))
+        .await
+        .map_err(|e| AppError::Io(e.to_string()))?;
+    let cpu_only = engine_cpu_only(&store);
+    let calibration = settings::get::<crate::engine::calibrate::Calibration>(
+        &store,
+        crate::commands::first_run::CALIBRATION,
+    )?;
+    let last = crate::store::models::list_installed(&store)?
+        .into_iter()
+        .filter(|m| m.last_used.is_some())
+        .max_by_key(|m| m.last_used);
+    let (last_size, last_quant) = match &last {
+        Some(m) => (
+            Some(u64::try_from(m.size_bytes).unwrap_or(0)),
+            m.quant.clone(),
+        ),
+        None => (None, None),
+    };
+    let input = crate::hardware::report::ReportInput {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        os: sysinfo::System::long_os_version().unwrap_or_else(|| "unknown".into()),
+        hw,
+        engine_build: crate::hardware::report::engine_build(),
+        engine_kind: if cpu_only { "CPU" } else { "Vulkan" },
+        cpu_only_remembered: cpu_only,
+        calibration_tokens_per_sec: calibration.map(|c| c.tokens_per_sec),
+        last_model_size_bytes: last_size,
+        last_model_quant: last_quant,
+        context_tokens: context_override(&store),
+    };
+    Ok(crate::hardware::report::render(&input))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,6 +4,7 @@ import type { ReadingWidth, TextSize, ThemeChoice } from "../../ipc/bindings";
 import { Library } from "../library/Library";
 import { Presets } from "../presets/Presets";
 import { RemoteSettings } from "../remote/RemoteSettings";
+import { About } from "./About";
 import { DataControls } from "./DataControls";
 import { PassphraseControls } from "./PassphraseControls";
 import { NetworkLog } from "./NetworkLog";
@@ -358,6 +359,8 @@ export function Settings({
           )}
           <RemoteSettings />
         </section>
+
+        <About />
       </div>
     </div>
   );
