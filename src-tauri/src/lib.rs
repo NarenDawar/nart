@@ -12,6 +12,7 @@ pub mod library;
 pub mod logging;
 pub mod net;
 pub mod store;
+pub mod updater;
 
 use chat::attachments::PendingAttachments;
 use chat::service::{ActiveStreams, ChatStream};
@@ -85,6 +86,10 @@ pub struct AppState {
     pub calibration: commands::first_run::TokenSlot,
     /// Wrong passphrases since launch; each one lengthens the wait.
     pub unlock_failures: std::sync::atomic::AtomicU32,
+    /// The newest update found by a check, until it is installed.
+    pub update: Mutex<Option<updater::Manifest>>,
+    /// Set while an update downloads and its installer starts.
+    pub update_installing: std::sync::atomic::AtomicBool,
 }
 
 impl Default for AppState {
@@ -106,6 +111,8 @@ impl Default for AppState {
             download: Mutex::default(),
             calibration: Default::default(),
             unlock_failures: Default::default(),
+            update: Mutex::default(),
+            update_installing: Default::default(),
         }
     }
 }
@@ -246,7 +253,7 @@ impl AppState {
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use commands::{
         chat, compare, conversations, first_run, library, passphrase, presets, privacy, remote,
-        settings,
+        settings, updates,
     };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
@@ -307,6 +314,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::get_settings,
             settings::update_settings,
             settings::beta_hardware_report,
+            updates::check_for_update,
+            updates::available_update,
+            updates::install_update,
             privacy::network_log,
             privacy::net_activity_now,
             privacy::export_conversation,
@@ -322,7 +332,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ChatStream,
             crate::compare::run::CompareStream,
             SetupDownload,
-            privacy::NetActivityEvent
+            privacy::NetActivityEvent,
+            updates::UpdateProgress
         ])
         .dangerously_cast_bigints_to_number()
         // Every exported type is only ever sent from Rust, so one shape each.
@@ -397,6 +408,7 @@ pub fn run() {
             commands::privacy::ensure_net_forwarder(app.handle(), &state);
             #[cfg(debug_assertions)]
             dev::start_dev_model(app.handle());
+            commands::updates::start_launch_check(app.handle().clone());
             // A model is already installed: load it now, in the background.
             if !state.dev_model.load(std::sync::atomic::Ordering::SeqCst)
                 && commands::first_run::status(&state).kind

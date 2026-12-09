@@ -211,6 +211,20 @@ export const commands = {
 	 *  tester to paste into a GitHub hardware report.
 	 */
 	betaHardwareReport: (options?: InvokeOptions) => __TAURI_INVOKE<string>("beta_hardware_report", undefined, options),
+	/**
+	 *  "Check now": one check, whether or not automatic checks are on. It shows
+	 *  in the network log like every request.
+	 */
+	checkForUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateView | null>("check_for_update", undefined, options),
+	/**  The update the last check found, if any. */
+	availableUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateView | null>("available_update", undefined, options),
+	/**
+	 *  "Install and restart": downloads the update found by the last check,
+	 *  checks its signature, starts the installer and closes the app (the exit
+	 *  hook stops the engine first). Refused while anything is being written or
+	 *  downloaded, both before the download and again just before closing.
+	 */
+	installUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_update", undefined, options),
 	/**  Requests the app has made, newest first. */
 	networkLog: (limit: number, options?: InvokeOptions) => __TAURI_INVOKE<NetLogEntry[]>("network_log", { limit }, options),
 	/**
@@ -256,6 +270,7 @@ export const events = {
 	compareStream: makeEvent<CompareStream, CompareStream>("compare://stream"),
 	netActivity: makeEvent<NetActivityEvent, NetActivityEvent>("net://activity"),
 	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
+	updateProgress: makeEvent<UpdateProgress, UpdateProgress>("update://progress"),
 };
 
 /* Types */
@@ -876,6 +891,19 @@ export type ThreadMessage = {
 	 *  as a quiet line from this data, not from `message.content`.
 	 */
 	marker: SwitchMarker | null,
+};
+
+/**  The `update://progress` event, while the installer downloads. */
+export type UpdateProgress = {
+	downloaded: number,
+	total: number | null,
+};
+
+/**  An update, as the window shows it. */
+export type UpdateView = {
+	version: string,
+	notes: string,
+	date: string | null,
 };
 
 /**  The reader's choice once both answers are in. */

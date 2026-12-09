@@ -24,6 +24,8 @@ pub enum Purpose {
     ModelDownload,
     HuggingFaceSearch,
     UpdateCheck,
+    /// Downloading an update's installer, after the person chose to install it.
+    UpdateDownload,
     /// Every request to a remote engine (props, tokenize, chat).
     RemoteEngine,
 }
@@ -35,6 +37,7 @@ impl Purpose {
             Purpose::ModelDownload => "model download",
             Purpose::HuggingFaceSearch => "Hugging Face search",
             Purpose::UpdateCheck => "update check",
+            Purpose::UpdateDownload => "update download",
             Purpose::RemoteEngine => "Remote engine",
         }
     }
