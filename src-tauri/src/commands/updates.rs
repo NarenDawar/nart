@@ -1,9 +1,9 @@
 //! Update commands: check, show what was found, install. The logic lives in
 //! `crate::updater`; these unwrap app state and keep one install at a time.
 
-use crate::AppState;
 use crate::error::{AppError, Result};
 use crate::updater::{self, UpdateView};
+use crate::{AppState, commands};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -58,11 +58,13 @@ pub fn available_update(state: State<'_, AppState>) -> Option<UpdateView> {
         .map(UpdateView::from)
 }
 
-/// Clears `update_installing` when an install attempt ends without exiting.
+/// Clears `update_installing` and the streams' closing flag when an install
+/// attempt ends without exiting.
 struct InstallingFlag<'a>(&'a AppState);
 
 impl Drop for InstallingFlag<'_> {
     fn drop(&mut self) {
+        self.0.active_streams.set_closing(false);
         self.0.update_installing.store(false, Ordering::SeqCst);
     }
 }
@@ -110,8 +112,21 @@ pub async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Resul
         },
     )
     .await?;
+    // From here no reply, comparison or delete can start; one that started
+    // during the download is caught by the check after it.
+    state.active_streams.set_closing(true);
     updater::ensure_idle(&state.active_streams, model_downloading(&state))?;
-    updater::start_installer(&installer)?;
+    // Stop the engine before the installer replaces its files.
+    let handle = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        crate::shutdown_engine(&handle.state::<AppState>());
+    })
+    .await;
+    if let Err(e) = updater::start_installer(&installer) {
+        // Nothing was installed: bring the engine back for the next reply.
+        commands::first_run::start_engine(app.clone(), None);
+        return Err(e);
+    }
     crate::log_info!("starting the installer for {}", m.version);
     app.exit(0);
     Ok(())
@@ -124,7 +139,7 @@ pub fn start_launch_check(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         if let Ok(dir) = state.data_dir() {
-            updater::clear_downloads(dir);
+            updater::clear_downloads(dir).await;
         }
         tokio::time::sleep(LAUNCH_DELAY).await;
         let Ok(store) = state.store() else {

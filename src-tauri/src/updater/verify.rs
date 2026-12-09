@@ -111,6 +111,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn signature_without_a_version_is_refused() {
+        // Good signature from its own key, but no `version:` in the comment.
+        refused(check(
+            PAYLOAD,
+            include_str!("../../tests/fixtures/updater/payload.no-version.sig"),
+            include_str!("../../tests/fixtures/updater/legacy.key.pub"),
+            &signed_version_of_fixture(),
+        ));
+    }
+
+    #[test]
     fn missing_key_or_garbage_is_refused() {
         refused(check(PAYLOAD, SIG, "", &signed_version_of_fixture()));
         refused(check(

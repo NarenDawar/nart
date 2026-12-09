@@ -194,7 +194,13 @@ pub struct ActiveStreams {
     /// Set while delete all data runs: no new reply may start, and a reply
     /// that finishes meanwhile does not touch the database again.
     deleting: AtomicBool,
+    /// Set just before an update's installer starts and closes the app: no
+    /// new reply, comparison or delete may start.
+    closing: AtomicBool,
 }
+
+/// Refusal while an update's installer is about to close the app.
+pub const MSG_CLOSING: &str = "Nart is installing an update and will open again in a moment.";
 
 /// Held while delete all data runs; sending is refused until it drops.
 pub struct DeleteGuard {
@@ -215,6 +221,9 @@ impl ActiveStreams {
     /// Starts a delete: from now on no reply can start. `None` when one is
     /// already under way.
     pub fn begin_delete(self: &Arc<Self>) -> Option<DeleteGuard> {
+        if self.is_closing() {
+            return None;
+        }
         (!self.deleting.swap(true, Ordering::SeqCst)).then(|| DeleteGuard {
             streams: self.clone(),
         })
@@ -224,12 +233,27 @@ impl ActiveStreams {
         self.deleting.load(Ordering::SeqCst)
     }
 
+    /// From now on no reply, comparison or delete may start (an update is
+    /// about to close the app). Taken under the slot lock, so a reply that
+    /// reserved just before is still seen by `active_conversations`.
+    pub fn set_closing(&self, closing: bool) {
+        let _map = self.lock();
+        self.closing.store(closing, Ordering::SeqCst);
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
     /// Claims `c` for one reply. `AppError::Busy` if a reply is already
     /// being prepared or written there. The claim ends when the guard drops.
     pub(crate) fn reserve(self: &Arc<Self>, c: ConversationId) -> Result<StreamGuard> {
         let mut map = self.lock();
         if self.is_deleting() {
             return Err(AppError::Invalid(MSG_DELETING.into()));
+        }
+        if self.is_closing() {
+            return Err(AppError::Invalid(MSG_CLOSING.into()));
         }
         if map.contains_key(&c) {
             return Err(AppError::Busy);

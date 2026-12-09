@@ -31,8 +31,10 @@ pub const MANIFEST_URL: &str =
 
 /// A manifest is a few hundred bytes; anything far bigger is not one.
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
-/// The installer is about 25 MB; refuse to write more than this.
-const MAX_INSTALLER_BYTES: u64 = 300 * 1024 * 1024;
+/// The installer is about 25 MB; refuse to hold more than this.
+const MAX_INSTALLER_BYTES: u64 = 150 * 1024 * 1024;
+/// Progress goes to the window at most this often.
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 /// Automatic checks happen at most once a day.
 pub const CHECK_EVERY_SECS: i64 = 24 * 60 * 60;
 /// Settings key: Unix seconds of the last finished check.
@@ -104,7 +106,8 @@ pub fn should_check_on_launch(store: &Store, now_secs: i64) -> Result<bool> {
         return Ok(false);
     }
     let last = settings::get::<i64>(store, LAST_CHECK)?;
-    Ok(last.is_none_or(|t| now_secs - t > CHECK_EVERY_SECS))
+    // A clock that went backwards also checks, rather than waiting it out.
+    Ok(last.is_none_or(|t| now_secs - t > CHECK_EVERY_SECS || now_secs < t))
 }
 
 pub fn record_check(store: &Store, now_secs: i64) -> Result<()> {
@@ -154,10 +157,9 @@ async fn download_into(
     pubkey_b64: &str,
     progress: impl Fn(u64, Option<u64>) + Send,
 ) -> Result<PathBuf> {
-    // Start clean: an earlier attempt may have left a partial file.
+    // Start clean: an earlier attempt may have left files.
     let _ = tokio::fs::remove_dir_all(folder).await;
     tokio::fs::create_dir_all(folder).await?;
-    let part = folder.join("Nart-setup.exe.part");
     let done = folder.join(format!("Nart-{}-setup.exe", m.version));
 
     let (resp, _guard) = door
@@ -165,44 +167,65 @@ async fn download_into(
         .await?;
     let host = m.url.host_str().unwrap_or("unknown").to_string();
     if !resp.status().is_success() {
-        crate::log_error!("update download from {host} answered {}", resp.status());
+        crate::log_error!("update download answered {}", resp.status());
         return Err(AppError::Network(format!(
-            "{host} answered with an error ({}). Try again in a little while.",
+            "The update download failed ({}). Try again in a little while.",
             resp.status()
         )));
     }
     let total = resp.content_length();
     if total.is_some_and(|n| n > MAX_INSTALLER_BYTES) {
+        crate::log_error!("update installer announced {total:?} bytes; refused");
         return Err(AppError::Failed(MSG_BAD_UPDATE.into()));
     }
-    let mut file = tokio::fs::File::create(&part).await?;
-    let mut written: u64 = 0;
+    // Kept in memory (about 25 MB): the bytes that are checked are the bytes
+    // written and run, with no window for the file to change in between.
+    let mut bytes: Vec<u8> =
+        Vec::with_capacity(total.unwrap_or(0).min(MAX_INSTALLER_BYTES) as usize);
+    let mut last_report = std::time::Instant::now();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| {
             crate::log_error!("update download from {host} dropped: {}", e.without_url());
-            AppError::Network(format!(
-                "The connection to {host} dropped. Check the internet connection and try again."
-            ))
+            AppError::Network(
+                "The connection dropped while downloading the update. Check the internet connection and try again.".into(),
+            )
         })?;
-        written += chunk.len() as u64;
-        if written > MAX_INSTALLER_BYTES {
+        if (bytes.len() + chunk.len()) as u64 > MAX_INSTALLER_BYTES {
+            crate::log_error!("update installer passed {MAX_INSTALLER_BYTES} bytes; refused");
             return Err(AppError::Failed(MSG_BAD_UPDATE.into()));
         }
-        file.write_all(&chunk).await?;
-        progress(written, total);
+        bytes.extend_from_slice(&chunk);
+        if last_report.elapsed() >= PROGRESS_EVERY {
+            last_report = std::time::Instant::now();
+            progress(bytes.len() as u64, total);
+        }
     }
-    file.flush().await?;
-    drop(file);
+    progress(bytes.len() as u64, total);
 
-    let bytes = tokio::fs::read(&part).await?;
-    verify::check(&bytes, &m.signature, pubkey_b64, &m.version)?;
-    tokio::fs::rename(&part, &done).await?;
+    let (signature, pubkey, version) = (
+        m.signature.clone(),
+        pubkey_b64.to_string(),
+        m.version.clone(),
+    );
+    let bytes = tokio::task::spawn_blocking(move || {
+        verify::check(&bytes, &signature, &pubkey, &version).map(|()| bytes)
+    })
+    .await
+    .map_err(|e| AppError::Io(e.to_string()))??;
+    let mut file = tokio::fs::File::create(&done).await?;
+    file.write_all(&bytes).await?;
+    file.flush().await?;
     Ok(done)
 }
 
-/// Starts the verified installer with `NSIS_ARGS`. The caller then exits the
-/// app (its exit hook stops the engine), and the installer starts it again.
+/// Starts the verified installer with `NSIS_ARGS`; the caller stops the
+/// engine first and exits the app after, and the installer starts it again.
+///
+/// A plain spawn, not `ShellExecuteW` like `tauri-plugin-updater`: the
+/// installer is per-user (`bundle.windows.nsis.installMode: "currentUser"`
+/// in tauri.conf.json, pinned by `installer_is_per_user`), so it never asks
+/// for elevation. A per-machine installer would fail here with error 740.
 pub fn start_installer(installer: &Path) -> Result<()> {
     std::process::Command::new(installer)
         .args(NSIS_ARGS)
@@ -216,10 +239,10 @@ pub fn start_installer(installer: &Path) -> Result<()> {
 
 /// Removes installers left from an earlier update. Run at launch: by then
 /// the installer that needed them has finished.
-pub fn clear_downloads(data_dir: &Path) {
+pub async fn clear_downloads(data_dir: &Path) {
     let dir = data_dir.join(UPDATES_DIR);
-    if dir.exists()
-        && let Err(e) = std::fs::remove_dir_all(&dir)
+    if tokio::fs::try_exists(&dir).await.unwrap_or(false)
+        && let Err(e) = tokio::fs::remove_dir_all(&dir).await
     {
         crate::log_error!("could not remove old update files: {e}");
     }
@@ -424,6 +447,61 @@ mod tests {
         drop(compare);
         let e = ensure_idle(&streams, true).unwrap_err();
         assert!(matches!(e, AppError::Invalid(ref m) if m == MSG_DOWNLOADING));
+        let deleting = streams.begin_delete().unwrap();
+        assert!(ensure_idle(&streams, false).is_err());
+        drop(deleting);
+    }
+
+    #[test]
+    fn closing_refuses_new_replies_and_deletes() {
+        let streams = Arc::new(ActiveStreams::default());
+        streams.set_closing(true);
+        let Err(e) = streams.reserve(crate::store::conversations::ConversationId(3)) else {
+            panic!("a reply started while closing");
+        };
+        assert!(matches!(e, AppError::Invalid(ref m) if m == crate::chat::service::MSG_CLOSING));
+        assert!(streams.begin_delete().is_none());
+        streams.set_closing(false);
+        assert!(
+            streams
+                .reserve(crate::store::conversations::ConversationId(3))
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn shipped_key_refuses_until_the_owner_sets_it() {
+        if !key::UPDATE_PUBKEY.is_empty() {
+            return; // The real key is in: covered by the release check.
+        }
+        let (d, _store, door) = door();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/setup.exe");
+                then.status(200).body(PAYLOAD);
+            })
+            .await;
+        let e = download(
+            &door,
+            &local_manifest(&server),
+            d.path(),
+            key::UPDATE_PUBKEY,
+            |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(e, AppError::Failed(ref m) if m == MSG_BAD_UPDATE));
+    }
+
+    #[test]
+    fn installer_is_per_user() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["bundle"]["windows"]["nsis"]["installMode"], "currentUser",
+            "start_installer spawns without elevation; see its comment"
+        );
     }
 
     #[test]
@@ -443,15 +521,20 @@ mod tests {
         assert!(!should_check_on_launch(&store, now).unwrap(), "an hour ago");
         record_check(&store, now - 25 * 3600).unwrap();
         assert!(should_check_on_launch(&store, now).unwrap(), "25 hours ago");
+        record_check(&store, now + 3600).unwrap();
+        assert!(
+            should_check_on_launch(&store, now).unwrap(),
+            "clock went back"
+        );
     }
 
-    #[test]
-    fn clear_downloads_removes_old_installers() {
+    #[tokio::test]
+    async fn clear_downloads_removes_old_installers() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join(UPDATES_DIR).join("0.2.0");
         std::fs::create_dir_all(&f).unwrap();
         std::fs::write(f.join("Nart-0.2.0-setup.exe"), b"x").unwrap();
-        clear_downloads(d.path());
+        clear_downloads(d.path()).await;
         assert!(!d.path().join(UPDATES_DIR).exists());
     }
 
