@@ -14,7 +14,7 @@ The README openly tells the "built with Claude Code" story. The app itself carri
 ## 2. Audience
 
 - **Primary: newcomers** who have never run a local model. The bar for them: double-click the installer, and two minutes later they're chatting with an AI on their own computer. No account, no terminal, no jargon.
-- **Secondary: power users** who already know Ollama or LM Studio. They should find real depth (sampling controls, Hugging Face search, presets, the leaderboard) without it getting in the newcomer's way.
+- **Secondary: power users** who already know Ollama or LM Studio. They should find real depth (sampling controls, Hugging Face search, presets, blind compare) without it getting in the newcomer's way.
 
 ## 3. Goals, non-goals, anti-goals
 
@@ -94,12 +94,11 @@ Every failure in this path (no disk space, download failed, GPU not supported, a
 
 6.4.1 The fit estimate combines model file size, context size (KV cache), and measured speed from calibration. The exact formula is left to the builder, but it must be checked against real measurements on at least two GPU classes and the CPU-only path.
 
-### 6.5 Personal leaderboard (blind compare)
+### 6.5 Blind compare
 - A "Compare" mode: one prompt goes to two installed models. Answers show as **A** and **B** with the model names hidden until the user votes: A better, B better, tie, or both bad.
 - If both models can't fit in memory together, they run one after the other (unload, load), with a clear "loading the second model" state.
 - Compare is **single-turn**: one prompt, two answers, one vote. It's stored in its own tables, separate from the conversation tree. After voting, a **"Keep chatting with this one"** button turns the prompt and the chosen answer into a normal conversation with that model. (Owner decision.)
-- Ratings build a per-user ranking (Elo or Bradley-Terry, builder's call) shown on a Leaderboard page, with optional category tags on prompts ("writing," "coding," "questions") for per-category rankings.
-- After a few votes, the leaderboard suggests switching the default model when another one keeps winning.
+- **No leaderboard.** The owner dropped the ranking, ratings, prompt categories and default-model suggestion on 2026-12-09. Votes are still stored: they drive the name reveal, "Keep chatting" and the history of past comparisons.
 - All of it is stored locally and can be exported.
 
 ### 6.6 Privacy users can check
@@ -180,7 +179,7 @@ Code blocks use `--code-*` tokens (shiki css-variables theme) built from the pal
 - `store`: SQLCipher database, migrations, key management, export, secure delete.
 - `net`: the single outbound HTTP client and network log.
 - `chat`: conversation tree, prompt assembly from a branch path, condense logic, title generation.
-- `compare`: blind compare sessions, rating math, leaderboard.
+- `compare`: blind compare sessions and the run service.
 - `settings`, `updater`.
 Command handlers stay thin and delegate to these modules, so the logic is testable without Tauri.
 
@@ -192,7 +191,7 @@ Ship the Vulkan build of llama.cpp on Windows (NVIDIA, AMD, Intel) plus a CPU fa
 - `messages` (id, conversation_id, parent_id, role, content, created, model_id, token_count, is_condensed_note, condenses_range) as a tree via `parent_id`; the active branch is a path from the root.
 - `attachments` (id, message_id, filename, extracted_text, byte_size)
 - `models` (id, source, repo, file, quant, size, license, path, installed_at, last_used)
-- `presets`, `compare_sessions`, `compare_votes`, `ratings`, `network_log`, `settings`
+- `presets`, `compare_sessions`, `compare_votes`, `network_log`, `settings`
 Schema changes go through numbered migrations with tests.
 
 ### 8.5 Repository layout and quality
@@ -209,7 +208,7 @@ Schema changes go through numbered migrations with tests.
 - **Updates:** signed manifests on GitHub Releases (6.7).
 - **README:** what it is, screenshots/GIF, install, privacy explained plainly, the "built with Claude Code" story, architecture link, contributing.
 - **Landing page:** a single static page (GitHub Pages) in the Moss identity, with a download button that detects the OS. Designed with `impeccable` in Persuade mode.
-- **Docs:** a short user guide (models, memory, privacy, presets, leaderboard) and contributor docs.
+- **Docs:** a short user guide (models, memory, privacy, presets, compare) and contributor docs.
 
 ## 10. Roadmap after v1.0
 - **v1.1–1.x:** macOS build; slash commands and prompt templates with variables; MCP tools with grammar-constrained calls; draft-then-check for harder questions; full branch tree view; global quick-ask hotkey; image input for vision models; custom themes; offline installer with a bundled small model; Ollama as an optional backend.
@@ -220,7 +219,7 @@ Schema changes go through numbered migrations with tests.
 - The logo is designed in a brand step: a simple mark that works at 16 px (taskbar, tray) and as the app icon, in the Moss palette, and not a leaf cliché unless it earns its place. Deliverables: SVG source, Windows `.ico`, macOS `.icns`, favicon, social preview image.
 
 ## 12. Calls made during review (builder's calls, owner may override)
-- **Milestone order:** core path first (first run, chat, honest memory, privacy and storage), then library and Hugging Face search, then compare and leaderboard, then updater, signing, brand, landing page and docs. Each milestone ends in a build that works end to end.
+- **Milestone order:** core path first (first run, chat, honest memory, privacy and storage), then library and Hugging Face search, then blind compare, then updater, signing, brand, landing page and docs. Each milestone ends in a build that works end to end.
 - **Stable internal identity:** the app uses a neutral internal identifier from day one (bundle id, data folder, credential-store entry name, updater endpoint path) that never changes when the public name does. Renaming the product then only touches display strings, icons and the repo name, with no data migration or orphaned encrypted data.
 - **Release keys:** the Tauri updater private key lives as a GitHub Actions secret, with an offline backup in the owner's password manager. Losing it breaks updates for existing installs, so the plan includes a backup step. Code-signing account setup (identity verification) is an owner task, started well before launch and run in parallel with the build; it's not on the critical path for development.
 - **Development hardware:** the owner's PC is a Ryzen 7 7730U laptop with integrated AMD Radeon graphics (shared memory) and 16 GB of RAM. That's a good stand-in for the typical newcomer laptop, so it's the primary test machine for the first run, the default-model threshold and the CPU/iGPU path. The owner has no other hardware (owner answer). Discrete-GPU (NVIDIA, AMD) validation of the fit estimates and the CUDA/Vulkan builds, plus all macOS testing for v1.1, therefore goes through a **volunteer beta** before public launch: a pre-release build with a built-in "copy hardware report" button whose output testers paste into a GitHub issue template. Nothing is sent automatically. Until then, fit estimates for discrete GPUs are marked as estimates in the code and tested against published llama.cpp benchmark numbers.
