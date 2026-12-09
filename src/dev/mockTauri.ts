@@ -1614,6 +1614,41 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     case "delete_conversation":
       pages = pages.filter((x) => x.id !== args["conversationId"]);
       return null as T;
+    case "start_compare":
+      return startCompare(
+        String(args["prompt"]),
+        args["modelOne"] as number,
+        args["modelTwo"] as number,
+      ) as T;
+    case "stop_compare":
+      if (compareRunning !== null) compareStop = true;
+      return undefined as T;
+    case "retry_compare": {
+      const c = compares.find((x) => x.id === args["id"]);
+      if (!c) return presetError("That item no longer exists.");
+      if (compareRunning !== null) return presetError("A comparison is already running.");
+      if (c.reveal !== null) return presetError("This comparison already has a vote.");
+      runCompare(c);
+      return null as T;
+    }
+    case "get_compare": {
+      const c = compares.find((x) => x.id === args["id"]);
+      if (!c) return presetError("That item no longer exists.");
+      return clone(compareView(c)) as T;
+    }
+    case "list_compares":
+      return clone(
+        [...compares].sort((x, y) => y.createdAt - x.createdAt).map(compareSummary),
+      ) as T;
+    case "vote_compare":
+      return voteCompare(args["id"] as number, args["verdict"] as Verdict) as T;
+    case "delete_compare":
+      if (compareRunning !== null)
+        return presetError("A comparison is running. Wait for it to finish, then try again.");
+      compares = compares.filter((x) => x.id !== args["id"]);
+      return null as T;
+    case "keep_chatting":
+      return keepChatting(args["id"] as number, args["side"] as "a" | "b") as T;
     default:
       // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
       return Promise.reject(appError("invalid", `Unknown command ${cmd}`));
