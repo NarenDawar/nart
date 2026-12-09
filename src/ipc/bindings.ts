@@ -206,6 +206,11 @@ export const commands = {
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<SettingsView>("get_settings", undefined, options),
 	/**  Saves the changed settings and returns all of them as saved. */
 	updateSettings: (patch: SettingsPatch, options?: InvokeOptions) => __TAURI_INVOKE<SettingsView>("update_settings", { patch }, options),
+	/**
+	 *  A plain Markdown report of this PC and how the engine is set up, for a beta
+	 *  tester to paste into a GitHub hardware report.
+	 */
+	betaHardwareReport: (options?: InvokeOptions) => __TAURI_INVOKE<string>("beta_hardware_report", undefined, options),
 	/**  Requests the app has made, newest first. */
 	networkLog: (limit: number, options?: InvokeOptions) => __TAURI_INVOKE<NetLogEntry[]>("network_log", { limit }, options),
 	/**
