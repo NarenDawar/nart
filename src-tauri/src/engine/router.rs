@@ -17,6 +17,11 @@
 //!   holds it: such a switch is refused with plain words. A page whose slot
 //!   is held but that has not taken the engine yet (it waits for `switch`)
 //!   does not block a switch; it is served after it, by the same rules.
+//! - A blind comparison is one more user of the same rules: it holds the
+//!   slot `COMPARE_SLOT` and takes the engine through `engine_for_model`,
+//!   which goes through the same `ensure`. So it never stops a model a page
+//!   is writing with, a page never stops the model it is writing with, and
+//!   it may switch models between its own sides.
 //! - `loaded` (a plain mutex) is only held for short reads and swaps, never
 //!   across an await, so the status line and `AppState::engine` never wait
 //!   for a load.
@@ -39,7 +44,7 @@
 //!   (`use_local_for_page`) after it dropped.
 
 use crate::catalog::{self, Catalog};
-use crate::chat::service::ActiveStreams;
+use crate::chat::service::{ActiveStreams, COMPARE_SLOT};
 use crate::commands::first_run::{EnginePhase, EngineSlot};
 use crate::engine::remote::{self as remote_engine, RemoteEngine};
 use crate::engine::{ChatMessage, ChatRequest, Engine, EngineSource, StreamEvent};
@@ -321,6 +326,12 @@ fn resolve(store: &Store, catalog: &Catalog, page: Option<ConversationId>) -> Re
             }
         },
     };
+    resolve_installed(store, catalog, id)
+}
+
+/// Installed model `id` if its file is there, else why it cannot be used
+/// (never `Target::Remote`).
+fn resolve_installed(store: &Store, catalog: &Catalog, id: i64) -> Result<Target> {
     match models::get(store, id) {
         Ok(row) => {
             let name = library::model_name(catalog, &row);
@@ -650,11 +661,57 @@ impl EngineRouter {
                 return Err(AppError::EngineUnavailable(msg_unavailable(&model)));
             }
         };
+        let ctx_request = crate::commands::settings::context_request(store, page);
+        self.serve_local(store, &catalog, &row, name, ctx_request, user)
+            .await
+    }
+
+    /// The engine for installed model `model_id`, for a blind comparison
+    /// that holds stream slot `slot` (`chat::service::COMPARE_SLOT`); call it
+    /// only while holding that slot. Local models only: it never uses the
+    /// remote engine. The context size is the one a new page would get. A
+    /// missing row or file is refused with "This page's model (<name>) isn't
+    /// available." and no other model stands in.
+    ///
+    /// It shares `ensure` with pages, so the same rule holds both ways: a
+    /// switch is refused (`MSG_SWITCH_BUSY`) while any other slot writes with
+    /// the loaded engine, and `slot` itself never blocks its own switch
+    /// between sides. (A debug build's pinned dev model answers here too,
+    /// as it answers every local page.)
+    pub async fn engine_for_model(
+        &self,
+        store: &Store,
+        model_id: i64,
+        slot: ConversationId,
+    ) -> Result<Arc<dyn Engine>> {
+        let catalog = catalog::load();
+        let (row, name) = match resolve_installed(store, &catalog, model_id)? {
+            Target::Local { row, name } => (row, name),
+            Target::Unavailable { name } | Target::Remote { model: name, .. } => {
+                return Err(AppError::EngineUnavailable(msg_unavailable(&name)));
+            }
+        };
+        let ctx_request = crate::commands::settings::context_request(store, None);
+        self.serve_local(store, &catalog, &row, name, ctx_request, Some(slot))
+            .await
+    }
+
+    /// Loads (or reuses) local model `row` at `ctx_request` through `ensure`
+    /// and returns its engine. `user`: the slot the caller holds, if any.
+    async fn serve_local(
+        &self,
+        store: &Store,
+        catalog: &Catalog,
+        row: &InstalledModel,
+        name: String,
+        ctx_request: Option<u32>,
+        user: Option<ConversationId>,
+    ) -> Result<Arc<dyn Engine>> {
         let key = LoadKey {
             model_id: row.id,
-            ctx_request: crate::commands::settings::context_request(store, page),
+            ctx_request,
         };
-        let l = self.ensure(store, &catalog, key, &row, name, user).await?;
+        let l = self.ensure(store, catalog, key, row, name, user).await?;
         Ok(l.running.engine())
     }
 
@@ -1117,11 +1174,13 @@ pub fn use_local_for_page(
     )
 }
 
-/// Whether a page that uses the remote engine is writing a reply now.
+/// Whether a page that uses the remote engine is writing a reply now. A
+/// comparison (`COMPARE_SLOT`) only uses local models, and is not a page.
 pub fn remote_reply_in_flight(store: &Store, streams: &ActiveStreams) -> bool {
     streams
         .active_conversations()
         .into_iter()
+        .filter(|c| *c != COMPARE_SLOT)
         .any(|c| page_is_remote(store, Some(c)).unwrap_or(false))
 }
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::catalog::CatalogModel;
-use crate::chat::service::{self, ChatStream, PreparedReply};
+use crate::chat::service::{self, COMPARE_SLOT, ChatStream, PreparedReply};
 use crate::engine::FakeEngine;
 use crate::store::conversations::{
     EngineChoice, MessageId, create_conversation, get_conversation, get_message,
@@ -851,6 +851,145 @@ async fn a_slotless_caller_never_stops_the_pages_own_reply() {
     // ...and a new page (no page yet) too.
     r.router.engine_for_unslotted(&r.store, None).await.unwrap();
     assert_eq!(r.launcher.models(), vec![r.x, r.y, r.x]);
+}
+
+// ----------------------------------------------------------- compare
+
+impl Rig {
+    async fn compare_engine(&self, model: i64) -> Result<Arc<dyn Engine>> {
+        self.router
+            .engine_for_model(&self.store, model, COMPARE_SLOT)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn compare_never_unloads_a_model_a_page_is_writing_with() {
+    let r = rig();
+    let page = r.page(r.x);
+    // The page is writing a reply with x.
+    let _writing = r.streams.reserve(page).unwrap();
+    let e = r.engine(page).await.unwrap();
+    let _compare = r.streams.reserve(COMPARE_SLOT).unwrap();
+
+    let err = r.compare_engine(r.y).await.err().unwrap();
+    assert!(matches!(&err, AppError::Invalid(_)));
+    assert_eq!(plain(err), MSG_SWITCH_BUSY);
+    // The page's engine is untouched.
+    assert_eq!(r.launcher.models(), vec![r.x]);
+    assert_eq!(r.launcher.running(0).stops(), 0);
+    assert_eq!(r.router.loaded_model(), Some(r.x));
+    assert!(Arc::ptr_eq(&r.engine(page).await.unwrap(), &e));
+    // The model the page uses is shared, not reloaded.
+    assert!(Arc::ptr_eq(&r.compare_engine(r.x).await.unwrap(), &e));
+    assert_eq!(r.launcher.models(), vec![r.x]);
+}
+
+#[tokio::test]
+async fn a_page_never_unloads_the_model_a_comparison_is_writing_with() {
+    let r = rig();
+    let _compare = r.streams.reserve(COMPARE_SLOT).unwrap();
+    r.compare_engine(r.y).await.unwrap();
+    assert_eq!(r.router.loaded_model(), Some(r.y));
+
+    let page = r.page(r.x);
+    let err = r.engine(page).await.err().unwrap();
+    assert_eq!(plain(err), MSG_SWITCH_BUSY);
+    // Without the page's slot too (attaching a file, measuring room).
+    let err = r
+        .router
+        .engine_for_unslotted(&r.store, Some(page))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(plain(err), MSG_SWITCH_BUSY);
+    // A send on the page is refused before anything is written.
+    assert!(
+        service::send_message(
+            &r.store,
+            &r.engines(),
+            &r.streams,
+            Some(page),
+            None,
+            "hi",
+            &[]
+        )
+        .await
+        .is_err()
+    );
+    assert!(!r.streams.is_active(page));
+    // An unload (delete a model, move the folder) is refused too.
+    let busy = r
+        .router
+        .while_unloaded(None, MSG_UNLOAD_BUSY, || Ok(()))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(plain(busy), MSG_UNLOAD_BUSY);
+    assert_eq!(r.launcher.models(), vec![r.y]);
+    assert_eq!(r.launcher.running(0).stops(), 0);
+
+    // Once the comparison ends, the page loads its model.
+    drop(_compare);
+    r.engine(page).await.unwrap();
+    assert_eq!(r.launcher.models(), vec![r.y, r.x]);
+}
+
+#[tokio::test]
+async fn compare_switches_models_between_its_own_sides() {
+    let r = rig();
+    let _compare = r.streams.reserve(COMPARE_SLOT).unwrap();
+    let a = r.compare_engine(r.x).await.unwrap();
+    let b = r.compare_engine(r.y).await.unwrap();
+    assert!(!Arc::ptr_eq(&a, &b));
+    assert_eq!(r.launcher.models(), vec![r.x, r.y]);
+    assert_eq!(r.launcher.running(0).stops(), 1);
+    assert_eq!(r.router.loaded_model(), Some(r.y));
+    // The context size is the one a new page would get.
+    let want = crate::commands::settings::context_request(&r.store, None);
+    assert!(r.launcher.launches().iter().all(|k| k.ctx_request == want));
+    // Asking again for the loaded side loads nothing.
+    assert!(Arc::ptr_eq(&r.compare_engine(r.y).await.unwrap(), &b));
+    assert_eq!(r.launcher.launches().len(), 2);
+    // Both sides noted when they were last used.
+    assert!(models::get(&r.store, r.x).unwrap().last_used.is_some());
+    assert!(models::get(&r.store, r.y).unwrap().last_used.is_some());
+}
+
+#[tokio::test]
+async fn engine_for_model_refuses_a_missing_file_plainly() {
+    let r = rig();
+    let _compare = r.streams.reserve(COMPARE_SLOT).unwrap();
+    let y_name = r.name(r.y);
+    std::fs::remove_file(models::get(&r.store, r.y).unwrap().path).unwrap();
+    let err = r.compare_engine(r.y).await.err().unwrap();
+    assert!(matches!(&err, AppError::EngineUnavailable(_)));
+    assert_eq!(plain(err), msg_unavailable(&y_name));
+    // A model that is not installed at all is refused the same way.
+    let err = r.compare_engine(9999).await.err().unwrap();
+    assert!(matches!(&err, AppError::EngineUnavailable(_)));
+    assert_eq!(plain(err), msg_unavailable(UNKNOWN_MODEL_NAME));
+    // Nothing was started, and no other model stood in.
+    assert!(r.launcher.launches().is_empty());
+}
+
+#[tokio::test]
+async fn a_second_comparison_is_busy_and_the_slot_can_be_stopped_by_key() {
+    let r = rig();
+    let guard = r.streams.reserve(COMPARE_SLOT).unwrap();
+    assert!(matches!(
+        r.streams.reserve(COMPARE_SLOT),
+        Err(AppError::Busy)
+    ));
+    // Stopping a page's reply by id never touches the comparison.
+    service::stop_generation(&r.streams, MessageId(1));
+    assert!(!guard.cancel.is_cancelled());
+    // A command with no handle stops it by its slot.
+    assert!(r.streams.stop_slot(COMPARE_SLOT));
+    assert!(guard.cancel.is_cancelled());
+    drop(guard);
+    assert!(!r.streams.stop_slot(COMPARE_SLOT));
+    r.streams.reserve(COMPARE_SLOT).unwrap();
 }
 
 // ------------------------------------------------------------ remote

@@ -2,6 +2,7 @@ pub mod brand;
 pub mod catalog;
 pub mod chat;
 pub mod commands;
+pub mod compare;
 #[cfg(debug_assertions)]
 mod dev;
 pub mod engine;

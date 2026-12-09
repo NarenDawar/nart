@@ -153,7 +153,7 @@ export const commands = {
 	hfDownload: (repo: string, file: string, revision: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("hf_download", { repo, file, revision }, options),
 	/**
 	 *  Deletes an installed model's file. Refused while a page is writing a
-	 *  reply with it, and for the default model. A loaded model is unloaded
+	 *  reply with it, while a comparison runs, and for the default model. A loaded model is unloaded
 	 *  first (Windows will not delete a file that is open); the default model
 	 *  is loaded again afterwards.
 	 */
