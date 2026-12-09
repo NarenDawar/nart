@@ -10,3 +10,5 @@ src/ipc/bindings.ts
 # Machine-read examples; Prettier would rewrite the ` | ` field separator.
 remote/kaggle/connection-code.md
 .pytest_cache/
+# Brand SVGs are generated outlines; the scripts are one-off tools.
+brand/

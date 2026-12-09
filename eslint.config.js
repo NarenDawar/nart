@@ -14,6 +14,8 @@ export default defineConfig(
       ".superpowers/",
       "coverage/",
       "src/ipc/bindings.ts",
+      // One-off brand asset scripts, run outside the app with their own deps.
+      "brand/",
     ],
   },
   js.configs.recommended,
