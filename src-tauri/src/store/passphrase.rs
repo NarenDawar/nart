@@ -161,7 +161,9 @@ pub fn open_at_launch(dir: &Path, keys: &dyn KeySource) -> Result<Launch> {
         Some(Marker::Passphrase { .. }) => {
             // A switch back to the credential store may have stopped after the
             // re-key and before the marker was updated: then the stored key opens it.
-            if let Some(key) = keys.load()?
+            // The credential store may be unavailable: a passphrase notebook
+            // does not need it, so that is not an error here.
+            if let Some(key) = keys.load().ok().flatten()
                 && Store::try_key(&db, &key)?.is_some()
             {
                 crate::log_info!("finishing an interrupted switch to the stored key");
@@ -468,6 +470,36 @@ mod tests {
         // Opens straight away, with no passphrase.
         let s = open(d.path(), &k);
         assert!(has_page(&s));
+    }
+
+    /// A credential store that always fails, as when Windows will not answer.
+    struct BrokenKeys;
+    impl KeySource for BrokenKeys {
+        fn load(&self) -> Result<Option<DbKey>> {
+            Err(AppError::KeyStore("unavailable".into()))
+        }
+        fn store(&self, _: &DbKey) -> Result<()> {
+            Err(AppError::KeyStore("unavailable".into()))
+        }
+        fn delete(&self) -> Result<()> {
+            Err(AppError::KeyStore("unavailable".into()))
+        }
+    }
+
+    #[test]
+    fn a_passphrase_notebook_asks_for_the_passphrase_without_the_credential_store() {
+        let (d, k, s) = notebook();
+        set(&s, d.path(), &k, |_| Ok(()));
+        drop(s);
+        assert!(matches!(
+            open_at_launch(d.path(), &BrokenKeys).unwrap(),
+            Launch::Locked
+        ));
+        // Unlocking still works; only the clean-up of a stale entry is skipped.
+        assert!(matches!(
+            unlock(d.path(), &BrokenKeys, PASS).unwrap(),
+            Unlocked::Opened(_)
+        ));
     }
 
     #[test]
