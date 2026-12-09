@@ -6,13 +6,15 @@
 //! can be tested without Tauri; the commands only unwrap app state.
 //!
 //! Settings keys: `update_checks` (bool, default false), `default_model_id`
-//! (a catalog id), `calibration` (`Calibration`).
+//! (a catalog id, or `installed:<id>` for a model not in the catalog; see
+//! `library::default_installed_id`), `calibration` (`Calibration`).
 
 use crate::catalog::{self, Catalog, CatalogModel, CatalogRole};
-use crate::commands::settings::context_override;
+use crate::commands::settings::{engine_cpu_only, remember_engine_cpu_only};
 use crate::engine::calibrate::{self, Calibration};
 use crate::engine::context::choose_context_size_with;
-use crate::engine::sidecar::{MSG_CPU_ONLY, Supervisor};
+use crate::engine::router::{EngineLauncher, LaunchSpec, Launched};
+use crate::engine::sidecar::{MSG_CPU_ONLY, Supervisor, small_batches_for};
 use crate::error::{AppError, Result};
 use crate::hardware::{self, Recommendation};
 use crate::net::NetDoor;
@@ -49,6 +51,9 @@ pub enum AppStatusKind {
     /// The database exists but the stored key does not unlock it: show the
     /// recovery screen, saying the key does not match.
     WrongKey,
+    /// The notebook is locked with a passphrase: show the unlock screen.
+    /// Nothing else has been opened or started.
+    Locked,
     /// No model is installed yet: show first run.
     NeedsSetup,
     /// A default model is installed (or the dev hook is set): show the chat.
@@ -65,20 +70,13 @@ pub struct AppStatus {
 }
 
 /// The default model, when it is chosen, installed and its file is present.
-pub fn default_model(
-    store: &Store,
-    catalog: &Catalog,
-) -> Result<Option<(CatalogModel, InstalledModel)>> {
-    let Some(id) = settings::get::<String>(store, DEFAULT_MODEL_ID)? else {
-        return Ok(None);
-    };
-    let Some(cm) = catalog.get(&id) else {
-        return Ok(None);
-    };
-    let installed = models::list_installed(store)?
-        .into_iter()
-        .find(|m| m.file == cm.file && Path::new(&m.path).is_file());
-    Ok(installed.map(|m| (cm.clone(), m)))
+/// It may be a catalog model or any installed one (`installed:<id>`, such
+/// as a Hugging Face download).
+pub fn default_model(store: &Store, catalog: &Catalog) -> Result<Option<InstalledModel>> {
+    match crate::library::default_installed_id(store, catalog) {
+        Some(id) => Ok(Some(models::get(store, id)?)),
+        None => Ok(None),
+    }
 }
 
 /// What the app should show now.
@@ -90,6 +88,7 @@ pub fn status(state: &AppState) -> AppStatus {
     match state.open_state() {
         OpenState::KeyMissing => plain(AppStatusKind::KeyMissing),
         OpenState::WrongKey => plain(AppStatusKind::WrongKey),
+        OpenState::Locked => plain(AppStatusKind::Locked),
         // The raw reason is in the log (see `AppState::try_open`), not here.
         OpenState::Failed(_) => AppStatus {
             kind: AppStatusKind::CannotOpen,
@@ -193,7 +192,7 @@ pub fn hardware_view(hw: &hardware::HardwareInfo, catalog: &Catalog) -> Hardware
         alternatives: catalog
             .models
             .iter()
-            .filter(|m| m.id != recommended.id)
+            .filter(|m| m.id != recommended.id && m.role != CatalogRole::Library)
             .map(ModelCard::from)
             .collect(),
         recommendation,
@@ -279,18 +278,42 @@ pub async fn download_model(
     progress: impl Fn(DownloadProgress) + Send,
     cancel: CancellationToken,
 ) -> Result<i64> {
+    download_model_as(
+        store, door, model, models_dir, free_disk, true, progress, cancel,
+    )
+    .await
+}
+
+/// `download_model`, where `make_default` says whether the model becomes the
+/// default. First run makes it the default; the library does not, because
+/// there the person chooses that separately.
+#[allow(clippy::too_many_arguments)]
+pub async fn download_model_as(
+    store: &Store,
+    door: &NetDoor,
+    model: &CatalogModel,
+    models_dir: &Path,
+    free_disk: Option<u64>,
+    make_default: bool,
+    progress: impl Fn(DownloadProgress) + Send,
+    cancel: CancellationToken,
+) -> Result<i64> {
     let dest = models_dir.join(&model.file);
     if let Some(m) = models::list_installed(store)?
         .into_iter()
         .find(|m| m.file == model.file && Path::new(&m.path).is_file())
     {
-        settings::set(store, DEFAULT_MODEL_ID, &model.id)?;
+        if make_default {
+            settings::set(store, DEFAULT_MODEL_ID, &model.id)?;
+        }
         return Ok(m.id);
     }
     check_space(model, &dest, free_disk)?;
     let path = download_file(door, &model.url, &dest, &model.sha256, progress, cancel).await?;
     let id = register(store, model, &path)?;
-    settings::set(store, DEFAULT_MODEL_ID, &model.id)?;
+    if make_default {
+        settings::set(store, DEFAULT_MODEL_ID, &model.id)?;
+    }
     Ok(id)
 }
 
@@ -299,12 +322,13 @@ fn register(store: &Store, model: &CatalogModel, path: &Path) -> Result<i64> {
         store,
         InstalledModel {
             id: 0,
-            source: "catalog".into(),
+            source: model.source().into(),
             repo: model.repo.clone(),
             file: model.file.clone(),
             quant: quant_of(&model.file),
             size_bytes: i64::try_from(model.size_bytes).unwrap_or(i64::MAX),
-            license: Some(model.license.clone()),
+            license: Some(model.license.clone())
+                .filter(|l| !l.eq_ignore_ascii_case(crate::library::hf::UNKNOWN_LICENSE)),
             path: path.to_string_lossy().into_owned(),
             sha256: model.sha256.clone(),
             installed_at: 0,
@@ -315,10 +339,7 @@ fn register(store: &Store, model: &CatalogModel, path: &Path) -> Result<i64> {
 
 /// "Qwen3.5-4B-Q4_K_M.gguf" -> "Q4_K_M".
 fn quant_of(file: &str) -> Option<String> {
-    let stem = file.strip_suffix(".gguf")?;
-    let q = stem.rsplit('-').next()?;
-    (q.starts_with('Q') || q.starts_with("IQ") || q.starts_with('F') || q.starts_with("BF"))
-        .then(|| q.to_string())
+    crate::library::hf::quant_label(file)
 }
 
 /// The message shown when a download stops with an error. Raw network
@@ -351,6 +372,18 @@ pub async fn start_model_download(
         .get(&model_id)
         .cloned()
         .ok_or_else(|| AppError::Invalid("That model is not in the list.".into()))?;
+    spawn_download(app, &state, model, true)
+}
+
+/// Starts downloading `model` in the background and reports through
+/// `setup://download`. Does nothing while a download already runs.
+/// `make_default` is passed on to `download_model_as`.
+pub fn spawn_download(
+    app: AppHandle,
+    state: &AppState,
+    model: CatalogModel,
+    make_default: bool,
+) -> Result<()> {
     let store = state.store()?;
     let door = state.door()?;
     let models_dir = state.models_dir()?;
@@ -384,12 +417,13 @@ pub async fn start_model_download(
                 )
             }
         };
-        let r = download_model(
+        let r = download_model_as(
             &store,
             &door,
             &model,
             &models_dir,
             free,
+            make_default,
             progress,
             cancel.clone(),
         )
@@ -438,10 +472,6 @@ pub fn discard_partial(model: &CatalogModel, models_dir: &Path) -> Result<()> {
 #[tauri::command]
 #[specta::specta]
 pub fn discard_partial_download(state: State<'_, AppState>, model_id: String) -> Result<()> {
-    let catalog = catalog::load();
-    let model = catalog
-        .get(&model_id)
-        .ok_or_else(|| AppError::Invalid("That model is not in the list.".into()))?;
     let running = state
         .download
         .lock()
@@ -453,6 +483,13 @@ pub fn discard_partial_download(state: State<'_, AppState>, model_id: String) ->
             "The download is still running. Pause it first.".into(),
         ));
     }
+    if model_id.starts_with(catalog::HF_ID_PREFIX) {
+        return crate::library::hf::discard_partial(&state.models_dir()?, &model_id);
+    }
+    let catalog = catalog::load();
+    let model = catalog
+        .get(&model_id)
+        .ok_or_else(|| AppError::Invalid("That model is not in the list.".into()))?;
     discard_partial(model, &state.models_dir()?)
 }
 
@@ -579,10 +616,11 @@ impl EngineSlot {
     }
 }
 
-/// Loads the default model in the background: on the graphics chip first,
-/// then once more on the processor if that fails. Does nothing while a start
-/// is already under way or the engine is ready.
-pub fn start_engine<R: Runtime>(app: AppHandle<R>) {
+/// Loads `model` (`None`: the default model) in the background through the
+/// router: on the graphics chip first, then once more on the processor if
+/// that fails. Does nothing while a start is already under way or the
+/// engine is ready. Pages load their own model when they send.
+pub fn start_engine<R: Runtime>(app: AppHandle<R>, model: Option<i64>) {
     if !app.state::<AppState>().engine_slot.begin_start() {
         return;
     }
@@ -590,54 +628,58 @@ pub fn start_engine<R: Runtime>(app: AppHandle<R>) {
         let state = app.state::<AppState>();
         let r = async {
             let store = state.store()?;
-            let (cm, im) = default_model(&store, &catalog::load())?
-                .ok_or_else(|| AppError::EngineUnavailable(MSG_NO_MODEL.into()))?;
-            let dir = state.models_dir()?;
-            let hw = tauri::async_runtime::spawn_blocking(move || hardware::detect(&dir))
-                .await
-                .map_err(|e| AppError::Io(e.to_string()))?;
-            let ctx = choose_context_size_with(
-                cm.max_context,
-                cm.size_bytes,
-                &hw,
-                context_override(&store),
-            );
-            Supervisor::start_auto(&app, Path::new(&im.path), ctx).await
+            state.router.preload(&store, model).await
         }
         .await;
-        match r {
-            Ok((sup, cpu_only)) => install_engine(&app, sup, cpu_only),
-            Err(e) => state.engine_slot.set(EnginePhase::failed(&e)),
+        if let Err(e) = r {
+            state.engine_slot.set(EnginePhase::failed(&e));
         }
     });
 }
 
-/// Makes a started engine the running one and watches it: if its
-/// supervisor later gives up restarting it, the phase turns `Failed`.
-pub fn install_engine<R: Runtime>(app: &AppHandle<R>, sup: Supervisor, cpu_only: bool) {
-    let sup = Arc::new(sup);
-    let state = app.state::<AppState>();
-    state.set_supervisor(Some(sup.clone()));
-    state.engine_slot.set(EnginePhase::Ready { cpu_only });
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        follow_give_up(&app.state::<AppState>(), sup).await;
-    });
+/// Starts models with Plan 1's supervisor: the bundled `llama-server`
+/// sidecar, with the context size chosen for this PC (or the one asked for).
+pub struct SidecarLauncher<R: Runtime> {
+    app: AppHandle<R>,
 }
 
-/// Waits until `sup` gives up (or is stopped). After a give-up the dead
-/// supervisor is taken out and the phase turns `Failed` with the reason, so
-/// the top bar shows "Try again" and `retry_engine` really starts a new one.
-/// A supervisor that was already replaced changes nothing.
-pub async fn follow_give_up(state: &AppState, sup: Arc<Supervisor>) {
-    if !sup.gave_up_or_stopped().await {
-        return;
+impl<R: Runtime> SidecarLauncher<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
+        SidecarLauncher { app }
     }
-    if state.retire_supervisor(&sup) {
-        sup.stop();
-        state
-            .engine_slot
-            .set(EnginePhase::failed(&sup.give_up_error()));
+}
+
+#[async_trait::async_trait]
+impl<R: Runtime> EngineLauncher for SidecarLauncher<R> {
+    async fn launch(&self, spec: &LaunchSpec) -> Result<Launched> {
+        let state = self.app.state::<AppState>();
+        let store = state.store()?;
+        let dir = state.models_dir()?;
+        let hw = tauri::async_runtime::spawn_blocking(move || hardware::detect(&dir))
+            .await
+            .map_err(|e| AppError::Io(e.to_string()))?;
+        let ctx =
+            choose_context_size_with(spec.model_max, spec.size_bytes, &hw, spec.key.ctx_request);
+        let small_batches = small_batches_for(&hw, engine_cpu_only(&store));
+        let (sup, cpu_only) =
+            Supervisor::start_auto(&self.app, &spec.path, ctx, small_batches).await?;
+        note_gpu_finding(&store, &sup);
+        Ok(Launched {
+            running: Arc::new(sup),
+            cpu_only,
+        })
+    }
+}
+
+/// If the server said it found no usable graphics chip, remembers that so
+/// the next launch uses the processor's small batches. The running server is
+/// not relaunched just for this.
+fn note_gpu_finding(store: &Store, sup: &Supervisor) {
+    if sup.saw_no_usable_gpu()
+        && !engine_cpu_only(store)
+        && remember_engine_cpu_only(store).is_err()
+    {
+        crate::log_error!("could not save that this PC has no usable graphics chip");
     }
 }
 
@@ -690,18 +732,32 @@ pub fn engine_status_of(p: &EnginePhase) -> EngineStatus {
     }
 }
 
-/// Whether the model is loading, ready (and on what) or failed.
+/// "Loading <model>…", the engine note while a model loads.
+pub fn msg_loading(name: &str) -> String {
+    format!("Loading {name}\u{2026}")
+}
+
+/// `engine_status_of`, with the name of the model being loaded.
+pub fn engine_status_now(state: &AppState) -> EngineStatus {
+    let mut st = engine_status_of(&state.engine_slot.get());
+    if st.phase == EnginePhaseKind::Starting {
+        st.message = state.router.loading_name().map(|n| msg_loading(&n));
+    }
+    st
+}
+
+/// Whether the model is loading (and which), ready (and on what) or failed.
 #[tauri::command]
 #[specta::specta]
 pub fn engine_status(state: State<'_, AppState>) -> EngineStatus {
-    engine_status_of(&state.engine_slot.get())
+    engine_status_now(&state)
 }
 
 /// Tries to load the default model again after a failure.
 #[tauri::command]
 #[specta::specta]
 pub fn retry_engine(app: AppHandle) {
-    start_engine(app);
+    start_engine(app, None);
 }
 
 // ----------------------------------------------------------- calibration
@@ -762,13 +818,23 @@ impl TokenSlot {
 #[specta::specta]
 pub async fn run_calibration(app: AppHandle, state: State<'_, AppState>) -> Result<Calibration> {
     let (id, cancel) = state.calibration.begin();
-    start_engine(app.clone());
+    start_engine(app.clone(), None);
     let r = async {
         let cpu_only = state.engine_slot.wait_ready(&cancel).await?;
         let engine = state.engine()?;
         let mut c = calibrate::run(&*engine, cancel).await?;
         c.cpu_only = cpu_only;
-        settings::set(&*state.store()?, CALIBRATION, &c)?;
+        let store = state.store()?;
+        // The speed is of the model that was loaded (the default, unless a
+        // page switched it meanwhile). A model not in the catalog has no size
+        // on record, so the estimates then assume the default model's.
+        let catalog = catalog::load();
+        c.model_params_b = state
+            .router
+            .loaded_model()
+            .and_then(|id| models::get(&store, id).ok())
+            .and_then(|m| crate::library::catalog_entry_of(&catalog, &m).map(|cm| cm.params_b));
+        settings::set(&store, CALIBRATION, &c)?;
         Ok(c)
     }
     .await;
@@ -791,8 +857,13 @@ pub fn cancel_calibration(state: State<'_, AppState>) {
 pub fn reregister_models(store: &Store, models_dir: &Path, catalog: &Catalog) -> Result<usize> {
     let mut found = 0;
     let mut models: Vec<&CatalogModel> = catalog.models.iter().collect();
-    // The default role last, so it ends up as the default model.
-    models.sort_by_key(|m| m.role == CatalogRole::Default);
+    // The default role last, then the fallback, so a library model is the
+    // default only when neither of those is on disk.
+    models.sort_by_key(|m| match m.role {
+        CatalogRole::Library => 0,
+        CatalogRole::Fallback => 1,
+        CatalogRole::Default => 2,
+    });
     for m in models {
         let path = models_dir.join(&m.file);
         let ok = std::fs::metadata(&path).is_ok_and(|md| md.is_file() && md.len() == m.size_bytes);
@@ -841,7 +912,7 @@ pub fn reset_after_key_loss(
     }
     if !matches!(
         state.open_state(),
-        OpenState::KeyMissing | OpenState::WrongKey
+        OpenState::KeyMissing | OpenState::WrongKey | OpenState::Locked
     ) {
         return Err(AppError::Invalid(
             "Your notebook opened normally, so there is nothing to reset.".into(),
@@ -851,13 +922,13 @@ pub fn reset_after_key_loss(
     let keys = state.keys()?;
     let store = start_fresh(&dir, &*keys, &catalog::load()).map_err(|e| {
         // The detail is for the log; the screen gets plain words.
-        eprintln!("start fresh failed: {e}");
+        crate::log_error!("start fresh failed: {e:?}");
         AppError::Failed(MSG_RESET_FAILED.into())
     })?;
     state.set_store(Arc::new(store))?;
     crate::commands::privacy::ensure_net_forwarder(&app, &state);
     if status(&state).kind == AppStatusKind::Ready {
-        start_engine(app);
+        start_engine(app, None);
     }
     Ok(())
 }
@@ -1267,7 +1338,12 @@ mod tests {
         assert_eq!(v.recommended.id, c.default_model().id);
         assert_eq!(v.recommendation.model_id, v.recommended.id);
         assert!(v.alternatives.iter().all(|m| m.id != v.recommended.id));
-        assert_eq!(v.alternatives.len(), c.models.len() - 1);
+        let first_run_models = c
+            .models
+            .iter()
+            .filter(|m| m.role != CatalogRole::Library)
+            .count();
+        assert_eq!(v.alternatives.len(), first_run_models - 1);
         assert!(v.summary.starts_with("Your PC has"));
         assert_eq!(v.free_disk_bytes, None);
     }
@@ -1306,41 +1382,14 @@ mod tests {
         assert_eq!(st.message.as_deref(), Some(MSG_CPU_ONLY));
     }
 
-    #[tokio::test]
-    async fn a_supervisor_that_gives_up_leaves_a_retryable_failure() {
+    #[test]
+    fn the_engine_note_names_the_model_being_loaded() {
         let s = AppState::default();
-        let (sup, crash) = crate::engine::sidecar::tests::supervisor_that_will_give_up().await;
-        let sup = Arc::new(sup);
-        s.set_supervisor(Some(sup.clone()));
-        s.engine_slot.set(EnginePhase::Ready { cpu_only: false });
-        crash();
-        tokio::time::timeout(std::time::Duration::from_secs(10), follow_give_up(&s, sup))
-            .await
-            .unwrap();
-        let st = engine_status_of(&s.engine_slot.get());
-        assert_eq!(st.phase, EnginePhaseKind::Failed);
-        assert!(st.message.unwrap().contains("Try again"));
-        // Sending fails with that reason, and Try again starts afresh.
-        assert!(
-            matches!(s.engine(), Err(AppError::EngineUnavailable(m)) if m.contains("could not be restarted"))
-        );
-        assert!(s.engine_slot.begin_start());
-    }
-
-    #[tokio::test]
-    async fn a_replaced_supervisor_giving_up_changes_nothing() {
-        let s = AppState::default();
-        let (old, crash) = crate::engine::sidecar::tests::supervisor_that_will_give_up().await;
-        let (new, _) = crate::engine::sidecar::tests::running_supervisor().await;
-        let old = Arc::new(old);
-        s.set_supervisor(Some(Arc::new(new)));
-        s.engine_slot.set(EnginePhase::Ready { cpu_only: false });
-        crash();
-        tokio::time::timeout(std::time::Duration::from_secs(10), follow_give_up(&s, old))
-            .await
-            .unwrap();
-        assert_eq!(s.engine_slot.get(), EnginePhase::Ready { cpu_only: false });
-        assert!(s.engine().is_ok());
+        s.engine_slot.set(EnginePhase::Starting);
+        // Nothing named yet: no note.
+        assert_eq!(engine_status_now(&s).message, None);
+        assert_eq!(msg_loading("Qwen3.5 4B"), "Loading Qwen3.5 4B\u{2026}");
+        assert!(!msg_loading("x").contains('\u{2014}'));
     }
 
     #[test]
@@ -1392,6 +1441,34 @@ mod tests {
             Some(def.id)
         );
         assert!(keys.load().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_library_model_is_the_default_only_when_no_first_run_model_is_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let c = catalog::load();
+        let lib = c
+            .models
+            .iter()
+            .find(|m| m.role == CatalogRole::Library)
+            .unwrap()
+            .clone();
+        let dir = d.path().join("models");
+        std::fs::create_dir_all(&dir).unwrap();
+        for m in [&lib, c.fallback_model()] {
+            std::fs::write(dir.join(&m.file), vec![1u8; m.size_bytes as usize % 7 + 1]).unwrap();
+        }
+        let (_d, _k, s) = crate::store::testutil::fresh();
+        // Sizes must match the catalog for a file to count.
+        let mut c2 = c.clone();
+        for m in &mut c2.models {
+            m.size_bytes = m.size_bytes % 7 + 1;
+        }
+        assert_eq!(reregister_models(&s, &dir, &c2).unwrap(), 2);
+        assert_eq!(
+            settings::get::<String>(&s, DEFAULT_MODEL_ID).unwrap(),
+            Some(c.fallback_model().id.clone())
+        );
     }
 
     #[test]

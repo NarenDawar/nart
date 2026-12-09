@@ -9,9 +9,14 @@ vi.mock("../../ipc/bindings", () => ({
     networkLog: vi.fn(),
     exportAll: vi.fn(),
     deleteAllData: vi.fn(),
+    libraryView: vi.fn(),
+    listPresets: vi.fn(),
+    remoteStatus: vi.fn(),
+    keyMode: vi.fn(),
   },
   events: {
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    setupDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -50,6 +55,10 @@ beforeEach(() => {
   for (const f of Object.values(commands)) vi.mocked(f).mockReset();
   seed(BASE);
   vi.mocked(commands.networkLog).mockResolvedValue([]);
+  vi.mocked(commands.libraryView).mockResolvedValue({ catalog: [], installed: [], modelDir: "" });
+  vi.mocked(commands.listPresets).mockResolvedValue([]);
+  vi.mocked(commands.remoteStatus).mockResolvedValue(null);
+  vi.mocked(commands.keyMode).mockResolvedValue({ passphrase: false });
   vi.mocked(commands.updateSettings).mockImplementation((patch) => {
     const { contextOverride, ...rest } = patch;
     const set = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null));
@@ -76,7 +85,8 @@ test("advanced settings are hidden until Show advanced is on", async () => {
   expect(field).toBeInTheDocument();
   // Honest about the automatic size and when a change applies.
   expect(screen.getByText(/fits this computer.s memory, up to 32768/)).toBeInTheDocument();
-  expect(screen.getByText(/next time the model starts/i)).toBeInTheDocument();
+  expect(screen.getByText(/next time the model loads/i)).toBeInTheDocument();
+  expect(screen.queryByText(/reopen/i)).not.toBeInTheDocument();
 
   await user.click(screen.getByRole("switch", { name: "Show advanced settings" }));
   expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, showAdvanced: false });

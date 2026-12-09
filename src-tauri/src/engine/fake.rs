@@ -20,18 +20,21 @@ use super::{ChatMessage, ChatRequest, Engine, StreamEvent};
 use crate::error::{AppError, Result};
 use async_trait::async_trait;
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+/// Clones share one script queue, request log and switches, so a test can
+/// keep a handle to an engine it gave away (for example to a fake launcher).
+#[derive(Clone)]
 pub struct FakeEngine {
     context_size: u32,
-    scripts: Mutex<VecDeque<Vec<StreamEvent>>>,
-    fail: Mutex<Option<String>>,
-    fail_counts: Mutex<bool>,
-    requests: Mutex<Vec<ChatRequest>>,
-    delay: Mutex<Option<Duration>>,
+    scripts: Arc<Mutex<VecDeque<Vec<StreamEvent>>>>,
+    fail: Arc<Mutex<Option<String>>>,
+    fail_counts: Arc<Mutex<bool>>,
+    requests: Arc<Mutex<Vec<ChatRequest>>>,
+    delay: Arc<Mutex<Option<Duration>>>,
 }
 
 fn words(text: &str) -> u32 {
@@ -42,11 +45,11 @@ impl FakeEngine {
     pub fn new(context_size: u32) -> Self {
         Self {
             context_size,
-            scripts: Mutex::new(VecDeque::new()),
-            fail: Mutex::new(None),
-            fail_counts: Mutex::new(false),
-            requests: Mutex::new(Vec::new()),
-            delay: Mutex::new(None),
+            scripts: Arc::default(),
+            fail: Arc::default(),
+            fail_counts: Arc::default(),
+            requests: Arc::default(),
+            delay: Arc::default(),
         }
     }
 
@@ -169,6 +172,17 @@ impl Engine for FakeEngine {
     }
 }
 
+/// A fake engine answers every page: tests of the chat service need no router.
+#[async_trait]
+impl super::EngineSource for FakeEngine {
+    async fn engine_for(
+        &self,
+        _page: Option<crate::store::conversations::ConversationId>,
+    ) -> Result<Arc<dyn Engine>> {
+        Ok(Arc::new(self.clone()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +194,9 @@ mod tests {
             max_tokens: 64,
             temperature: 0.7,
             top_p: 0.9,
+            top_k: None,
+            min_p: None,
+            repeat_penalty: None,
         }
     }
 

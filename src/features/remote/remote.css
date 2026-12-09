@@ -1,0 +1,110 @@
+/* Settings, Advanced: the remote engine. Plain rows, like the rest of Settings. */
+
+.remote__facts {
+  max-width: 62ch;
+  margin: var(--space-3) 0 0;
+  padding-left: var(--space-5);
+  color: var(--ink);
+}
+
+.remote__facts li + li,
+.remote__steps li + li {
+  margin-top: var(--space-1);
+}
+
+.remote__steps-title {
+  margin: var(--space-6) 0 var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.remote__steps {
+  max-width: 62ch;
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-5);
+  color: var(--ink-2);
+}
+
+.remote__steps li::marker {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.remote__path {
+  font-family: var(--font-code);
+  font-size: 0.95em;
+  overflow-wrap: anywhere;
+}
+
+/* Pasting a code */
+
+.remote-form {
+  margin-top: var(--space-6);
+}
+
+.remote-form .setting__help {
+  margin-top: var(--space-1);
+}
+
+.remote-form__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.remote-form__input {
+  flex: 1 1 18rem;
+  min-width: 0;
+  letter-spacing: normal;
+}
+
+.remote-form__input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+/* The saved engine */
+
+.remote-engine {
+  margin-top: var(--space-6);
+}
+
+.remote-engine__facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-2) var(--space-6);
+  margin: 0;
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+}
+
+.remote-engine__facts > div {
+  display: contents;
+}
+
+.remote-engine__facts dt {
+  color: var(--ink-2);
+  font-weight: var(--weight-medium);
+}
+
+.remote-engine__facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.remote-engine__model {
+  font-weight: var(--weight-medium);
+}
+
+.remote-warning {
+  max-width: 62ch;
+  margin-top: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-control);
+  background: var(--warning-soft);
+  color: var(--ink);
+}

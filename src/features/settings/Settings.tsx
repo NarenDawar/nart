@@ -1,7 +1,11 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { APP_NAME } from "../../brand";
 import type { ReadingWidth, TextSize, ThemeChoice } from "../../ipc/bindings";
+import { Library } from "../library/Library";
+import { Presets } from "../presets/Presets";
+import { RemoteSettings } from "../remote/RemoteSettings";
 import { DataControls } from "./DataControls";
+import { PassphraseControls } from "./PassphraseControls";
 import { NetworkLog } from "./NetworkLog";
 import { useSettings } from "./useSettings";
 import "../first-run/firstRun.css";
@@ -147,8 +151,9 @@ function ContextSize({
       <p className="setting__help" id={helpId}>
         How much a page can hold before older messages are condensed. Automatic picks the largest
         size that fits this computer's memory, up to 32768. A larger size lets pages grow longer,
-        but uses more memory and can stop the model from loading. This applies the next time the
-        model starts, so close and reopen {APP_NAME} after changing it.
+        but uses more memory and can stop the model from loading. A preset with its own context size
+        uses that instead. A change takes effect the next time the model loads, not on a model that
+        is already running.
       </p>
       <div className="advanced-field__row">
         <input
@@ -192,9 +197,24 @@ function ContextSize({
   );
 }
 
-/** The Settings page: appearance, privacy, your data, advanced. */
-export function Settings({ onDeleted }: { onDeleted: (notice: string | null) => void }) {
+/** The Settings page: appearance, models, presets, privacy, your data, advanced. */
+export function Settings({
+  onDeleted,
+  focus = null,
+}: {
+  onDeleted: (notice: string | null) => void;
+  /** A section to bring into view on opening (from the page's model picker). */
+  focus?: "models" | "presets" | null;
+}) {
   const { settings, error, update, reload } = useSettings();
+  const loaded = settings !== null;
+
+  useEffect(() => {
+    if (!loaded || focus === null) return;
+    const heading = document.getElementById(`set-${focus}`);
+    heading?.scrollIntoView({ block: "start" });
+    heading?.focus({ preventScroll: true });
+  }, [loaded, focus]);
 
   if (settings === null) {
     return (
@@ -252,6 +272,31 @@ export function Settings({ onDeleted }: { onDeleted: (notice: string | null) => 
           />
         </section>
 
+        <section className="settings-section" aria-labelledby="set-models">
+          <h2 className="settings-section__title" id="set-models" tabIndex={-1}>
+            Models
+          </h2>
+          <p className="settings-section__lead">
+            A model is what writes the replies. Each one runs on this computer, so a bigger model
+            writes better but needs more memory and is slower.
+          </p>
+          <Library />
+        </section>
+
+        <section className="settings-section" aria-labelledby="set-presets">
+          <h2 className="settings-section__title" id="set-presets" tabIndex={-1}>
+            Presets
+          </h2>
+          <p className="settings-section__lead">
+            A preset is what the model is told before every message, and how freely it writes. Each
+            page has its own, chosen under its message box.
+          </p>
+          <Presets
+            showAdvanced={settings.showAdvanced}
+            onShowAdvanced={(showAdvanced) => void update({ showAdvanced })}
+          />
+        </section>
+
         <section className="settings-section" aria-labelledby="set-privacy">
           <h2 className="settings-section__title" id="set-privacy">
             Privacy
@@ -285,6 +330,7 @@ export function Settings({ onDeleted }: { onDeleted: (notice: string | null) => 
               Windows for the key the same way {APP_NAME} does.
             </p>
           </div>
+          <PassphraseControls />
         </section>
 
         <section className="settings-section" aria-labelledby="set-data">
@@ -310,6 +356,7 @@ export function Settings({ onDeleted }: { onDeleted: (notice: string | null) => 
               onSave={(contextOverride) => update({ contextOverride }, true)}
             />
           )}
+          <RemoteSettings />
         </section>
       </div>
     </div>

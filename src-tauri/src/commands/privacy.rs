@@ -36,6 +36,7 @@ pub fn describe_purpose(label: &str) -> String {
         "model download" => "Downloading a model".to_string(),
         "Hugging Face search" => "Searching Hugging Face for models".to_string(),
         "update check" => "Checking for an update".to_string(),
+        "Remote engine" => "Talking to your remote engine".to_string(),
         other => {
             let mut c = other.chars();
             match c.next() {
@@ -84,6 +85,15 @@ pub fn network_log(state: State<'_, AppState>, limit: u32) -> Result<Vec<NetLogE
 }
 
 // ------------------------------------------------------- live activity
+
+/// Requests in flight right now. The status bar asks once when it opens, so
+/// it does not claim "on this computer only" while something is already
+/// running. Zero while the notebook is still locked: nothing can be sent then.
+#[tauri::command]
+#[specta::specta]
+pub fn net_activity_now(state: State<'_, AppState>) -> u32 {
+    state.door().map(|d| d.active()).unwrap_or(0)
+}
 
 /// The `net://activity` event: how many requests are in flight right now, and
 /// which one just started or finished. `active` 0 means nothing is leaving
@@ -161,7 +171,7 @@ pub fn ensure_net_forwarder(app: &AppHandle, state: &AppState) {
 // --------------------------------------------------------------- export
 
 fn blocking_error(e: impl std::fmt::Display) -> AppError {
-    eprintln!("export did not finish: {e}");
+    crate::log_error!("export did not finish: {e}");
     AppError::Failed("The export did not finish. Try again.".into())
 }
 
@@ -209,9 +219,9 @@ pub const MSG_DELETE_DOWNLOAD: &str =
     "A download is still stopping. Try again in a moment. Nothing has been deleted.";
 pub const MSG_DELETE_RUNNING: &str = "Deleting is already under way. Wait for it to finish.";
 pub const MSG_DELETE_KEPT: &str = "Nothing was deleted. Another program, such as antivirus or a file indexer, is using the notebook file. Close it or wait a moment, then try again.";
-pub const MSG_DELETE_BROKEN: &str = "Deleting stopped part way, and Moss could not start a new, empty notebook. Some of your pages may already be gone. Close every window of Moss, then open it again.";
-pub const MSG_MODELS_STUCK: &str = "Your pages and the key are deleted. The downloaded models could not be removed because another program is using them. Close it, then delete the models folder inside the Moss data folder yourself.";
-pub const MSG_MODELS_NOT_LISTED: &str = "Your pages and the key are deleted. The downloaded models are still on this computer, but Moss could not list them again. Setup may ask you to choose a model.";
+pub const MSG_DELETE_BROKEN: &str = "Deleting stopped part way, and Nart could not start a new, empty notebook. Some of your pages may already be gone. Close every window of Nart, then open it again.";
+pub const MSG_MODELS_STUCK: &str = "Your pages and the key are deleted. The downloaded models could not be removed because another program is using them. Close it, then delete the models folder inside your localchat data folder (in your user AppData\\Local) yourself.";
+pub const MSG_MODELS_NOT_LISTED: &str = "Your pages and the key are deleted. The downloaded models are still on this computer, but Nart could not list them again. Setup may ask you to choose a model.";
 
 /// How a delete that went through ended. `notice` is set when the pages and
 /// key are gone but something smaller could not be finished.
@@ -312,7 +322,7 @@ async fn delete_all_within(
     stop_engine();
     t.pending.clear();
     if let Err(e) = t.store.reset_using(t.dir, t.keys, steps.wipe) {
-        eprintln!("delete all data failed (kept: {}): {}", e.kept, e.cause);
+        crate::log_error!("delete all data failed (kept: {}): {:?}", e.kept, e.cause);
         return Err(if e.kept {
             AppError::Invalid(MSG_DELETE_KEPT.into())
         } else {
@@ -325,21 +335,21 @@ async fn delete_all_within(
             .await
             .map_err(blocking_error)?;
         removed.err().map(|e| {
-            eprintln!("could not remove the models folder: {e}");
+            crate::log_error!("could not remove the models folder: {e:?}");
             MSG_MODELS_STUCK.to_string()
         })
     } else {
         (steps.reregister)(t.store, &models, t.catalog)
             .err()
             .map(|e| {
-                eprintln!("could not register the kept models again: {e}");
+                crate::log_error!("could not register the kept models again: {e:?}");
                 MSG_MODELS_NOT_LISTED.to_string()
             })
     };
     // The new file is small; this only makes sure no free pages or old log
     // remain in it.
     if let Err(e) = t.store.vacuum() {
-        eprintln!("vacuum after delete all failed: {e}");
+        crate::log_error!("vacuum after delete all failed: {e:?}");
     }
     Ok(DeleteOutcome { notice })
 }
@@ -410,9 +420,7 @@ pub async fn delete_all_data(
         also_models,
         &deleting,
         || {
-            if let Some(sup) = state.take_supervisor() {
-                sup.stop();
-            }
+            state.router.unload_now();
             state.engine_slot.set(EnginePhase::None);
         },
     )
@@ -422,7 +430,7 @@ pub async fn delete_all_data(
         state.set_open_state(OpenState::Failed("delete stopped part way".into()));
     }
     if first_run::status(&state).kind == AppStatusKind::Ready {
-        first_run::start_engine(app);
+        first_run::start_engine(app, None);
     }
     result
 }
@@ -457,6 +465,7 @@ mod tests {
             Purpose::ModelDownload,
             Purpose::HuggingFaceSearch,
             Purpose::UpdateCheck,
+            Purpose::RemoteEngine,
         ] {
             assert_ne!(describe_purpose(p.label()), p.label());
         }
@@ -716,7 +725,7 @@ mod tests {
         let flag = engine_stopped_with_streams_idle.clone();
 
         let writer = async {
-            service::run_reply(&r.store, &engine, prepared, &move |ev| {
+            service::run_reply(&r.store, prepared, &move |ev| {
                 sink.lock().unwrap().push(ev);
             })
             .await
@@ -940,7 +949,7 @@ mod tests {
             .await
             .unwrap();
         let named = p.result.conversation_id;
-        service::run_reply(&store, &engine, p, &ignore).await;
+        service::run_reply(&store, p, &ignore).await;
         assert_ne!(
             get_conversation(&store, named).unwrap().title,
             crate::chat::titles::DEFAULT_TITLE
@@ -952,7 +961,7 @@ mod tests {
             .unwrap();
         let page = p.result.conversation_id;
         let guard = streams.begin_delete().unwrap();
-        service::run_reply(&store, &engine, p, &ignore).await;
+        service::run_reply(&store, p, &ignore).await;
         assert_eq!(
             get_conversation(&store, page).unwrap().title,
             crate::chat::titles::DEFAULT_TITLE

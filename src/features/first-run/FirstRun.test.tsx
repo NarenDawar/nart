@@ -12,6 +12,9 @@ vi.mock("../../ipc/bindings", () => ({
   commands: {
     appStatus: vi.fn(),
     hardwareReport: vi.fn(),
+    libraryView: vi.fn(),
+    listPresets: vi.fn(),
+    remoteStatus: vi.fn(),
     startModelDownload: vi.fn(),
     cancelModelDownload: vi.fn(),
     getUpdateChecks: vi.fn(),
@@ -102,6 +105,9 @@ beforeEach(() => {
   bus.download = null;
   for (const f of Object.values(commands)) vi.mocked(f).mockReset();
   vi.mocked(commands.hardwareReport).mockResolvedValue(VIEW);
+  vi.mocked(commands.libraryView).mockResolvedValue({ catalog: [], installed: [], modelDir: "" });
+  vi.mocked(commands.listPresets).mockResolvedValue([]);
+  vi.mocked(commands.remoteStatus).mockResolvedValue(null);
   vi.mocked(commands.startModelDownload).mockResolvedValue(null);
   vi.mocked(commands.cancelModelDownload).mockResolvedValue(undefined);
   vi.mocked(commands.setUpdateChecks).mockResolvedValue(null);
@@ -256,7 +262,7 @@ test("calibration on the processor says replies will be slower", async () => {
 test("an engine blocked by antivirus explains and offers Try again", async () => {
   const user = userEvent.setup();
   const blocked =
-    "Moss could not start the part of the app that runs models. Antivirus software may have moved or blocked it. Open your antivirus, restore or allow the file named llama-server from the Moss folder, then try again. If that does not help, reinstall Moss.";
+    "Nart could not start the part of the app that runs models. Antivirus software may have moved or blocked it. Open your antivirus, restore or allow the file named llama-server from the Nart folder, then try again. If that does not help, reinstall Nart.";
   vi.mocked(commands.runCalibration).mockRejectedValueOnce({
     kind: "engine_blocked",
     message: blocked,

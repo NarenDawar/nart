@@ -19,13 +19,14 @@ use crate::chat::attachments::{self, Files, PageRoom};
 use crate::chat::memory::{self, MemoryState, MemoryUsage};
 use crate::chat::titles::{self, DEFAULT_TITLE};
 use crate::chat::{prompt, tree};
-use crate::engine::{ChatRequest, Engine, MSG_INTERRUPTED, Role, StreamEvent};
+use crate::engine::{ChatRequest, Engine, EngineSource, MSG_INTERRUPTED, Role, StreamEvent};
 use crate::error::{AppError, Result};
 use crate::store::Store;
 use crate::store::conversations::{
     self, AttachmentRef, ConversationId, Message, MessageId, MessageStatus, NewAttachment,
-    NewMessage,
+    NewMessage, SwitchMarker,
 };
+use crate::store::presets::{self, Preset};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,18 +35,20 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// System prompt for every conversation until presets exist (Plan 2).
-/// Deliberately plain and short, and it does not name the app.
+/// System prompt used when a preset's own prompt is empty. Deliberately plain
+/// and short, and it does not name the app.
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a helpful assistant. Answer clearly and plainly.";
 /// How often a reply being written is saved. If the app closes mid-reply, at
 /// most this much text is lost; on the next launch the message reads "interrupted".
 pub const FLUSH_EVERY: Duration = Duration::from_millis(250);
-/// Sampling until presets exist (Plan 2).
+/// Sampling used when a preset leaves temperature or top P empty.
 pub const REPLY_TEMPERATURE: f32 = 0.7;
 pub const REPLY_TOP_P: f32 = 0.9;
 /// Said when a condensation kept only the names of attached files.
 pub const MSG_FILES_TRIMMED: &str =
     "File contents in the condensed part were too long to keep; only their names were kept.";
+pub const MSG_NOTHING_TO_REGENERATE: &str =
+    "There is no reply to write again yet. Send a message first.";
 pub const MSG_EMPTY: &str = "Write a message first.";
 /// A first message sent to a page that already has one (the view was out of date).
 pub const MSG_STALE_PAGE: &str =
@@ -124,6 +127,9 @@ pub struct ThreadMessage {
     pub siblings: tree::SiblingInfo,
     /// Files sent with this message (names and sizes, never their text).
     pub attachments: Vec<AttachmentRef>,
+    /// Set when this row is a note that the model was switched here. Draw it
+    /// as a quiet line from this data, not from `message.content`.
+    pub marker: Option<SwitchMarker>,
 }
 
 /// A condensation on this branch: the summary replaces every message up to
@@ -163,6 +169,9 @@ pub struct Thread {
 struct Slot {
     reply: Option<MessageId>,
     cancel: CancellationToken,
+    /// The loaded engine (its router generation) this page took while
+    /// holding the slot. The router never swaps that engine out from under it.
+    engine: Option<u64>,
 }
 
 /// Said when a message is sent while all data is being deleted.
@@ -222,6 +231,7 @@ impl ActiveStreams {
             Slot {
                 reply: None,
                 cancel: cancel.clone(),
+                engine: None,
             },
         );
         Ok(StreamGuard {
@@ -235,6 +245,22 @@ impl ActiveStreams {
         if let Some(slot) = self.lock().get_mut(&c) {
             slot.reply = Some(reply);
         }
+    }
+
+    /// Records that `c` (if it holds its slot) took the engine of router
+    /// generation `generation`. A page without a slot is not recorded.
+    pub(crate) fn mark_engine(&self, c: ConversationId, generation: u64) {
+        if let Some(slot) = self.lock().get_mut(&c) {
+            slot.engine = Some(generation);
+        }
+    }
+
+    /// Whether a page other than `except` holds its slot with the engine of
+    /// generation `generation`: that engine must not be stopped now.
+    pub(crate) fn engine_in_use(&self, generation: u64, except: Option<ConversationId>) -> bool {
+        self.lock()
+            .iter()
+            .any(|(c, s)| Some(*c) != except && s.engine == Some(generation))
     }
 
     /// Stops the reply `reply` if it is being written. Returns whether it was.
@@ -252,6 +278,11 @@ impl ActiveStreams {
     /// Whether a reply is being prepared or written in `c`.
     pub fn is_active(&self, c: ConversationId) -> bool {
         self.lock().contains_key(&c)
+    }
+
+    /// The pages that have a reply being prepared or written.
+    pub fn active_conversations(&self) -> Vec<ConversationId> {
+        self.lock().keys().copied().collect()
     }
 
     /// Asks every reply being prepared or written to stop. Each keeps the
@@ -298,6 +329,8 @@ impl Drop for StreamGuard {
 /// A reply that is saved as `Streaming` and ready to be written by `run_reply`.
 pub struct PreparedReply {
     pub result: SendResult,
+    /// The engine that answers the page; the reply is written with it.
+    engine: Arc<dyn Engine>,
     request: ChatRequest,
     notices: Vec<(StreamKind, String)>,
     guard: StreamGuard,
@@ -327,6 +360,16 @@ fn condense_warning(reason: &AppError) -> String {
     }
 }
 
+/// The system prompt a preset gives its pages: its own text, or the default
+/// when that is empty.
+pub fn system_prompt_of(preset: &Preset) -> &str {
+    if preset.system_prompt.trim().is_empty() {
+        DEFAULT_SYSTEM_PROMPT
+    } else {
+        &preset.system_prompt
+    }
+}
+
 fn free(usage: &MemoryUsage) -> u32 {
     usage.usable().saturating_sub(usage.used)
 }
@@ -344,6 +387,7 @@ async fn measure_branch(
     engine: &dyn Engine,
     conversation: Option<ConversationId>,
     base: Option<MessageId>,
+    system: &str,
 ) -> Result<MemoryUsage> {
     let path = existing_path(store, base)?;
     let files = attachments::files_for(store, &path)?;
@@ -351,11 +395,7 @@ async fn measure_branch(
         Some(c) => conversations::condensations_for(store, c)?,
         None => Vec::new(),
     };
-    memory::measure(
-        engine,
-        &prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT, &files),
-    )
-    .await
+    memory::measure(engine, &prompt::assemble(&path, &conds, system, &files)).await
 }
 
 /// Room on the branch ending at `base`: tokens free now, and the most one
@@ -374,7 +414,9 @@ pub(crate) async fn page_room(
             "That message is on a different page. Open its page and try again.".into(),
         ));
     }
-    let usage = measure_branch(store, engine, conversation, base).await?;
+    let preset = presets::for_page(store, conversation)?;
+    let usage =
+        measure_branch(store, engine, conversation, base, system_prompt_of(&preset)).await?;
     Ok(PageRoom {
         room: free(&usage),
         limit: usage.usable(),
@@ -398,7 +440,7 @@ enum Ask {
 /// Memory check, condensing, inserts and the reply request (see module docs).
 async fn prepare(
     store: &Store,
-    engine: &dyn Engine,
+    engines: &dyn EngineSource,
     streams: &Arc<ActiveStreams>,
     ask: Ask,
 ) -> Result<PreparedReply> {
@@ -425,10 +467,17 @@ async fn prepare(
         Some(c) => Some(streams.reserve(c)?),
         None => None,
     };
+    // The page's own model, taken with its slot held (a new page: the default).
+    let first = engines.engine_for(conversation).await?;
+    let engine: &dyn Engine = &*first;
 
+    // The page's preset gives its system prompt and sampling. A page not
+    // created yet uses Balanced.
+    let preset = presets::for_page(store, conversation)?;
+    let system = system_prompt_of(&preset).to_string();
     // R4: measure what is already there, count the new message (text and
     // files, as written into the prompt) on its own.
-    let usage = measure_branch(store, engine, conversation, base).await?;
+    let usage = measure_branch(store, engine, conversation, base, &system).await?;
     let new_tokens = match &new_text {
         Some(t) => engine.count_tokens(t).await?,
         None => 0,
@@ -441,15 +490,7 @@ async fn prepare(
         MemoryState::NeedsCondense => {
             let condensed = match (conversation, base) {
                 (Some(c), Some(leaf)) => {
-                    memory::condense_detailed(
-                        store,
-                        engine,
-                        c,
-                        leaf,
-                        DEFAULT_SYSTEM_PROMPT,
-                        new_tokens,
-                    )
-                    .await
+                    memory::condense_detailed(store, engine, c, leaf, &system, new_tokens).await
                 }
                 _ => Err(AppError::CannotCondense(
                     crate::error::CondenseReason::NotEnough,
@@ -462,7 +503,7 @@ async fn prepare(
                         notices.push((StreamKind::Warning, MSG_FILES_TRIMMED.to_string()));
                     }
                     // Re-measure once; never condense twice for one send.
-                    let after = measure_branch(store, engine, conversation, base).await?;
+                    let after = measure_branch(store, engine, conversation, base, &system).await?;
                     if new_tokens > free(&after) {
                         return Err(AppError::TooBig {
                             needed: new_tokens,
@@ -486,12 +527,22 @@ async fn prepare(
     }
 
     // Only now write anything.
-    let c = match conversation {
-        Some(c) => c,
+    let (c, engine) = match conversation {
+        Some(c) => (c, first.clone()),
         None => {
-            let c = conversations::create_conversation(store, DEFAULT_TITLE, None)?;
+            // A new page uses the default model.
+            let model = crate::library::default_installed_id(store, &crate::catalog::load());
+            let c = conversations::create_conversation(store, DEFAULT_TITLE, model)?;
             guard = Some(streams.reserve(c)?);
-            c
+            // Taken again now that the page holds its slot, so the engine
+            // counts as in use by it.
+            match engines.engine_for(Some(c)).await {
+                Ok(e) => (c, e),
+                Err(e) => {
+                    let _ = conversations::delete_conversation(store, c);
+                    return Err(e);
+                }
+            }
         }
     };
     let guard = guard.ok_or(AppError::Busy)?;
@@ -531,7 +582,7 @@ async fn prepare(
         let path = tree::path_to(store, user_id)?;
         let conds = conversations::condensations_for(store, c)?;
         let files = attachments::files_for(store, &path)?;
-        let messages = prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT, &files);
+        let messages = prompt::assemble(&path, &conds, &system, &files);
         let prompt_tokens = match engine.count_chat_tokens(&messages).await {
             Ok(n) => n,
             Err(_) => usage.used.saturating_add(new_tokens),
@@ -539,14 +590,21 @@ async fn prepare(
         // R12: never longer than the reserve the memory check holds back, so
         // one reply can never fill the page past what condensing can recover.
         let max_tokens = reply_max_tokens(engine.context_size(), prompt_tokens);
+        // A preset may ask for shorter replies, never longer ones.
+        let max_tokens = preset
+            .max_tokens
+            .map_or(max_tokens, |m| m.min(max_tokens).max(16));
         let title = conversations::get_conversation(store, c)?.title;
         let user_text = path.last().map(|m| m.content.clone()).unwrap_or_default();
         Ok::<_, AppError>((
             ChatRequest {
                 messages,
                 max_tokens,
-                temperature: REPLY_TEMPERATURE,
-                top_p: REPLY_TOP_P,
+                temperature: preset.temperature.unwrap_or(REPLY_TEMPERATURE),
+                top_p: preset.top_p.unwrap_or(REPLY_TOP_P),
+                top_k: preset.top_k,
+                min_p: preset.min_p,
+                repeat_penalty: preset.repeat_penalty,
             },
             (title == DEFAULT_TITLE).then_some(user_text),
         ))
@@ -558,6 +616,7 @@ async fn prepare(
                 user_message_id: user_id,
                 assistant_message_id: assistant_id,
             },
+            engine,
             request,
             notices,
             guard,
@@ -584,7 +643,7 @@ async fn prepare(
 /// check like the typed text does.
 pub async fn send_message(
     store: &Store,
-    engine: &dyn Engine,
+    engines: &dyn EngineSource,
     streams: &Arc<ActiveStreams>,
     conversation_id: Option<ConversationId>,
     parent_id: Option<MessageId>,
@@ -618,7 +677,7 @@ pub async fn send_message(
     }
     prepare(
         store,
-        engine,
+        engines,
         streams,
         Ask::New {
             conversation: conversation_id,
@@ -633,11 +692,19 @@ pub async fn send_message(
 /// A new reply next to `assistant_message_id`, answering the same user message.
 pub async fn regenerate(
     store: &Store,
-    engine: &dyn Engine,
+    engines: &dyn EngineSource,
     streams: &Arc<ActiveStreams>,
     assistant_message_id: MessageId,
 ) -> Result<PreparedReply> {
-    let reply = conversations::get_message(store, assistant_message_id)?;
+    let mut reply = conversations::get_message(store, assistant_message_id)?;
+    // Asked about a switch note (the page's end right after a switch): write
+    // again the last real reply above it.
+    while reply.marker.is_some() {
+        reply = match reply.parent_id {
+            Some(p) => conversations::get_message(store, p)?,
+            None => return Err(AppError::Invalid(MSG_NOTHING_TO_REGENERATE.into())),
+        };
+    }
     let user = match (reply.role, reply.parent_id) {
         (Role::Assistant, Some(p)) => conversations::get_message(store, p)?,
         _ => {
@@ -651,7 +718,7 @@ pub async fn regenerate(
             "Only a reply to your message can be written again.".into(),
         ));
     }
-    prepare(store, engine, streams, Ask::Again { user }).await
+    prepare(store, engines, streams, Ask::Again { user }).await
 }
 
 /// `text` as a new version of `user_message_id` (a sibling), then a reply to it.
@@ -660,7 +727,7 @@ pub async fn regenerate(
 /// copied to the new version); `Some(files)` uses exactly those instead.
 pub async fn edit_message(
     store: &Store,
-    engine: &dyn Engine,
+    engines: &dyn EngineSource,
     streams: &Arc<ActiveStreams>,
     user_message_id: MessageId,
     text: &str,
@@ -690,7 +757,7 @@ pub async fn edit_message(
     // skips `send_message`'s one-root check.
     prepare(
         store,
-        engine,
+        engines,
         streams,
         Ask::New {
             conversation: Some(original.conversation_id),
@@ -707,12 +774,12 @@ pub async fn edit_message(
 /// conversation and, after its first finished reply, give it a title.
 pub async fn run_reply(
     store: &Store,
-    engine: &dyn Engine,
     prepared: PreparedReply,
     emit: &(dyn Fn(ChatStream) + Send + Sync),
 ) -> ReplyOutcome {
     let PreparedReply {
         result,
+        engine,
         request,
         notices,
         guard,
@@ -801,7 +868,7 @@ pub async fn run_reply(
             .map(|s| s.title == DEFAULT_TITLE)
             .unwrap_or(false);
         if still_untitled {
-            let title = titles::generate(engine, &user_text, &content).await;
+            let title = titles::generate(&*engine, &user_text, &content).await;
             // The user may have renamed it meanwhile; theirs wins.
             let still_untitled = conversations::get_conversation(store, c)
                 .map(|s| s.title == DEFAULT_TITLE)
@@ -857,7 +924,7 @@ pub async fn get_thread(
     let path = existing_path(store, leaf)?;
     let files: Files = attachments::files_for(store, &path)?;
     let conds = conversations::condensations_for(store, conversation_id)?;
-    let condensations = conds
+    let condensations: Vec<CondensationMark> = conds
         .iter()
         .filter(|c| path.iter().any(|m| m.id == c.last_message_id))
         .map(|c| CondensationMark {
@@ -865,10 +932,11 @@ pub async fn get_thread(
             summary: c.summary.clone(),
         })
         .collect();
+    let preset = presets::for_page(store, Some(conversation_id))?;
     let memory = match engine {
         Some(e) => memory::measure(
             e,
-            &prompt::assemble(&path, &conds, DEFAULT_SYSTEM_PROMPT, &files),
+            &prompt::assemble(&path, &conds, system_prompt_of(&preset), &files),
         )
         .await
         .ok()
@@ -886,12 +954,24 @@ pub async fn get_thread(
             .get(&m.id)
             .map(|f| f.iter().map(AttachmentRef::from).collect())
             .unwrap_or_default();
+        let marker = m.switch_marker();
+        if m.marker.is_some() && marker.is_none() {
+            // A marker this version cannot read: leave it out rather than
+            // show its fixed text as if someone had said it.
+            continue;
+        }
         messages.push(ThreadMessage {
             message: m,
             siblings,
             attachments,
+            marker,
         });
     }
+    // Never leave a summary anchored on a row that is not shown.
+    let condensations: Vec<CondensationMark> = condensations
+        .into_iter()
+        .filter(|c| messages.iter().any(|t| t.message.id == c.after_message_id))
+        .collect();
     Ok(Thread {
         conversation_id,
         title: conv.title,

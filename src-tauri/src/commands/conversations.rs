@@ -5,6 +5,7 @@
 
 use crate::AppState;
 use crate::chat::service::ActiveStreams;
+use crate::engine::router::{self, ModelRef, PageModel};
 use crate::error::{AppError, Result};
 use crate::store::Store;
 use crate::store::conversations::{self, ConversationId, ConversationSummary};
@@ -82,10 +83,44 @@ pub fn delete_conversation(
     // page is already gone from the list.
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(e) = store.vacuum() {
-            eprintln!("vacuum after deleting a page failed: {e}");
+            crate::log_error!("vacuum after deleting a page failed: {e:?}");
         }
     });
     Ok(())
+}
+
+/// A page's model: its name, whether it can be used and, when it cannot,
+/// the model to offer instead. A page whose model is gone opens read-only.
+#[tauri::command]
+#[specta::specta]
+pub fn get_page_model(
+    state: State<'_, AppState>,
+    conversation_id: ConversationId,
+) -> Result<PageModel> {
+    router::page_model(
+        &*state.store()?,
+        &crate::catalog::load(),
+        &state.router,
+        conversation_id,
+    )
+}
+
+/// Gives a page another model and notes the switch in the page. The model
+/// loads on the page's next send. Refused while that page writes a reply.
+#[tauri::command]
+#[specta::specta]
+pub fn set_page_model(
+    state: State<'_, AppState>,
+    conversation_id: ConversationId,
+    model: ModelRef,
+) -> Result<PageModel> {
+    router::set_page_model(
+        &*state.store()?,
+        &state.router,
+        &crate::catalog::load(),
+        conversation_id,
+        model,
+    )
 }
 
 #[cfg(test)]

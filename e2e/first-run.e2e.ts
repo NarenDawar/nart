@@ -6,7 +6,7 @@ describe("first run", () => {
 
   it("first run: welcome → hardware → download → updates off → new page", async () => {
     // Welcome.
-    await expect($("h1")).toHaveText("Welcome to Moss", { wait: 60 * SECOND });
+    await expect($("h1")).toHaveText("Welcome to Nart", { wait: 60 * SECOND });
     await $("button=Get started").click();
 
     // What this PC can run, with the catalog's one model (a local test file).

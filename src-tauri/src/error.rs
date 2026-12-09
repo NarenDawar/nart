@@ -160,7 +160,7 @@ impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         if let Some(detail) = self.log_detail() {
-            eprintln!("{} error: {detail}", self.kind());
+            crate::log_error!("{} error: {detail}", self.kind());
         }
         let mut st = s.serialize_struct("AppError", 2)?;
         st.serialize_field("kind", self.kind())?;
@@ -195,7 +195,15 @@ impl From<keyring::Error> for AppError {
 
 impl From<serde_json::Error> for AppError {
     fn from(e: serde_json::Error) -> Self {
-        AppError::Data(e.to_string())
+        // Serde's own text can quote the offending value (which may be a
+        // message or a key), and this text reaches the log. Keep only where
+        // and what kind of problem it was.
+        AppError::Data(format!(
+            "invalid data ({:?}) at line {} column {}",
+            e.classify(),
+            e.line(),
+            e.column()
+        ))
     }
 }
 

@@ -34,7 +34,7 @@ fn binary() -> PathBuf {
 
 async fn start() -> Option<Supervisor> {
     let m = model()?;
-    let s = Supervisor::start_with_binary(&binary(), &m, 2048, 99).await;
+    let s = Supervisor::start_with_binary(&binary(), &m, 2048, 99, false).await;
     match s {
         Ok(s) => Some(s),
         Err(e) => panic!("engine did not start: {e}"),
@@ -50,6 +50,9 @@ async fn streams_a_reply() {
         max_tokens: 32,
         temperature: 0.2,
         top_p: 0.9,
+        top_k: None,
+        min_p: None,
+        repeat_penalty: None,
     };
     let t = Instant::now();
     let r = sup.engine().stream(req, tx, CancellationToken::new()).await;
@@ -159,7 +162,7 @@ async fn chat_service_sends_and_titles() {
     let streams = Arc::new(ActiveStreams::default());
     let p = service::send_message(
         &store,
-        &*engine,
+        &engine,
         &streams,
         None,
         None,
@@ -169,7 +172,7 @@ async fn chat_service_sends_and_titles() {
     .await
     .unwrap();
     let res = p.result;
-    let out = service::run_reply(&store, &*engine, p, &|_| {}).await;
+    let out = service::run_reply(&store, p, &|_| {}).await;
     println!("REPLY {:?}: {:?}", out.status, out.content);
     assert_eq!(out.status, MessageStatus::Complete);
     assert!(!out.content.trim().is_empty());

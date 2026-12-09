@@ -13,9 +13,12 @@ pub const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n";
 /// holds no real reply; a streaming message is the reply being written right
 /// now and must never be sent back), and so is anything whose text is empty or
 /// only whitespace. An interrupted or stopped message with partial text is
-/// kept, because that is what the user saw.
+/// kept, because that is what the user saw. Switch markers are notes for the
+/// reader, not part of the conversation, so they are never sent (this also
+/// keeps them out of summaries, `KEEP_RECENT` counts and token measures).
 pub(crate) fn is_sendable(m: &Message) -> bool {
-    !matches!(m.status, MessageStatus::Error | MessageStatus::Streaming)
+    m.marker.is_none()
+        && !matches!(m.status, MessageStatus::Error | MessageStatus::Streaming)
         && !m.content.trim().is_empty()
 }
 
@@ -105,6 +108,7 @@ mod tests {
             model_id: None,
             token_count: None,
             created_at: id,
+            marker: None,
         }
     }
 
@@ -132,6 +136,50 @@ mod tests {
 
     fn texts(v: &[ChatMessage]) -> Vec<(Role, &str)> {
         v.iter().map(|m| (m.role, m.content.as_str())).collect()
+    }
+
+    fn marker_row(id: i64) -> Message {
+        let mut m = msg(
+            id,
+            Role::System,
+            crate::store::conversations::MARKER_CONTENT,
+        );
+        m.marker = Some(r#"{"switch":"model","to":"X","where":"local"}"#.into());
+        m
+    }
+
+    #[test]
+    fn marker_rows_are_skipped_by_assembly() {
+        let mut path = five();
+        path.insert(2, marker_row(10));
+        path.insert(5, marker_row(11));
+        assert!(!is_sendable(&path[2]));
+        let out = assemble(&path, &[], "sys", &Files::new());
+        assert_eq!(
+            texts(&out),
+            vec![
+                (Role::System, "sys"),
+                (Role::User, "u1"),
+                (Role::Assistant, "a1"),
+                (Role::User, "u2"),
+                (Role::Assistant, "a2"),
+                (Role::User, "u3"),
+            ]
+        );
+        // With no system prompt there is still no system message from a marker.
+        let plain = assemble(&path, &[], "", &Files::new());
+        assert_eq!(plain.len(), 5);
+        assert!(plain.iter().all(|m| m.role != Role::System));
+        // Two user turns either side of a marker stay merged as before.
+        let around = vec![
+            msg(1, Role::User, "a"),
+            marker_row(2),
+            msg(3, Role::User, "b"),
+        ];
+        assert_eq!(
+            texts(&assemble(&around, &[], "", &Files::new())),
+            vec![(Role::User, "a\n\nb")]
+        );
     }
 
     #[test]

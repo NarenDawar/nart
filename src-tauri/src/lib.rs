@@ -7,6 +7,8 @@ mod dev;
 pub mod engine;
 pub mod error;
 pub mod hardware;
+pub mod library;
+pub mod logging;
 pub mod net;
 pub mod store;
 
@@ -14,7 +16,7 @@ use chat::attachments::PendingAttachments;
 use chat::service::{ActiveStreams, ChatStream};
 use commands::first_run::{EnginePhase, EngineSlot, SetupDownload};
 use engine::Engine;
-use engine::sidecar::Supervisor;
+use engine::router::{EngineRouter, PageEngines};
 use error::{AppError, Result};
 use net::NetDoor;
 use std::path::{Path, PathBuf};
@@ -43,6 +45,8 @@ pub enum OpenState {
     /// The database exists but the stored key does not unlock it (a data
     /// folder copied from another PC, or a damaged file). Nothing was touched.
     WrongKey,
+    /// The notebook is locked with a passphrase and nothing has been opened.
+    Locked,
     /// Opening failed for another reason. The message is for people.
     Failed(String),
 }
@@ -54,9 +58,8 @@ pub type SharedKeys = Arc<dyn KeySource + Send + Sync>;
 ///
 /// The store and the network door are set once, when the database opens. It
 /// may stay closed at launch (its key is missing); `reset_after_key_loss`
-/// then opens a fresh one. The supervisor is set once a model is started:
-/// at launch when a default model is installed, or at the end of first run.
-#[derive(Default)]
+/// then opens a fresh one. The router loads a page's model when the page
+/// needs it (and the default model at launch, or at the end of first run).
 pub struct AppState {
     store: OnceLock<Arc<Store>>,
     door: OnceLock<Arc<NetDoor>>,
@@ -64,9 +67,10 @@ pub struct AppState {
     /// The folder holding the database (and `models/`).
     data_dir: OnceLock<PathBuf>,
     keys: OnceLock<SharedKeys>,
-    supervisor: RwLock<Option<Arc<Supervisor>>>,
+    /// Which engine answers a page; holds the one loaded model.
+    pub router: EngineRouter,
     /// Starting / ready / failed, for the status line and first run.
-    pub engine_slot: EngineSlot,
+    pub engine_slot: Arc<EngineSlot>,
     /// Set by the debug-only dev hook (`MOSS_DEV_MODEL`).
     pub dev_model: std::sync::atomic::AtomicBool,
     pub active_streams: Arc<ActiveStreams>,
@@ -78,6 +82,31 @@ pub struct AppState {
     pub download: Mutex<Option<CancellationToken>>,
     /// The speed check in progress, if any (cancel = skip).
     pub calibration: commands::first_run::TokenSlot,
+    /// Wrong passphrases since launch; each one lengthens the wait.
+    pub unlock_failures: std::sync::atomic::AtomicU32,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        let active_streams = Arc::new(ActiveStreams::default());
+        let engine_slot = Arc::new(EngineSlot::default());
+        AppState {
+            store: OnceLock::new(),
+            door: OnceLock::new(),
+            open_state: RwLock::default(),
+            data_dir: OnceLock::new(),
+            keys: OnceLock::new(),
+            router: EngineRouter::new(active_streams.clone(), engine_slot.clone()),
+            engine_slot,
+            dev_model: Default::default(),
+            active_streams,
+            net_forwarder: Default::default(),
+            pending: PendingAttachments::default(),
+            download: Mutex::default(),
+            calibration: Default::default(),
+            unlock_failures: Default::default(),
+        }
+    }
 }
 
 impl AppState {
@@ -88,6 +117,7 @@ impl AppState {
             return Ok(());
         }
         let door = Arc::new(NetDoor::new(store.clone())?);
+        self.router.set_door(door.clone());
         let _ = self.door.set(door);
         let _ = self.store.set(store);
         self.set_open_state(OpenState::Opened);
@@ -145,63 +175,60 @@ impl AppState {
     /// raw reason for a failure goes to the log; the screen gets plain words.
     pub fn try_open(&self) {
         let (Ok(dir), Ok(keys)) = (self.data_dir().map(Path::to_path_buf), self.keys()) else {
-            eprintln!("database could not be opened: the data folder is unknown");
+            crate::log_error!("database could not be opened: the data folder is unknown");
             self.set_open_state(OpenState::Failed("the data folder is unknown".into()));
             return;
         };
-        match Store::open_or_create(&dir, &*keys) {
-            Ok(store::OpenOutcome::Opened(s)) => {
-                if let Err(e) = self.set_store(Arc::new(s)) {
-                    eprintln!("network setup failed: {e}");
-                    self.set_open_state(OpenState::Failed(e.to_string()));
-                }
-            }
-            Ok(store::OpenOutcome::KeyMissing) => self.set_open_state(OpenState::KeyMissing),
-            Ok(store::OpenOutcome::WrongKey) => {
-                eprintln!("database could not be opened: the stored key does not unlock it");
-                self.set_open_state(OpenState::WrongKey);
-            }
+        match store::passphrase::open_at_launch(&dir, &*keys) {
+            Ok(store::passphrase::Launch::Locked) => self.set_open_state(OpenState::Locked),
+            Ok(store::passphrase::Launch::Open(outcome)) => self.open_outcome(outcome),
             Err(e) => {
-                eprintln!("database could not be opened: {e}");
+                crate::log_error!("database could not be opened: {e:?}");
                 self.set_open_state(OpenState::Failed(e.to_string()));
             }
         }
     }
 
-    /// Downloaded model files live here, next to the database.
-    pub fn models_dir(&self) -> Result<PathBuf> {
-        Ok(self.data_dir()?.join("models"))
-    }
-
-    /// Installs (or replaces) the running engine's supervisor.
-    pub fn set_supervisor(&self, sup: Option<Arc<Supervisor>>) {
-        *self.supervisor.write().unwrap_or_else(|e| e.into_inner()) = sup;
-    }
-
-    /// Removes and returns the running engine's supervisor, if any.
-    pub fn take_supervisor(&self) -> Option<Arc<Supervisor>> {
-        self.supervisor
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-    }
-
-    /// Removes `sup` if it is still the running engine's supervisor (a newer
-    /// one is left alone). Returns whether it was.
-    pub fn retire_supervisor(&self, sup: &Arc<Supervisor>) -> bool {
-        let mut g = self.supervisor.write().unwrap_or_else(|e| e.into_inner());
-        if g.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, sup)) {
-            *g = None;
-            return true;
+    fn open_outcome(&self, outcome: store::OpenOutcome) {
+        match outcome {
+            store::OpenOutcome::Opened(s) => {
+                if let Err(e) = self.set_store(Arc::new(s)) {
+                    crate::log_error!("network setup failed: {e:?}");
+                    self.set_open_state(OpenState::Failed(e.to_string()));
+                }
+            }
+            store::OpenOutcome::KeyMissing => self.set_open_state(OpenState::KeyMissing),
+            store::OpenOutcome::WrongKey => {
+                crate::log_error!(
+                    "database could not be opened: the stored key does not unlock it"
+                );
+                self.set_open_state(OpenState::WrongKey);
+            }
         }
-        false
+    }
+
+    /// Downloaded model files live here: the folder chosen in the library,
+    /// else `models` next to the database.
+    pub fn models_dir(&self) -> Result<PathBuf> {
+        let chosen = self
+            .store()
+            .ok()
+            .and_then(|s| library::configured_model_dir(&s));
+        Ok(chosen.unwrap_or(self.data_dir()?.join("models")))
+    }
+
+    /// The chat service's engine source: the router over `store`.
+    pub fn page_engines(&self, store: Arc<Store>) -> PageEngines {
+        PageEngines {
+            router: self.router.clone(),
+            store,
+        }
     }
 
     /// The running engine, or `EngineUnavailable` saying why there is none.
     pub fn engine(&self) -> Result<Arc<dyn Engine>> {
-        let guard = self.supervisor.read().unwrap_or_else(|e| e.into_inner());
-        match guard.as_ref() {
-            Some(sup) => Ok(sup.engine() as Arc<dyn Engine>),
+        match self.router.current() {
+            Some(engine) => Ok(engine),
             None => Err(match self.engine_slot.get() {
                 EnginePhase::Starting => AppError::EngineUnavailable(MSG_LOADING.into()),
                 EnginePhase::Failed { message, .. } => AppError::EngineUnavailable(message),
@@ -216,7 +243,9 @@ impl AppState {
 /// Integer ids are exported as `number`: they are SQLite row ids, far below
 /// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    use commands::{chat, conversations, first_run, privacy, settings};
+    use commands::{
+        chat, conversations, first_run, library, passphrase, presets, privacy, remote, settings,
+    };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             chat::send_message,
@@ -229,6 +258,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             chat::drop_attachment,
             chat::page_room,
             conversations::list_conversations,
+            conversations::get_page_model,
+            conversations::set_page_model,
             conversations::rename_conversation,
             conversations::delete_conversation,
             first_run::app_status,
@@ -242,13 +273,39 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             first_run::engine_status,
             first_run::retry_engine,
             first_run::reset_after_key_loss,
+            passphrase::key_mode,
+            passphrase::unlock,
+            passphrase::set_passphrase,
+            passphrase::remove_passphrase,
             first_run::discard_partial_download,
+            library::library_view,
+            library::download_library_model,
+            library::hf_search,
+            library::hf_files,
+            library::hf_download,
+            library::delete_model,
+            library::set_default_model,
+            library::set_model_dir,
+            presets::list_presets,
+            presets::save_preset,
+            presets::duplicate_preset,
+            presets::delete_preset,
+            presets::export_preset,
+            presets::import_preset,
+            presets::get_page_preset,
+            presets::set_page_preset,
             settings::get_settings,
             settings::update_settings,
             privacy::network_log,
+            privacy::net_activity_now,
             privacy::export_conversation,
             privacy::export_all,
             privacy::delete_all_data,
+            remote::check_remote_code,
+            remote::connect_remote,
+            remote::remote_status,
+            remote::forget_remote,
+            remote::use_local_for_page,
         ])
         .events(tauri_specta::collect_events![
             ChatStream,
@@ -280,29 +337,24 @@ fn location(app: &tauri::App) -> Option<(PathBuf, SharedKeys)> {
 /// `KeyMissing` leads to the recovery screen and touches nothing.
 fn open_store(app: &tauri::App, state: &AppState) {
     let Some((dir, keys)) = location(app) else {
+        log_error!("the app's data folder could not be found; no log file");
         state.set_open_state(OpenState::Failed(
             "The app's data folder could not be found.".into(),
         ));
         return;
     };
+    // First thing: from here on, raw causes have somewhere to go.
+    logging::init(&dir);
+    log_info!("{} {} starting", brand::APP_NAME, env!("CARGO_PKG_VERSION"));
     state.set_location(dir, keys);
     state.try_open();
 }
-
-/// How long closing the app waits for the engine to exit after killing it.
-const ENGINE_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Stops the model engine and waits briefly for it to exit. Runs when the
 /// app closes: `tauri::App::run` ends the process without dropping the app
 /// state, so nothing else would stop it. Returns whether there was one.
 pub fn shutdown_engine(state: &AppState) -> bool {
-    let Some(sup) = state.take_supervisor() else {
-        return false;
-    };
-    if !sup.stop_and_wait(ENGINE_EXIT_WAIT) {
-        eprintln!("the engine did not exit in time; Windows ends it with the app");
-    }
-    true
+    state.router.shutdown(engine::router::ENGINE_EXIT_WAIT)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -319,11 +371,16 @@ pub fn run() {
             if let Ok(base) = app.path().local_data_dir()
                 && let Err(msg) = dev::guard(&base.join("localchat"))
             {
-                eprintln!("{msg}");
+                crate::log_error!("{msg}");
                 std::process::exit(2);
             }
             builder.mount_events(app);
             let state = app.state::<AppState>();
+            state
+                .router
+                .set_launcher(Arc::new(commands::first_run::SidecarLauncher::new(
+                    app.handle().clone(),
+                )));
             open_store(app, &state);
             commands::privacy::ensure_net_forwarder(app.handle(), &state);
             #[cfg(debug_assertions)]
@@ -333,7 +390,7 @@ pub fn run() {
                 && commands::first_run::status(&state).kind
                     == commands::first_run::AppStatusKind::Ready
             {
-                commands::first_run::start_engine(app.handle().clone());
+                commands::first_run::start_engine(app.handle().clone(), None);
             }
             Ok(())
         })
@@ -393,7 +450,7 @@ mod tests {
         assert!(!shutdown_engine(&s));
         let (sup, proc_killed) = engine::sidecar::tests::running_supervisor().await;
         let sup = Arc::new(sup);
-        s.set_supervisor(Some(sup.clone()));
+        s.router.install_pinned(sup.clone(), false);
         assert!(shutdown_engine(&s));
         assert!(proc_killed());
         assert_eq!(

@@ -3,11 +3,16 @@
 //! `scripts/check-no-direct-http.ps1` fails CI if `reqwest::` is used anywhere else.
 
 pub mod download;
+pub mod remote;
+pub mod secret;
+
+pub use secret::Secret;
 
 use crate::brand;
 use crate::error::{AppError, Result};
 use crate::store::network_log::{self, NetLogEntry};
 use crate::store::{Store, now_ms};
+use futures_util::StreamExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::broadcast;
@@ -19,6 +24,8 @@ pub enum Purpose {
     ModelDownload,
     HuggingFaceSearch,
     UpdateCheck,
+    /// Every request to a remote engine (props, tokenize, chat).
+    RemoteEngine,
 }
 
 impl Purpose {
@@ -28,6 +35,7 @@ impl Purpose {
             Purpose::ModelDownload => "model download",
             Purpose::HuggingFaceSearch => "Hugging Face search",
             Purpose::UpdateCheck => "update check",
+            Purpose::RemoteEngine => "Remote engine",
         }
     }
 }
@@ -40,6 +48,11 @@ pub enum NetActivity {
 
 pub struct NetDoor {
     client: reqwest::Client,
+    /// For remote engines (`net::remote`): no read timeout of its own, since
+    /// each read gets its own silence limit there.
+    remote_client: reqwest::Client,
+    /// Longest silence between reads of a remote answer.
+    remote_idle: std::time::Duration,
     store: Arc<Store>,
     events: broadcast::Sender<NetActivity>,
     /// Requests in flight right now (a long body download counts until its
@@ -66,22 +79,34 @@ impl Drop for ActivityGuard {
 
 impl NetDoor {
     pub fn new(store: Arc<Store>) -> Result<Self> {
+        let not_ready = |e: reqwest::Error| {
+            crate::log_error!("network client could not be set up: {e}");
+            AppError::Network(
+                "The app could not get ready to go online. Close the app and open it again.".into(),
+            )
+        };
+        let user_agent = format!("{}/{}", brand::APP_NAME, env!("CARGO_PKG_VERSION"));
         let client = reqwest::Client::builder()
-            .user_agent(format!("{}/{}", brand::APP_NAME, env!("CARGO_PKG_VERSION")))
+            .user_agent(user_agent.clone())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(15))
             .read_timeout(std::time::Duration::from_secs(60))
             .build()
-            .map_err(|e| {
-                eprintln!("network client could not be set up: {e}");
-                AppError::Network(
-                    "The app could not get ready to go online. Close the app and open it again."
-                        .into(),
-                )
-            })?;
+            .map_err(not_ready)?;
+        // No proxy from the environment: the remote engine's key goes
+        // straight to the engine, never through a proxy someone else set.
+        let remote_client = reqwest::Client::builder()
+            .user_agent(user_agent)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(remote::REMOTE_CONNECT_TIMEOUT)
+            .build()
+            .map_err(not_ready)?;
         let (events, _) = broadcast::channel(64);
         Ok(NetDoor {
             client,
+            remote_client,
+            remote_idle: remote::REMOTE_IDLE_TIMEOUT,
             store,
             events,
             active: Arc::new(AtomicU32::new(0)),
@@ -101,6 +126,47 @@ impl NetDoor {
     pub async fn get(&self, url: &Url, purpose: Purpose) -> Result<reqwest::Response> {
         let (resp, _guard) = self.get_ranged(url, purpose, None).await?;
         Ok(resp)
+    }
+
+    /// A logged GET of a small answer (JSON, a web page). Returns the status
+    /// and the body. The body is only read for a success status, and reading
+    /// stops with an error once it passes `max_bytes`, so a server cannot make
+    /// the app hold an endless answer in memory.
+    pub async fn get_limited(
+        &self,
+        url: &Url,
+        purpose: Purpose,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>)> {
+        let (resp, _guard) = self.get_ranged(url, purpose, None).await?;
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            return Ok((status, Vec::new()));
+        }
+        let host = url.host_str().unwrap_or("unknown").to_string();
+        let too_big = || {
+            AppError::Network(format!(
+                "{host} sent far more data than expected, so the app stopped reading it. Try again later."
+            ))
+        };
+        if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+            return Err(too_big());
+        }
+        let mut body = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| {
+                crate::log_error!("answer from {host} dropped: {}", e.without_url());
+                AppError::Network(format!(
+                    "The connection to {host} dropped. Check the internet connection and try again."
+                ))
+            })?;
+            if body.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(too_big());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok((status, body))
     }
 
     /// A logged GET, optionally resuming from byte `range_from`. Redirects are
@@ -153,8 +219,8 @@ impl NetDoor {
                 },
             )?;
             let resp = result.map_err(|e| {
-                // The raw reason names the full address; it is for the log only.
-                eprintln!("request to {host} failed: {e}");
+                // The raw reason is for the log only; its address is left out (it may carry a query).
+                crate::log_error!("request to {host} failed: {}", e.without_url());
                 AppError::Network(format!(
                     "Could not reach {host}. Check the internet connection and try again."
                 ))
@@ -167,7 +233,7 @@ impl NetDoor {
                     .and_then(|loc| current.join(loc).ok())
             {
                 if let Err(why) = hop_allowed(url, &current, &next) {
-                    eprintln!(
+                    crate::log_error!(
                         "refused a redirect from {host} to {}: {why}",
                         next.host_str().unwrap_or("an unknown host")
                     );
@@ -337,6 +403,41 @@ pub(crate) mod tests {
         // A failed request does not leave the count raised.
         let dead = Url::parse("http://127.0.0.1:1/").unwrap();
         assert!(door.get(&dead, Purpose::UpdateCheck).await.is_err());
+        assert_eq!(door.active(), 0);
+    }
+
+    #[tokio::test]
+    async fn get_limited_stops_at_the_cap_and_skips_error_bodies() {
+        let (_d, _s, door) = door();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/ok");
+                then.status(200).body("12345");
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/missing");
+                then.status(404).body("a long error page");
+            })
+            .await;
+        let get = |p: &str, cap: usize| {
+            let url = Url::parse(&server.url(p)).unwrap();
+            let door = &door;
+            async move {
+                door.get_limited(&url, Purpose::HuggingFaceSearch, cap)
+                    .await
+            }
+        };
+        assert_eq!(get("/ok", 5).await.unwrap(), (200, b"12345".to_vec()));
+        let err = get("/ok", 4).await.unwrap_err();
+        let m = err.to_string();
+        assert!(
+            m.contains("stopped reading") && m.contains("Try again"),
+            "{m}"
+        );
+        assert_eq!(get("/missing", 5).await.unwrap(), (404, Vec::new()));
         assert_eq!(door.active(), 0);
     }
 

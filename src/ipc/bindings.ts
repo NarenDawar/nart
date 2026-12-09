@@ -25,7 +25,11 @@ export const commands = {
 	editMessage: (userMessageId: MessageId, text: string, attachmentIds: number[] | null, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("edit_message", { userMessageId, text, attachmentIds }, options),
 	/**  Stop the reply being written. Does nothing if it already finished. */
 	stopGeneration: (assistantMessageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<void>("stop_generation", { assistantMessageId }, options),
-	/**  The branch ending at `leaf_id` (or the conversation's active branch). */
+	/**
+	 *  The branch ending at `leaf_id` (or the conversation's active branch).
+	 *  Memory is measured only when the page's own model is loaded; opening a
+	 *  page never loads a model.
+	 */
 	getThread: (conversationId: ConversationId, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<Thread>("get_thread", { conversationId, leafId }, options),
 	/**  Make the newest branch through `message_id` the active one and return it. */
 	switchBranch: (messageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<Thread>("switch_branch", { messageId }, options),
@@ -33,7 +37,8 @@ export const commands = {
 	 *  Read a text or PDF file, count its tokens and hold it for the next send.
 	 *  `conversation_id` / `leaf_id` name the page and branch the file is for, so
 	 *  the result can say how much room is left there. The file is read only from
-	 *  `path`, and only after its size is checked.
+	 *  `path`, and only after its size is checked. Counting needs the page's
+	 *  model, so it is loaded if another one is.
 	 */
 	attachFile: (path: string, conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<AttachmentInfo>("attach_file", { path, conversationId, leafId }, options),
 	/**  Forget a picked file (its chip was removed). Harmless for an unknown id. */
@@ -45,6 +50,16 @@ export const commands = {
 	pageRoom: (conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<PageRoom>("page_room", { conversationId, leafId }, options),
 	/**  Every page, newest first, optionally filtered by `search`. */
 	listConversations: (search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ConversationSummary[]>("list_conversations", { search }, options),
+	/**
+	 *  A page's model: its name, whether it can be used and, when it cannot,
+	 *  the model to offer instead. A page whose model is gone opens read-only.
+	 */
+	getPageModel: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<PageModel>("get_page_model", { conversationId }, options),
+	/**
+	 *  Gives a page another model and notes the switch in the page. The model
+	 *  loads on the page's next send. Refused while that page writes a reply.
+	 */
+	setPageModel: (conversationId: ConversationId, model: ModelRef, options?: InvokeOptions) => __TAURI_INVOKE<PageModel>("set_page_model", { conversationId, model }, options),
 	/**  Give a page a new name. Returns the name as saved. */
 	renameConversation: (conversationId: ConversationId, title: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("rename_conversation", { conversationId, title }, options),
 	/**  Delete a page and everything on it. This cannot be undone. */
@@ -80,7 +95,7 @@ export const commands = {
 	runCalibration: (options?: InvokeOptions) => __TAURI_INVOKE<Calibration>("run_calibration", undefined, options),
 	/**  Skips the speed check. */
 	cancelCalibration: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_calibration", undefined, options),
-	/**  Whether the model is loading, ready (and on what) or failed. */
+	/**  Whether the model is loading (and which), ready (and on what) or failed. */
 	engineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<EngineStatus>("engine_status", undefined, options),
 	/**  Tries to load the default model again after a failure. */
 	retryEngine: (options?: InvokeOptions) => __TAURI_INVOKE<void>("retry_engine", undefined, options),
@@ -90,17 +105,94 @@ export const commands = {
 	 *  Downloaded models are kept.
 	 */
 	resetAfterKeyLoss: (confirmation: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset_after_key_loss", { confirmation }, options),
+	keyMode: (options?: InvokeOptions) => __TAURI_INVOKE<KeyMode>("key_mode", undefined, options),
+	/**
+	 *  Opens a locked notebook. A wrong passphrase is answered after a wait that
+	 *  grows with each try.
+	 */
+	unlock: (passphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("unlock", { passphrase }, options),
+	/**  Locks the notebook with a passphrase. There is no way back if it is lost. */
+	setPassphrase: (passphrase: string, confirm: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_passphrase", { passphrase, confirm }, options),
+	/**  Goes back to a key kept by Windows, after checking the current passphrase. */
+	removePassphrase: (current: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_passphrase", { current }, options),
 	/**
 	 *  Throws away a paused or failed download (the user chose another model),
 	 *  so no large unfinished file is left behind. Refused while it runs.
 	 */
 	discardPartialDownload: (modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_partial_download", { modelId }, options),
+	/**
+	 *  The catalog with a fit badge for this PC, the installed models and the
+	 *  model folder.
+	 */
+	libraryView: (options?: InvokeOptions) => __TAURI_INVOKE<LibraryView>("library_view", undefined, options),
+	/**
+	 *  Downloads a catalog model with the same downloader and `setup://download`
+	 *  events as first run. It does not become the default. Calling it while a
+	 *  download runs does nothing.
+	 */
+	downloadLibraryModel: (modelId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("download_library_model", { modelId }, options),
+	/**
+	 *  Searches Hugging Face for GGUF models. The search goes through the
+	 *  network door and shows in the network log.
+	 */
+	hfSearch: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<HfRepo[]>("hf_search", { query }, options),
+	/**
+	 *  The model files of a Hugging Face repo at its current version, each with
+	 *  a fit badge for this PC, the license and notes about what was left out.
+	 *  Pass the returned `revision` to `hf_download`.
+	 */
+	hfFiles: (repo: string, options?: InvokeOptions) => __TAURI_INVOKE<HfFiles>("hf_files", { repo }, options),
+	/**
+	 *  Downloads one file from the version (`revision`, 40 hex characters) that
+	 *  `hf_files` returned, with the checksum Hugging Face lists for it. Same
+	 *  downloader and `setup://download` events as the catalog, with the model id
+	 *  `hf:<repo>/<file>`. It does not become the default. The file name, repo and
+	 *  revision are checked before anything is requested. Calling it while a
+	 *  download runs does nothing.
+	 */
+	hfDownload: (repo: string, file: string, revision: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("hf_download", { repo, file, revision }, options),
+	/**
+	 *  Deletes an installed model's file. Refused while a page is writing a
+	 *  reply with it, and for the default model. A loaded model is unloaded
+	 *  first (Windows will not delete a file that is open); the default model
+	 *  is loaded again afterwards.
+	 */
+	deleteModel: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_model", { id }, options),
+	/**  Chooses the model new pages start with. */
+	setDefaultModel: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_default_model", { id }, options),
+	/**
+	 *  Moves the model files to `path` and uses that folder from now on.
+	 *  Returns the folder. Everything stays where it was if the move fails.
+	 * 
+	 *  The running model is stopped for the move (Windows will not move a file
+	 *  that is open) and started again afterwards.
+	 */
+	setModelDir: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_model_dir", { path }, options),
+	listPresets: (options?: InvokeOptions) => __TAURI_INVOKE<Preset[]>("list_presets", undefined, options),
+	/**  Creates a preset (no id) or updates a custom one. */
+	savePreset: (p: PresetInput, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("save_preset", { p }, options),
+	duplicatePreset: (id: PresetId, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("duplicate_preset", { id }, options),
+	/**  Refused for a built-in preset and for one a page still uses. */
+	deletePreset: (id: PresetId, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_preset", { id }, options),
+	/**  Saves a preset to the `.json` file picked in the save dialog. */
+	exportPreset: (id: PresetId, dest: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_preset", { id, dest }, options),
+	/**  Adds the preset in the `.json` file picked in the open dialog. */
+	importPreset: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("import_preset", { path }, options),
+	/**  Which preset a page uses (Balanced when none was chosen). */
+	getPagePreset: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("get_page_preset", { conversationId }, options),
+	setPagePreset: (conversationId: ConversationId, presetId: PresetId, options?: InvokeOptions) => __TAURI_INVOKE<Preset>("set_page_preset", { conversationId, presetId }, options),
 	/**  Everything the Settings page shows. */
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<SettingsView>("get_settings", undefined, options),
 	/**  Saves the changed settings and returns all of them as saved. */
 	updateSettings: (patch: SettingsPatch, options?: InvokeOptions) => __TAURI_INVOKE<SettingsView>("update_settings", { patch }, options),
 	/**  Requests the app has made, newest first. */
 	networkLog: (limit: number, options?: InvokeOptions) => __TAURI_INVOKE<NetLogEntry[]>("network_log", { limit }, options),
+	/**
+	 *  Requests in flight right now. The status bar asks once when it opens, so
+	 *  it does not claim "on this computer only" while something is already
+	 *  running. Zero while the notebook is still locked: nothing can be sent then.
+	 */
+	netActivityNow: (options?: InvokeOptions) => __TAURI_INVOKE<number>("net_activity_now", undefined, options),
 	/**  Saves one page to the file picked in the save dialog. */
 	exportConversation: (id: ConversationId, format: ExportFormat, dest: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_conversation", { id, format, dest }, options),
 	/**  Saves every page, one file each, in a new folder inside the folder picked. */
@@ -113,6 +205,23 @@ export const commands = {
 	 *  result says what could not be finished (the models).
 	 */
 	deleteAllData: (alsoModels: boolean, options?: InvokeOptions) => __TAURI_INVOKE<DeleteOutcome>("delete_all_data", { alsoModels }, options),
+	/**  Check a pasted code without sending anything. */
+	checkRemoteCode: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteCodeCheck>("check_remote_code", { code }, options),
+	/**
+	 *  Connect to a remote engine with the code its notebook printed. Replaces
+	 *  the saved one. `allow_lan_http`: the person said yes to plain http on
+	 *  the local network.
+	 */
+	connectRemote: (code: string, allowLanHttp: boolean, options?: InvokeOptions) => __TAURI_INVOKE<RemoteView>("connect_remote", { code, allowLanHttp }, options),
+	/**  The saved remote engine, or null. */
+	remoteStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RemoteView | null>("remote_status", undefined, options),
+	/**  Forget the remote engine and its key. */
+	forgetRemote: (options?: InvokeOptions) => __TAURI_INVOKE<null>("forget_remote", undefined, options),
+	/**
+	 *  Switch a page to the default model on this computer, with a note in
+	 *  the page. Only on the person's click.
+	 */
+	useLocalForPage: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<PageModel>("use_local_for_page", { conversationId }, options),
 };
 
 /** Events */
@@ -156,6 +265,11 @@ export type AppStatusKind =
  *  recovery screen, saying the key does not match.
  */
 "wrong_key" | 
+/**
+ *  The notebook is locked with a passphrase: show the unlock screen.
+ *  Nothing else has been opened or started.
+ */
+"locked" | 
 /**  No model is installed yet: show first run. */
 "needs_setup" | 
 /**  A default model is installed (or the dev hook is set): show the chat. */
@@ -195,6 +309,12 @@ export type Calibration = {
 	millis: number,
 	/**  The engine runs on the processor only (the graphics start failed). */
 	cpuOnly?: boolean,
+	/**
+	 *  Parameters, in billions, of the model that was timed. The library
+	 *  scales the speed to other models by this. `None` for a check saved
+	 *  before this was recorded.
+	 */
+	modelParamsB?: number | null,
 };
 
 /**
@@ -266,6 +386,16 @@ export type ExportAllResult = {
 
 export type ExportFormat = "markdown" | "json";
 
+/**  The model a page can switch to when its own is not available. */
+export type FallbackModel = {
+	modelId: number,
+	name: string,
+	/**  "Use <name> instead" */
+	label: string,
+};
+
+export type Fit = "runs_well" | "runs_slowly" | "too_big";
+
 export type HardwareView = {
 	/**  One plain sentence about this PC. */
 	summary: string,
@@ -276,6 +406,85 @@ export type HardwareView = {
 	alternatives: ModelCard[],
 	/**  Free space where models are saved; null when it could not be read. */
 	freeDiskBytes: number | null,
+};
+
+export type HfFile = {
+	file: string,
+	size: number,
+	quant: string | null,
+	/**  From the API, lowercase hex. */
+	sha256: string,
+	/**  Billions of parameters, read from the name; `None` when it cannot be. */
+	paramsB: number | null,
+	/**  `None` is "Fit unknown". */
+	badge: Fit | null,
+	/**  The words for `badge`; "Fit unknown" without one. */
+	badgeLabel: string,
+	/**  Only after the speed check ran on this PC and the size is known. */
+	estTokensPerSec: number | null,
+};
+
+export type HfFiles = {
+	repo: string,
+	/**
+	 *  The commit (40 hex characters) the list was read at. Pass it to the
+	 *  download so the file comes from exactly this version.
+	 */
+	revision: string,
+	license: string | null,
+	/**  A plain warning for the license, shown before the download. */
+	licenseNote: string | null,
+	files: HfFile[],
+	/**  Plain sentences about what was left out of `files` and why. */
+	notes: string[],
+};
+
+export type HfRepo = {
+	/**  `owner/name`. */
+	repo: string,
+	downloads: number,
+	likes: number,
+	/**  The license name as the repo states it; `None` when it does not say. */
+	license: string | null,
+	/**  A plain warning to show next to the license, when there is something to warn about. */
+	licenseNote: string | null,
+};
+
+export type InstalledView = {
+	id: number,
+	name: string,
+	file: string,
+	repo: string,
+	quant: string | null,
+	sizeBytes: number,
+	license: string | null,
+	installedAt: number,
+	lastUsed: number | null,
+	isDefault: boolean,
+	/**  False when the file was deleted or moved outside the app. */
+	filePresent: boolean,
+};
+
+/**  How the notebook's key is kept. */
+export type KeyMode = {
+	/**  True when a passphrase is asked for at every launch. */
+	passphrase: boolean,
+};
+
+export type LibraryEntry = {
+	model: ModelCard,
+	badge: Fit,
+	/**  The words for `badge`, so the screen never rewrites them. */
+	badgeLabel: string,
+	/**  Only after the speed check ran on this PC. */
+	estTokensPerSec: number | null,
+	installed: boolean,
+};
+
+export type LibraryView = {
+	catalog: LibraryEntry[],
+	installed: InstalledView[],
+	modelDir: string,
 };
 
 export type MemoryState = { kind: "ok" } | { kind: "warn" } | { kind: "needsCondense" } | { kind: "tooBig"; needed: number; available: number };
@@ -318,6 +527,16 @@ export type ModelCard = {
 	paramsB: number | null,
 };
 
+/**  Where a page's replies come from. */
+export type ModelPlace = "local" | "remote";
+
+/**  The model a page should use. */
+export type ModelRef = 
+/**  An installed model on this computer. */
+{ kind: "local"; modelId: number } | 
+/**  A model served by a saved remote engine. */
+{ kind: "remote"; engineId: number; model: string };
+
 /**
  *  The `net://activity` event: how many requests are in flight right now, and
  *  which one just started or finished. `active` 0 means nothing is leaving
@@ -346,10 +565,75 @@ export type NetLogEntry = {
 	status: number,
 };
 
+/**  A page's model as the page shows it. */
+export type PageModel = {
+	place: ModelPlace,
+	/**
+	 *  The installed model, for a local page (null: it follows the default
+	 *  model, a page from before pages remembered their model).
+	 */
+	modelId: number | null,
+	name: string,
+	/**  False: the page opens read-only and shows `message`. */
+	available: boolean,
+	/**
+	 *  "This page's model (<name>) isn't available.", or, for a remote page
+	 *  whose engine could not be reached last time, the plain reason (the
+	 *  page can still try again).
+	 */
+	message: string | null,
+	/**  Offered when the page's model is not available. */
+	fallback: FallbackModel | null,
+	/**
+	 *  A remote page: whether its engine answered the last time it was
+	 *  asked (`null`: not asked yet since the app opened). Always `null`
+	 *  for a local page.
+	 */
+	reachable: boolean | null,
+};
+
 /**  Room on a page for the next message (see `AttachmentInfo`). */
 export type PageRoom = {
 	room: number,
 	limit: number,
+};
+
+export type Preset = {
+	id: PresetId,
+	name: string,
+	builtin: boolean,
+	systemPrompt: string,
+	temperature: number | null,
+	topP: number | null,
+	topK: number | null,
+	minP: number | null,
+	repeatPenalty: number | null,
+	/**  Longest reply, or none to let the page's free room decide. */
+	maxTokens: number | null,
+	/**
+	 *  Context size wanted, or none. It only takes effect when the engine
+	 *  next starts.
+	 */
+	contextSize: number | null,
+};
+
+export type PresetId = number;
+
+/**
+ *  What a person can set. `id` empty creates a preset; set, it updates one.
+ *  Each sampling value left empty means the engine's default.
+ */
+export type PresetInput = {
+	id: PresetId | null,
+	name: string,
+	systemPrompt: string,
+	temperature: number | null,
+	topP: number | null,
+	topK: number | null,
+	minP: number | null,
+	repeatPenalty: number | null,
+	maxTokens: number | null,
+	contextSize: number | null,
 };
 
 export type ReadingWidth = "narrow" | "medium" | "wide";
@@ -357,6 +641,32 @@ export type ReadingWidth = "narrow" | "medium" | "wide";
 export type Recommendation = {
 	modelId: string,
 	reason: string,
+};
+
+/**  What a pasted code says, found without sending anything anywhere. */
+export type RemoteCodeCheck = {
+	/**  The engine's host name. */
+	label: string,
+	/**  Plain http on the local network: ask before connecting. */
+	lanHttp: boolean,
+};
+
+/**  The saved remote engine as the window sees it. Never holds the key. */
+export type RemoteView = {
+	id: number,
+	/**  The engine's host name. */
+	label: string,
+	/**  The model it serves (as it said the last time it was reached). */
+	model: string,
+	/**  Its context size in tokens (the server's own). */
+	context: number,
+	/**  Plain http on the local network: show the warning. */
+	lanHttpWarning: boolean,
+	/**
+	 *  Whether it answered the last time it was asked (`null`: not asked
+	 *  since the app opened).
+	 */
+	reachable: boolean | null,
 };
 
 export type Role = "system" | "user" | "assistant";
@@ -430,6 +740,19 @@ export type StreamKind =
 /**  The conversation got its title; `text` is the title. */
 "title";
 
+/**
+ *  A note in the page that the engine answering it changed. Stored as JSON in
+ *  `messages.marker`, for example `{"switch":"model","to":"Qwen3.5 9B","where":"remote"}`.
+ */
+export type SwitchMarker = {
+	/**  What was switched: `"model"`, or `"preset"` (then `to` is the preset name). */
+	switch: string,
+	/**  The display name of the model the page now uses. */
+	to: string,
+	/**  `"local"` (this computer) or `"remote"` (the remote engine). */
+	where: string,
+};
+
 export type TextSize = "small" | "medium" | "large";
 
 export type ThemeChoice = "light" | "dark" | 
@@ -453,6 +776,11 @@ export type ThreadMessage = {
 	siblings: SiblingInfo,
 	/**  Files sent with this message (names and sizes, never their text). */
 	attachments: AttachmentRef[],
+	/**
+	 *  Set when this row is a note that the model was switched here. Draw it
+	 *  as a quiet line from this data, not from `message.content`.
+	 */
+	marker: SwitchMarker | null,
 };
 
 /* Tauri Specta runtime */

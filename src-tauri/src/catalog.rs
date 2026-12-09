@@ -2,8 +2,10 @@
 //!
 //! `role` marks which entry the recommender treats as the default (the
 //! better model) and which as the fallback (the small one for weak PCs).
-//! Exactly one entry of each role must exist; `load()` panics otherwise,
-//! which the `catalog_entries_are_complete` test catches in CI.
+//! Exactly one entry of each of those two roles must exist; `load()` panics
+//! otherwise, which the `catalog_entries_are_complete` test catches in CI.
+//! Every other entry has the role `library`: it shows in the model library
+//! but is never recommended at first run.
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -13,7 +15,13 @@ use url::Url;
 pub enum CatalogRole {
     Default,
     Fallback,
+    /// Extra entries for the library. Never the recommended or fallback model.
+    Library,
 }
+
+/// Ids of models taken from Hugging Face start with this. The built-in list
+/// never uses it.
+pub const HF_ID_PREFIX: &str = "hf:";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogModel {
@@ -29,6 +37,17 @@ pub struct CatalogModel {
     pub license: String,
     pub params_b: f32,
     pub max_context: u32,
+}
+
+impl CatalogModel {
+    /// Where the model came from, as stored in the `models` table.
+    pub fn source(&self) -> &'static str {
+        if self.id.starts_with(HF_ID_PREFIX) {
+            "huggingface"
+        } else {
+            "catalog"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

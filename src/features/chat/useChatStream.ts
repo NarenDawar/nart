@@ -17,6 +17,7 @@ import {
   type MessageId,
   type SendResult,
   type SiblingInfo,
+  type SwitchMarker,
   type Thread,
 } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
@@ -170,6 +171,8 @@ export interface ChatMessage {
   siblings: SiblingInfo;
   /** Files sent with this (user) message. */
   attachments: AttachmentRef[];
+  /** Set when this row is a note that the model was switched here. */
+  marker: SwitchMarker | null;
   /** The plain error a failed reply came with, when the app heard it. */
   errorText: string | null;
   /** The reply was stopped at its length limit (known for replies written this session). */
@@ -205,6 +208,8 @@ export interface ChatStreamApi {
   edit: (userId: MessageId, text: string) => Promise<boolean>;
   switchBranch: (messageId: MessageId) => Promise<void>;
   reload: () => void;
+  /** Reads the page again without the loading state (after a model or preset switch). */
+  refresh: () => void;
 }
 
 /** A file picked for a message: its id (to send) and what to show meanwhile. */
@@ -272,7 +277,8 @@ function withRealIds(t: Thread, r: SendResult): Thread {
     ...t,
     conversationId: r.conversationId,
     leafId: r.assistantMessageId,
-    messages: t.messages.map(({ message, siblings, attachments }) => ({
+    messages: t.messages.map(({ message, siblings, attachments, marker }) => ({
+      marker,
       attachments,
       message: {
         ...message,
@@ -511,11 +517,13 @@ export function useChatStream(
               filename: f.filename,
               byteSize: f.byteSize,
             })),
+            marker: null,
           },
           {
             message: tempMessage(TEMP_REPLY, base.conversationId, TEMP_USER, "assistant", ""),
             siblings: only(TEMP_REPLY),
             attachments: [],
+            marker: null,
           },
         ],
       };
@@ -552,6 +560,7 @@ export function useChatStream(
             ),
             siblings: plusOne(target.siblings, TEMP_REPLY),
             attachments: [],
+            marker: null,
           },
         ],
       };
@@ -581,11 +590,13 @@ export function useChatStream(
             ),
             siblings: plusOne(target.siblings, TEMP_USER),
             attachments: target.attachments,
+            marker: null,
           },
           {
             message: tempMessage(TEMP_REPLY, t.conversationId, TEMP_USER, "assistant", ""),
             siblings: only(TEMP_REPLY),
             attachments: [],
+            marker: null,
           },
         ],
       };
@@ -622,9 +633,9 @@ export function useChatStream(
       leafId: thread.leafId,
       condensations: thread.condensations,
       memory: thread.memory,
-      messages: thread.messages.map(({ message, siblings, attachments }) => {
+      messages: thread.messages.map(({ message, siblings, attachments, marker }) => {
         const l = message.role === "assistant" ? live.get(message.id) : undefined;
-        if (!l) return { message, siblings, attachments, errorText: null };
+        if (!l) return { message, siblings, attachments, marker, errorText: null };
         if (l.end === null) {
           // The live text holds every token since the send; the saved text is a prefix.
           const content = l.text.length >= message.content.length ? l.text : message.content;
@@ -632,6 +643,7 @@ export function useChatStream(
             message: { ...message, content, status: "streaming" },
             siblings,
             attachments,
+            marker,
             errorText: null,
           };
         }
@@ -639,6 +651,7 @@ export function useChatStream(
           message,
           siblings,
           attachments,
+          marker,
           errorText: l.error,
           lengthLimited: l.lengthLimited,
         };
@@ -667,6 +680,9 @@ export function useChatStream(
     switchBranch,
     reload: useCallback(() => {
       setLoading(true);
+      void refresh();
+    }, [refresh]),
+    refresh: useCallback(() => {
       void refresh();
     }, [refresh]),
   };

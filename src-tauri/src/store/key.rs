@@ -1,12 +1,19 @@
 use crate::error::{AppError, Result};
 use std::sync::Mutex;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const KEYRING_SERVICE: &str = "dev.localchat.app";
 pub const KEYRING_ACCOUNT: &str = "db-key";
 
-/// The 256-bit database key. Never printed.
+/// The 256-bit database key. Never printed, and wiped from memory on drop.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DbKey([u8; 32]);
+
+impl Drop for DbKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl DbKey {
     pub fn generate() -> Result<Self> {
@@ -21,6 +28,12 @@ impl DbKey {
 
     pub fn to_hex(&self) -> String {
         hex::encode(self.0)
+    }
+
+    /// `PRAGMA <name> = "x'<key>'"`, for `key` and `rekey`. The text holds
+    /// the key, so it is wiped when dropped.
+    pub fn pragma(&self, name: &str) -> Zeroizing<String> {
+        Zeroizing::new(format!("PRAGMA {name} = \"x'{}'\";", self.to_hex()))
     }
 
     pub fn from_hex(s: &str) -> Result<Self> {
@@ -102,6 +115,19 @@ mod tests {
         assert_eq!(DbKey::from_hex(&k.to_hex()).unwrap(), k);
         assert!(!format!("{k:?}").contains(&k.to_hex()));
         assert!(DbKey::from_hex("abcd").is_err());
+    }
+
+    #[test]
+    fn key_bytes_zeroized_on_drop() {
+        use std::mem::MaybeUninit;
+        let mut slot = MaybeUninit::new(DbKey::from_bytes([7u8; 32]));
+        // SAFETY: `slot` holds an initialized key; it is dropped exactly once
+        // and then only its (still allocated) bytes are read.
+        let after = unsafe {
+            std::ptr::drop_in_place(slot.as_mut_ptr());
+            std::ptr::read(slot.as_ptr().cast::<[u8; 32]>())
+        };
+        assert_eq!(after, [0u8; 32]);
     }
 
     #[test]

@@ -12,18 +12,10 @@ import "../conversations/conversations.css";
 const WORD = "RESET";
 
 /**
- * Shown when the database exists but can't be unlocked: Windows no longer
- * has its key (`missing`), or the key Windows has doesn't match it
- * (`wrong_key`, usually a folder copied from another computer). Nothing is
- * deleted unless the user types RESET and chooses Start fresh.
+ * "Start fresh": delete the notebook that can't be opened and begin again,
+ * only after RESET is typed. Shared by every screen that can't unlock.
  */
-export function KeyMissingScreen({
-  reason = "missing",
-  onReset,
-}: {
-  reason?: "missing" | "wrong_key";
-  onReset: () => void;
-}) {
+export function StartFresh({ onReset, body }: { onReset: () => void; body: string }) {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +33,54 @@ export function KeyMissingScreen({
     });
   };
 
+  return (
+    <div className="fresh">
+      <h2 className="fresh__title">Start fresh</h2>
+      <p className="fresh__body">{body}</p>
+      <label className="fresh__label" htmlFor="reset-word">
+        Type {WORD} to delete the locked notebook
+      </label>
+      <div className="fresh__row">
+        <input
+          id="reset-word"
+          className="fresh__input"
+          type="text"
+          autoComplete="off"
+          spellCheck={false}
+          value={typed}
+          onChange={(e) => {
+            setTyped(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") reset();
+          }}
+        />
+        <button type="button" className="danger-button" disabled={!ready} onClick={reset}>
+          Start fresh
+        </button>
+      </div>
+      {error !== null && (
+        <p className="fresh__problem" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Shown when the database exists but can't be unlocked: Windows no longer
+ * has its key (`missing`), or the key Windows has doesn't match it
+ * (`wrong_key`, usually a folder copied from another computer). Nothing is
+ * deleted unless the user types RESET and chooses Start fresh.
+ */
+export function KeyMissingScreen({
+  reason = "missing",
+  onReset,
+}: {
+  reason?: "missing" | "wrong_key";
+  onReset: () => void;
+}) {
   return (
     <SetupFrame>
       <section className="setup-step" aria-labelledby="key-title">
@@ -81,40 +121,10 @@ export function KeyMissingScreen({
           </>
         )}
 
-        <div className="fresh">
-          <h2 className="fresh__title">Start fresh</h2>
-          <p className="fresh__body">
-            {APP_NAME} deletes the locked notebook and makes a new, empty one. This can&rsquo;t be
-            undone. Models you downloaded stay, so you won&rsquo;t need to download them again.
-          </p>
-          <label className="fresh__label" htmlFor="reset-word">
-            Type {WORD} to delete the locked notebook
-          </label>
-          <div className="fresh__row">
-            <input
-              id="reset-word"
-              className="fresh__input"
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              value={typed}
-              onChange={(e) => {
-                setTyped(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") reset();
-              }}
-            />
-            <button type="button" className="danger-button" disabled={!ready} onClick={reset}>
-              Start fresh
-            </button>
-          </div>
-          {error !== null && (
-            <p className="fresh__problem" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
+        <StartFresh
+          onReset={onReset}
+          body={`${APP_NAME} deletes the locked notebook and makes a new, empty one. This can�t be undone. Models you downloaded stay, so you won�t need to download them again.`}
+        />
       </section>
     </SetupFrame>
   );

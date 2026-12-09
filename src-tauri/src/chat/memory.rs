@@ -155,6 +155,9 @@ fn summary_request(text: String) -> ChatRequest {
         max_tokens: SUMMARY_MAX_TOKENS,
         temperature: 0.2,
         top_p: 1.0,
+        top_k: None,
+        min_p: None,
+        repeat_penalty: None,
     }
 }
 
@@ -373,13 +376,27 @@ pub async fn condense_detailed(
     .await?;
     let token_count = engine.count_tokens(&summary).await?;
 
+    // The range's ends are anchors the export and the view point at, so they
+    // are always real (sendable) messages, never a switch marker that happens
+    // to sit at the boundary. Markers add nothing to the summary, and the
+    // transcript above was non-empty, so both ends exist.
+    let first = range
+        .iter()
+        .find(|m| prompt::is_sendable(m))
+        .ok_or(AppError::CannotCondense(CondenseReason::NotEnough))?;
+    let last = range
+        .iter()
+        .rev()
+        .find(|m| prompt::is_sendable(m))
+        .ok_or(AppError::CannotCondense(CondenseReason::NotEnough))?;
+
     // Only now, with a complete summary in hand, write it.
     let id = conversations::insert_condensation(
         store,
         NewCondensation {
             conversation_id: conversation,
-            first_message_id: path[start].id,
-            last_message_id: path[start + k - 1].id,
+            first_message_id: first.id,
+            last_message_id: last.id,
             summary,
             token_count,
         },
@@ -511,6 +528,46 @@ mod tests {
         for (got, want) in out[1..].iter().zip(&path[8..]) {
             assert_eq!(got.content, want.content);
         }
+    }
+
+    #[tokio::test]
+    async fn a_marker_at_the_boundary_is_never_the_condensation_anchor() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        // u a u a u a u a, marker, u a u a: the range to condense ends at the marker.
+        let mut ids = chat(&s, c, 8, 60);
+        conversations::set_active_leaf(&s, c, ids[7]).unwrap();
+        let k = conversations::insert_switch_marker(
+            &s,
+            c,
+            &conversations::SwitchMarker {
+                switch: "model".into(),
+                to: "Qwen3.5 9B".into(),
+                place: "remote".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let mut parent = k;
+        for i in 0..4 {
+            let mut m = NewMessage::user(c, Some(parent), &words(60, &format!("n{i}w")));
+            if i % 2 == 1 {
+                m.role = Role::Assistant;
+            }
+            parent = insert_message(&s, m).unwrap();
+            ids.push(parent);
+        }
+        let leaf = parent;
+        let e = FakeEngine::new(1000);
+        e.push_reply("short notes");
+        let cond = condense(&s, &e, c, leaf, "sys", 0).await.unwrap();
+        assert_eq!(cond.first_message_id, ids[0]);
+        assert_eq!(cond.last_message_id, ids[7], "not the marker {k:?}");
+        let out = assembled(&s, c, leaf, "sys");
+        assert_eq!(out.len(), 1 + KEEP_RECENT);
+        assert!(out[0].content.ends_with("short notes"));
+        // The marker is not in the summary request either.
+        assert!(!user_text(&e.requests()[0]).contains("switched"));
     }
 
     #[tokio::test]
@@ -773,7 +830,7 @@ mod tests {
         assert_ne!(a, b);
         for m in [&a, &b] {
             // notebook language (spec §7.3): the recovery is a new page
-            assert!(!m.contains('\u{2014}') && !m.contains("Moss") && !m.contains("chat"));
+            assert!(!m.contains('\u{2014}') && !m.contains("Nart") && !m.contains("chat"));
             assert!(m.contains("Start a new page"));
         }
     }

@@ -5,6 +5,10 @@
 //! - `sidecar` starts llama-server on 127.0.0.1 and restarts it if it dies.
 //! - `job` (Windows) ties the server to the app's lifetime.
 //! - `llama` talks to the running server (localhost only).
+//! - `remote` talks to a llama-server on another computer, through `net::NetDoor`;
+//!   `remote_code` reads the connection code the notebook prints.
+//! - `wire` holds what both clients share: bodies, reply parsing, the stream loop.
+//! - `stall` decides when a silent reply stream means a stuck server.
 //! - `FakeEngine` is a scripted stand-in for tests.
 
 pub mod calibrate;
@@ -12,7 +16,12 @@ pub mod context;
 #[cfg(windows)]
 pub mod job;
 pub mod llama;
+pub mod remote;
+pub mod remote_code;
+pub mod router;
 pub mod sidecar;
+pub(crate) mod stall;
+pub(crate) mod wire;
 
 pub use crate::store::conversations::Role;
 pub use llama::LlamaEngine;
@@ -47,6 +56,11 @@ pub struct ChatRequest {
     pub max_tokens: u32,
     pub temperature: f32,
     pub top_p: f32,
+    /// Sent only when set (llama.cpp extensions to the chat API); `None` leaves
+    /// the server default.
+    pub top_k: Option<u32>,
+    pub min_p: Option<f32>,
+    pub repeat_penalty: Option<f32>,
 }
 
 /// What `Engine::stream` sends while a reply is written.
@@ -94,6 +108,32 @@ pub trait Engine: Send + Sync {
         tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<()>;
+}
+
+/// Gives the chat service the engine that answers a page. The app's
+/// `router::PageEngines` loads the page's model if needed; tests use a
+/// `FakeEngine`, which answers every page.
+#[async_trait]
+pub trait EngineSource: Send + Sync {
+    /// The engine for `page` (`None`: a page not created yet, which uses the
+    /// default model). Call it while holding `page`'s stream slot, so the
+    /// engine counts as in use by that page until the slot is freed.
+    async fn engine_for(
+        &self,
+        page: Option<crate::store::conversations::ConversationId>,
+    ) -> Result<std::sync::Arc<dyn Engine>>;
+}
+
+/// One running engine answers every page (tests and tools with a single
+/// engine, no router).
+#[async_trait]
+impl<E: Engine + 'static> EngineSource for std::sync::Arc<E> {
+    async fn engine_for(
+        &self,
+        _page: Option<crate::store::conversations::ConversationId>,
+    ) -> Result<std::sync::Arc<dyn Engine>> {
+        Ok(self.clone())
+    }
 }
 
 #[cfg(any(test, feature = "test-util"))]

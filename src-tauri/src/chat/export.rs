@@ -16,7 +16,8 @@ use crate::chat::tree;
 use crate::error::{AppError, Result};
 use crate::store::Store;
 use crate::store::conversations::{
-    self, ConversationId, ConversationSummary, Message, MessageStatus, Role,
+    self, Condensation, ConversationId, ConversationSummary, Message, MessageId, MessageStatus,
+    Role,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -72,6 +73,10 @@ pub struct ExportedMessage {
     pub created_at: i64,
     pub token_count: Option<u32>,
     pub attachments: Vec<ExportedFile>,
+    /// For a note that the model was switched here: its data, for example
+    /// `{"switch":"model","to":"Qwen3.5 9B","where":"remote"}`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +128,10 @@ pub fn page_data(store: &Store, id: ConversationId) -> Result<ExportedPage> {
             created_at: m.created_at,
             token_count: m.token_count,
             attachments,
+            marker: m
+                .marker
+                .as_deref()
+                .and_then(|raw| serde_json::from_str(raw).ok()),
         });
     }
     let condensations = conversations::condensations_for(store, id)?
@@ -176,6 +185,17 @@ fn status_note(m: &Message) -> Option<&'static str> {
     }
 }
 
+/// The block for each condensation that ends at message `after`. Written for
+/// every kind of row, so a summary never vanishes because its anchor is a marker.
+fn write_condensations(out: &mut String, condensations: &[Condensation], after: MessageId) {
+    for c in condensations.iter().filter(|c| c.last_message_id == after) {
+        out.push_str("\n> Older messages up to here were condensed to save memory. The model read this summary instead:\n>\n");
+        for line in c.summary.trim().lines() {
+            out.push_str(&format!("> {line}\n"));
+        }
+    }
+}
+
 /// The readable copy: the active branch only.
 pub fn export_markdown(store: &Store, id: ConversationId) -> Result<String> {
     let page = conversations::get_conversation(store, id)?;
@@ -189,6 +209,28 @@ pub fn export_markdown(store: &Store, id: ConversationId) -> Result<String> {
         out.push_str("\nThis page is empty.\n");
     }
     for m in &path {
+        if m.marker.is_some() {
+            // A switch is one quiet line, with no speaker and none of the
+            // marker's stored text.
+            if let Some(sw) = m.switch_marker() {
+                if sw.switch == "preset" {
+                    out.push_str(&format!("\n*Preset changed to {}.*\n", one_line(&sw.to)));
+                    write_condensations(&mut out, &condensations, m.id);
+                    continue;
+                }
+                let place = if sw.place == "remote" {
+                    "your remote engine"
+                } else {
+                    "this computer"
+                };
+                out.push_str(&format!(
+                    "\n*Switched to {} on {place}.*\n",
+                    one_line(&sw.to)
+                ));
+            }
+            write_condensations(&mut out, &condensations, m.id);
+            continue;
+        }
         let who = match m.role {
             Role::User => "You",
             Role::Assistant => "Assistant",
@@ -210,12 +252,7 @@ pub fn export_markdown(store: &Store, id: ConversationId) -> Result<String> {
         }
         // A condensation ending here: later, the model read this summary
         // instead of everything up to this point.
-        for c in condensations.iter().filter(|c| c.last_message_id == m.id) {
-            out.push_str("\n> Older messages up to here were condensed to save memory. The model read this summary instead:\n>\n");
-            for line in c.summary.trim().lines() {
-                out.push_str(&format!("> {line}\n"));
-            }
-        }
+        write_condensations(&mut out, &condensations, m.id);
     }
     Ok(out)
 }
@@ -242,8 +279,21 @@ pub fn check_dest(path: &Path) -> Result<()> {
 
 fn write_failed(path: &Path, e: &std::io::Error) -> AppError {
     // The detail goes to the log; the screen gets plain words.
-    eprintln!("export write failed for {}: {e}", path.display());
+    // Only the kind of target: the path can hold a user name or a title.
+    let what = if path.extension().is_some() {
+        format!("a file (.{})", path.extension().unwrap().to_string_lossy())
+    } else {
+        "a folder".to_string()
+    };
+    crate::log_error!("export write failed for {what}: {e}");
     AppError::Invalid(MSG_WRITE_FAILED.into())
+}
+
+/// Whether `path` ends in `.ext` (any letter case).
+pub fn has_extension(path: &Path, ext: &str) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
 
 /// Writes one page to `dest`, the exact file the user picked.
@@ -259,11 +309,7 @@ pub fn write_one(
     }
     // Only a Markdown or JSON file, matching the format: never a program
     // or a document of another kind.
-    let right_kind = dest
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case(format.extension()));
-    if !right_kind {
+    if !has_extension(dest, format.extension()) {
         return Err(AppError::Invalid(msg_wrong_extension(format)));
     }
     let text = render(store, id, format)?;
@@ -306,8 +352,8 @@ pub struct ExportAllResult {
     pub count: u32,
 }
 
-/// Creates a new folder next to nothing else: "Moss export", then
-/// "Moss export 2" and so on, so existing files are never overwritten.
+/// Creates a new folder next to nothing else: "Nart export", then
+/// "Nart export 2" and so on, so existing files are never overwritten.
 fn new_export_folder(parent: &Path) -> Result<PathBuf> {
     for n in 1..=999 {
         let name = if n == 1 {
@@ -464,6 +510,97 @@ mod tests {
         assert!(md.contains("*This reply was interrupted before it finished.*"));
     }
 
+    fn switch_to(to: &str, place: &str) -> conversations::SwitchMarker {
+        conversations::SwitchMarker {
+            switch: "model".into(),
+            to: to.into(),
+            place: place.into(),
+        }
+    }
+
+    #[test]
+    fn markdown_shows_a_switch_as_one_quiet_line() {
+        let (_d, _k, s) = fresh();
+        let p = page(&s);
+        let k = conversations::insert_switch_marker(&s, p.c, &switch_to("Qwen3.5 9B", "remote"))
+            .unwrap()
+            .unwrap();
+        msg(&s, p.c, Some(k), Role::User, "And now?");
+        set_active_leaf(&s, p.c, children(&s, k).unwrap()[0].id).unwrap();
+        let md = export_markdown(&s, p.c).unwrap();
+        assert!(md.contains("\n*Switched to Qwen3.5 9B on your remote engine.*\n"));
+        // No speaker label and no raw marker text.
+        assert!(!md.contains("**Note**"));
+        assert!(!md.contains(conversations::MARKER_CONTENT));
+        assert!(!md.contains("\"switch\""));
+        // It sits between the messages it came between.
+        assert!(md.find("Under four hours.").unwrap() < md.find("Switched to").unwrap());
+        assert!(md.find("Switched to").unwrap() < md.find("And now?").unwrap());
+        // The same page, switched to this computer.
+        let k2 = conversations::insert_switch_marker(&s, p.c, &switch_to("Llama 3", "local"))
+            .unwrap()
+            .unwrap();
+        set_active_leaf(&s, p.c, k2).unwrap();
+        let md = export_markdown(&s, p.c).unwrap();
+        assert!(md.contains("*Switched to Llama 3 on this computer.*"));
+    }
+
+    #[test]
+    fn a_summary_survives_when_its_anchor_is_a_marker() {
+        let (_d, _k, s) = fresh();
+        let p = page(&s);
+        let k = conversations::insert_switch_marker(&s, p.c, &switch_to("Llama 3", "local"))
+            .unwrap()
+            .unwrap();
+        let u = msg(&s, p.c, Some(k), Role::User, "After the switch");
+        set_active_leaf(&s, p.c, u).unwrap();
+        // A condensation whose last message is the marker (the shape older
+        // code could write).
+        insert_condensation(
+            &s,
+            NewCondensation {
+                conversation_id: p.c,
+                first_message_id: p.ids[0],
+                last_message_id: k,
+                summary: "Everything before the switch.".into(),
+                token_count: 4,
+            },
+        )
+        .unwrap();
+        let md = export_markdown(&s, p.c).unwrap();
+        assert!(md.contains("> Everything before the switch."));
+        let at = md.find("> Everything before").unwrap();
+        assert!(md.find("*Switched to Llama 3").unwrap() < at);
+        assert!(at < md.find("After the switch").unwrap());
+    }
+
+    #[test]
+    fn json_keeps_a_switch_as_data() {
+        let (_d, _k, s) = fresh();
+        let p = page(&s);
+        let k = conversations::insert_switch_marker(&s, p.c, &switch_to("Qwen3.5 9B", "remote"))
+            .unwrap()
+            .unwrap();
+        let text = export_json(&s, p.c).unwrap();
+        let back: ExportedPage = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, page_data(&s, p.c).unwrap());
+        assert_eq!(back.messages.len(), 7);
+        let row = back.messages.iter().find(|m| m.id == k.0).unwrap();
+        assert_eq!(row.role, Role::System);
+        assert_eq!(
+            row.marker,
+            Some(serde_json::json!({"switch":"model","to":"Qwen3.5 9B","where":"remote"}))
+        );
+        assert_eq!(back.active_leaf_id, Some(k.0));
+        // Ordinary messages carry no marker.
+        assert!(
+            back.messages
+                .iter()
+                .filter(|m| m.id != k.0)
+                .all(|m| m.marker.is_none())
+        );
+    }
+
     #[test]
     fn export_json_round_trips_tree() {
         let (_d, _k, s) = fresh();
@@ -603,7 +740,7 @@ mod tests {
         let r = write_all(&s, ExportFormat::Json, out.path()).unwrap();
         assert_eq!(r.count, 3);
         let folder = PathBuf::from(&r.folder);
-        assert_eq!(folder, out.path().join("Moss export"));
+        assert_eq!(folder, out.path().join("Nart export"));
         let mut names: Vec<String> = std::fs::read_dir(&folder)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -619,7 +756,7 @@ mod tests {
         );
         // A second export never overwrites the first.
         let r2 = write_all(&s, ExportFormat::Markdown, out.path()).unwrap();
-        assert_eq!(PathBuf::from(&r2.folder), out.path().join("Moss export 2"));
+        assert_eq!(PathBuf::from(&r2.folder), out.path().join("Nart export 2"));
         assert!(
             std::fs::read_to_string(folder.join(format!("Weekend plans ({}).json", p.c.0)))
                 .unwrap()

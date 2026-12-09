@@ -1,0 +1,47 @@
+.unlock {
+  margin-top: var(--space-6);
+}
+
+.unlock__label {
+  display: block;
+  margin-bottom: var(--space-2);
+  font-weight: var(--weight-medium);
+}
+
+.unlock__row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* A passphrase is long: the field takes the row; the button keeps its size. */
+.unlock__input {
+  flex: 1;
+  min-width: 0;
+  max-width: 22rem;
+  letter-spacing: normal;
+}
+
+.unlock__forgot {
+  margin-top: var(--space-8);
+}
+
+/* Settings: the set / remove form */
+
+.passphrase__form {
+  margin-top: var(--space-4);
+}
+
+.passphrase__again {
+  margin-top: var(--space-4);
+}
+
+.passphrase__hint {
+  margin-top: var(--space-2);
+}
+
+.passphrase__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+}

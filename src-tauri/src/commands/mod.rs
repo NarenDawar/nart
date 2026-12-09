@@ -4,5 +4,9 @@
 pub mod chat;
 pub mod conversations;
 pub mod first_run;
+pub mod library;
+pub mod passphrase;
+pub mod presets;
 pub mod privacy;
+pub mod remote;
 pub mod settings;
