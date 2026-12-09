@@ -158,11 +158,12 @@ test("Compare opens from the sidebar, and keep chatting opens the new page", asy
 test("Compare sends someone without two models to Settings, at Models", async () => {
   const user = userEvent.setup();
   // jsdom has no scrolling; Settings scrolls to the section it opens at.
-  Element.prototype.scrollIntoView = vi.fn();
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
   render(<App />);
   await user.click(await screen.findByRole("button", { name: "Compare" }));
   await user.click(await screen.findByRole("button", { name: "Open Models in Settings" }));
-  expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+  expect(scrollIntoView).toHaveBeenCalled();
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Settings");
   expect(screen.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
 });
