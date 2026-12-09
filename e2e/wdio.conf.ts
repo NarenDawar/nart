@@ -24,7 +24,7 @@ export const config: WebdriverIO.Config = {
   hostname: "127.0.0.1",
   port: 4444,
   path: "/",
-  // Both files run in this order and share one data folder.
+  // The files run in this order and share one data folder.
   specs: [
     resolve(here, "first-run.e2e.ts"),
     resolve(here, "chat.e2e.ts"),
