@@ -45,7 +45,7 @@
   gap: var(--space-4);
 }
 
-.compare-field + .compare-field,
+.compare-start > .compare-field + .compare-field,
 .compare-start__pickers + .compare-field {
   margin-top: var(--space-5);
 }
