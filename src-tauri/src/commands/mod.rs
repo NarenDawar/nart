@@ -2,6 +2,7 @@
 //! the logic lives in the service modules so it can be tested without Tauri.
 
 pub mod chat;
+pub mod compare;
 pub mod conversations;
 pub mod first_run;
 pub mod library;

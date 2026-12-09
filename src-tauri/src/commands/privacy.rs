@@ -791,6 +791,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delete_all_stops_a_running_comparison_before_wiping() {
+        let r = rig();
+        create_conversation(&r.store, "x", None).unwrap();
+        // A comparison is writing: it ends (and frees its slot) a moment
+        // after it is told to stop, as a reply does.
+        let guard = r.streams.reserve(service::COMPARE_SLOT).unwrap();
+        let told = guard.cancel.clone();
+        let comparison = tokio::spawn(async move {
+            told.cancelled().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(guard);
+        });
+        let streams = r.streams.clone();
+        let idle_at_stop = Arc::new(AtomicBool::new(false));
+        let flag = idle_at_stop.clone();
+        delete_all(
+            r.target(),
+            false,
+            &r.streams.begin_delete().unwrap(),
+            move || flag.store(streams.is_idle(), Ordering::SeqCst),
+        )
+        .await
+        .unwrap();
+        comparison.await.unwrap();
+        // The engine was stopped only after the comparison let go.
+        assert!(idle_at_stop.load(Ordering::SeqCst));
+        assert!(list_conversations(&r.store, None).unwrap().is_empty());
+        assert!(r.streams.is_idle());
+    }
+
+    #[tokio::test]
+    async fn delete_all_deletes_nothing_when_a_comparison_will_not_stop() {
+        let r = rig();
+        create_conversation(&r.store, "keep me", None).unwrap();
+        let _hold = r.streams.reserve(service::COMPARE_SLOT).unwrap();
+        let err = delete_all_within(
+            r.target(),
+            true,
+            &r.streams.begin_delete().unwrap(),
+            || {},
+            Duration::from_millis(100),
+            Steps::REAL,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::Invalid(m) if m == MSG_DELETE_BUSY));
+        assert_eq!(list_conversations(&r.store, None).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn delete_all_deletes_nothing_when_a_reply_will_not_stop() {
         let r = rig();
         let c = create_conversation(&r.store, "keep me", None).unwrap();

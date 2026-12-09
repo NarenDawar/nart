@@ -107,7 +107,16 @@
 }
 
 .sidebar__foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   padding-top: var(--space-2);
+}
+
+/* The open view (Compare or Settings), filled like a selected page. */
+.sidebar__action[aria-current="page"] {
+  background: var(--panel-hi);
+  color: var(--ink);
 }
 
 /* Status bar */

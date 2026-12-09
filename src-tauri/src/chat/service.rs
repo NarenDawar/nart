@@ -178,7 +178,16 @@ struct Slot {
 pub const MSG_DELETING: &str =
     "Your data is being deleted. Wait until that has finished, then try again.";
 
-/// Replies being written, at most one per conversation.
+/// The stream slot a blind comparison reserves. Real page ids are positive,
+/// so it never collides with a page, and a second comparison started while
+/// one runs gets `AppError::Busy`. It counts as a writer for the engine
+/// router like a page does (the engine it took is never stopped under it),
+/// and delete all data stops and waits for it like a page's reply. It is
+/// not a page: a reader that looks a slot key up as a page must skip it.
+pub const COMPARE_SLOT: ConversationId = ConversationId(-1);
+
+/// Replies being written, at most one per conversation (plus at most one
+/// comparison, under `COMPARE_SLOT`).
 #[derive(Default)]
 pub struct ActiveStreams {
     inner: Mutex<HashMap<ConversationId, Slot>>,
@@ -255,18 +264,46 @@ impl ActiveStreams {
         }
     }
 
-    /// Whether a page other than `except` holds its slot with the engine of
-    /// generation `generation`: that engine must not be stopped now.
-    pub(crate) fn engine_in_use(&self, generation: u64, except: Option<ConversationId>) -> bool {
+    /// The slots other than `except` that hold the engine of generation
+    /// `generation` (pages, and `COMPARE_SLOT`): that engine must not be
+    /// stopped while any does, and a refusal can say which kind of writer
+    /// holds it.
+    pub(crate) fn engine_users(
+        &self,
+        generation: u64,
+        except: Option<ConversationId>,
+    ) -> Vec<ConversationId> {
         self.lock()
             .iter()
-            .any(|(c, s)| Some(*c) != except && s.engine == Some(generation))
+            .filter(|(c, s)| Some(**c) != except && s.engine == Some(generation))
+            .map(|(c, _)| *c)
+            .collect()
+    }
+
+    /// Whether the only thing being written is a comparison (no page reply).
+    pub fn only_comparison(&self) -> bool {
+        let map = self.lock();
+        !map.is_empty() && map.keys().all(|c| *c == COMPARE_SLOT)
     }
 
     /// Stops the reply `reply` if it is being written. Returns whether it was.
     pub fn stop(&self, reply: MessageId) -> bool {
         let map = self.lock();
         match map.values().find(|s| s.reply == Some(reply)) {
+            Some(slot) => {
+                slot.cancel.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Asks whatever holds slot `c` to stop, by its key rather than its
+    /// reply: `stop` finds a page's reply by message id, but a comparison
+    /// (`COMPARE_SLOT`) has no reply id, so a command that kept no handle
+    /// stops it here. Returns whether the slot was held.
+    pub fn stop_slot(&self, c: ConversationId) -> bool {
+        match self.lock().get(&c) {
             Some(slot) => {
                 slot.cancel.cancel();
                 true
@@ -317,7 +354,9 @@ impl ActiveStreams {
 pub struct StreamGuard {
     streams: Arc<ActiveStreams>,
     conversation: ConversationId,
-    cancel: CancellationToken,
+    /// Cancelled when the holder is asked to stop (`stop`, `stop_slot`,
+    /// `stop_all`).
+    pub(crate) cancel: CancellationToken,
 }
 
 impl Drop for StreamGuard {

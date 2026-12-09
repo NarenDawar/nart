@@ -9,8 +9,9 @@ pub mod hf;
 
 use crate::catalog::{Catalog, CatalogModel};
 use crate::chat::attachments::is_remote_or_device_path;
-use crate::chat::service::ActiveStreams;
+use crate::chat::service::{ActiveStreams, COMPARE_SLOT};
 use crate::commands::first_run::{CALIBRATION, DEFAULT_MODEL_ID, ModelCard};
+use crate::compare::MSG_COMPARE_RUNNING;
 use crate::engine::calibrate::Calibration;
 use crate::error::{AppError, Result};
 use crate::hardware::HardwareInfo;
@@ -225,7 +226,8 @@ pub fn set_default_model(store: &Store, catalog: &Catalog, id: i64) -> Result<()
 
 /// Deletes an installed model's file and its row.
 ///
-/// Refused while a reply is being written with it, and for the default
+/// Refused while a reply is being written with it, while any comparison
+/// runs (`MSG_COMPARE_RUNNING`), and for the default
 /// model (new pages would be left without one, and pages that follow the
 /// default would change model without being asked).
 pub fn delete_model(
@@ -261,6 +263,10 @@ pub fn check_delete(
     let row = models::get(store, id)?;
     let default = default_installed_id(store, catalog);
     for page in streams.active_conversations() {
+        // A comparison is not a page, and its sides may load any model.
+        if page == COMPARE_SLOT {
+            return Err(AppError::Invalid(MSG_COMPARE_RUNNING.into()));
+        }
         // A page that vanished meanwhile is not using anything.
         let Ok(choice) = get_engine_choice(store, page) else {
             continue;
@@ -520,7 +526,8 @@ fn move_and_register(
 mod tests {
     use super::*;
     use crate::catalog::{self, CatalogRole};
-    use crate::chat::service::ActiveStreams;
+    use crate::chat::service::{ActiveStreams, COMPARE_SLOT};
+    use crate::compare::MSG_COMPARE_RUNNING;
     use crate::store::conversations::{EngineChoice, create_conversation, set_engine_choice};
     use crate::store::testutil::fresh;
     use std::sync::Arc;
@@ -767,6 +774,60 @@ mod tests {
         .unwrap();
         let _g = streams.reserve(page).unwrap();
         delete_model(&s, &streams, &c, other).unwrap();
+    }
+
+    #[test]
+    fn delete_model_refused_while_a_comparison_runs() {
+        let (d, _k, s) = fresh();
+        let c = catalog::load();
+        let dir = d.path().join("models");
+        let keep = install(&s, c.default_model(), &dir, b"default");
+        let other = install(&s, c.fallback_model(), &dir, b"other");
+        set_default_model(&s, &c, keep).unwrap();
+        let streams = Arc::new(ActiveStreams::default());
+        let compare = streams.reserve(COMPARE_SLOT).unwrap();
+        let err = delete_model(&s, &streams, &c, other).unwrap_err();
+        assert!(matches!(err, AppError::Invalid(m) if m == MSG_COMPARE_RUNNING));
+        assert!(matches!(
+            check_delete(&s, &streams, &c, other),
+            Err(AppError::Invalid(m)) if m == MSG_COMPARE_RUNNING
+        ));
+        // Nothing was touched.
+        assert!(dir.join(&c.fallback_model().file).is_file());
+        assert_eq!(models::list_installed(&s).unwrap().len(), 2);
+        // Once it ends, the delete goes ahead.
+        drop(compare);
+        delete_model(&s, &streams, &c, other).unwrap();
+        assert!(!dir.join(&c.fallback_model().file).exists());
+    }
+
+    #[test]
+    fn slot_readers_tolerate_the_compare_slot() {
+        let (d, _k, s) = fresh();
+        let c = catalog::load();
+        let dir = d.path().join("models");
+        let keep = install(&s, c.default_model(), &dir, b"default");
+        set_default_model(&s, &c, keep).unwrap();
+        let streams = Arc::new(ActiveStreams::default());
+        let _compare = streams.reserve(COMPARE_SLOT).unwrap();
+        assert!(streams.is_active(COMPARE_SLOT));
+        assert_eq!(streams.active_conversations(), vec![COMPARE_SLOT]);
+        assert!(!streams.is_idle());
+        // Marking and the "is the engine in use" check take any slot key.
+        streams.mark_engine(COMPARE_SLOT, 7);
+        assert_eq!(streams.engine_users(7, None), vec![COMPARE_SLOT]);
+        assert!(streams.engine_users(7, Some(COMPARE_SLOT)).is_empty());
+        // A comparison is never a remote reply, and looking it up as a page
+        // does not fail.
+        assert!(!crate::engine::router::remote_reply_in_flight(&s, &streams));
+        // Deleting a model is refused plainly, never with a lookup error.
+        assert!(matches!(
+            check_delete(&s, &streams, &c, keep),
+            Err(AppError::Invalid(m)) if m == MSG_COMPARE_RUNNING
+        ));
+        // Deleting a page is not blocked by the comparison.
+        let page = create_conversation(&s, "t", None).unwrap();
+        crate::commands::conversations::delete(&s, &streams, page).unwrap();
     }
 
     // ---- set_model_dir

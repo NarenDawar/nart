@@ -6,6 +6,10 @@ interface SidebarProps {
   onNewPage: () => void;
   /** Shown in the footer only when settings exist to open. */
   onOpenSettings?: () => void;
+  /** Shown in the footer, above Settings. */
+  onOpenCompare?: () => void;
+  /** The footer entry whose view is open, marked for screen readers too. */
+  current?: "compare" | "settings" | null;
   /** The conversation list. */
   children?: ReactNode;
 }
@@ -14,7 +18,13 @@ interface SidebarProps {
  * Wordmark, then the page navigation (new page and the list), then settings
  * outside the navigation landmark.
  */
-export function Sidebar({ onNewPage, onOpenSettings, children }: SidebarProps) {
+export function Sidebar({
+  onNewPage,
+  onOpenSettings,
+  onOpenCompare,
+  current = null,
+  children,
+}: SidebarProps) {
   return (
     <div className="sidebar">
       <div className="sidebar__wordmark" translate="no">
@@ -27,16 +37,30 @@ export function Sidebar({ onNewPage, onOpenSettings, children }: SidebarProps) {
         </button>
         <div className="sidebar__list">{children}</div>
       </nav>
-      {onOpenSettings && (
+      {(onOpenSettings ?? onOpenCompare) && (
         <div className="sidebar__foot">
-          <button
-            type="button"
-            className="sidebar__action sidebar__action--quiet"
-            onClick={onOpenSettings}
-          >
-            <Icon.Sliders />
-            Settings
-          </button>
+          {onOpenCompare && (
+            <button
+              type="button"
+              className="sidebar__action sidebar__action--quiet"
+              aria-current={current === "compare" ? "page" : undefined}
+              onClick={onOpenCompare}
+            >
+              <Icon.Columns />
+              Compare
+            </button>
+          )}
+          {onOpenSettings && (
+            <button
+              type="button"
+              className="sidebar__action sidebar__action--quiet"
+              aria-current={current === "settings" ? "page" : undefined}
+              onClick={onOpenSettings}
+            >
+              <Icon.Sliders />
+              Settings
+            </button>
+          )}
         </div>
       )}
     </div>

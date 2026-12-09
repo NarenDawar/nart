@@ -6,6 +6,7 @@ import { StatusBar } from "./app/StatusBar";
 import { APP_NAME } from "./brand";
 import { setAppearance } from "./app/appearance";
 import { ChatView } from "./features/chat/ChatView";
+import { Compare } from "./features/compare/Compare";
 import { ConversationList, useConversations } from "./features/conversations/ConversationList";
 import { FirstRun, SetupFrame } from "./features/first-run/FirstRun";
 import { KeyMissingScreen } from "./features/first-run/KeyMissingScreen";
@@ -14,11 +15,14 @@ import { UnlockScreen } from "./features/unlock/UnlockScreen";
 import { commands, type AppStatus, type ConversationId } from "./ipc/bindings";
 import { errorText } from "./ipc/errors";
 
-/** The notebook itself: page list on the left, the page (or Settings) in the middle. */
+/** What the middle of the notebook shows. */
+type View = "page" | "settings" | "compare";
+
+/** The notebook itself: page list on the left, the page (or Settings, or Compare) in the middle. */
 function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void }) {
   const pages = useConversations();
   const [selected, setSelected] = useState<ConversationId | null>(null);
-  const [inSettings, setInSettings] = useState(false);
+  const [view, setView] = useState<View>("page");
   /** Where Settings opens when the page's picker sent the person there. */
   const [settingsFocus, setSettingsFocus] = useState<"models" | "presets" | null>(null);
   const refresh = pages.refresh;
@@ -28,23 +32,65 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
     commands.getSettings().then(setAppearance, () => undefined);
   }, []);
 
-  const title = inSettings
-    ? "Settings"
-    : selected === null
-      ? "New page"
-      : (pages.items.find((p) => p.id === selected)?.title ?? "");
+  const title =
+    view === "settings"
+      ? "Settings"
+      : view === "compare"
+        ? "Compare"
+        : selected === null
+          ? "New page"
+          : (pages.items.find((p) => p.id === selected)?.title ?? "");
+
+  const manage = (where: "models" | "presets") => {
+    setSettingsFocus(where);
+    setView("settings");
+  };
+
+  const main = (() => {
+    switch (view) {
+      case "settings":
+        return <Settings onDeleted={onDeleted} focus={settingsFocus} />;
+      case "compare":
+        return (
+          <Compare
+            onOpenPage={(id) => {
+              setSelected(id);
+              setView("page");
+              void refresh();
+            }}
+            onManage={manage}
+          />
+        );
+      case "page":
+        return (
+          <ChatView
+            conversationId={selected}
+            onCreated={(id) => {
+              setSelected(id);
+              void refresh();
+            }}
+            onChanged={() => void refresh()}
+            onManage={manage}
+          />
+        );
+    }
+  })();
 
   return (
     <AppShell
       sidebar={
         <Sidebar
+          current={view === "page" ? null : view}
           onNewPage={() => {
             setSelected(null);
-            setInSettings(false);
+            setView("page");
+          }}
+          onOpenCompare={() => {
+            setView("compare");
           }}
           onOpenSettings={() => {
             setSettingsFocus(null);
-            setInSettings(true);
+            setView("settings");
           }}
         >
           <ConversationList
@@ -53,10 +99,10 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
             error={pages.error}
             search={pages.search}
             onSearch={pages.setSearch}
-            selectedId={inSettings ? null : selected}
+            selectedId={view === "page" ? selected : null}
             onSelect={(id) => {
               setSelected(id);
-              setInSettings(false);
+              setView("page");
             }}
             onRename={pages.rename}
             onDelete={async (id) => {
@@ -75,24 +121,7 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
           <StatusBar />
         </>
       }
-      main={
-        inSettings ? (
-          <Settings onDeleted={onDeleted} focus={settingsFocus} />
-        ) : (
-          <ChatView
-            conversationId={selected}
-            onCreated={(id) => {
-              setSelected(id);
-              void refresh();
-            }}
-            onChanged={() => void refresh()}
-            onManage={(where) => {
-              setSettingsFocus(where);
-              setInSettings(true);
-            }}
-          />
-        )
-      }
+      main={main}
     />
   );
 }

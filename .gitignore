@@ -6,3 +6,4 @@ src-tauri/binaries/
 *.gguf
 .pytest_cache/
 __pycache__/
+.oc-tasks/

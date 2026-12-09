@@ -17,6 +17,8 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 export const MODEL_FILE = "SmolLM2-135M-Instruct-Q8_0.gguf";
+export const SECOND_MODEL_ID = "e2e-second";
+export const SECOND_MODEL_NAME = "Second test model";
 
 /** Where the test model lives: MOSS_E2E_MODEL, the dev folder, or the CI cache. */
 export function findModel(): string {
@@ -128,6 +130,13 @@ export async function startHarness(): Promise<Harness> {
       models: [
         { role: "default", id: "e2e-default", ...entry },
         { role: "fallback", id: "e2e-fallback", ...entry },
+        {
+          ...entry,
+          role: "library",
+          id: "e2e-second",
+          name: "Second test model",
+          file: "Second-test-model-Q8_0.gguf",
+        },
       ],
     }),
   );

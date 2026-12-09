@@ -48,6 +48,27 @@ export const commands = {
 	 *  so picked files can be re-checked when the branch changes.
 	 */
 	pageRoom: (conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<PageRoom>("page_room", { conversationId, leafId }, options),
+	/**
+	 *  Starts a comparison of two installed models on one question and returns
+	 *  its id at once; the answers arrive through `compare://stream`. Which
+	 *  model is A and which is B is chosen at random and never told before the
+	 *  vote.
+	 */
+	startCompare: (prompt: string, modelOne: number, modelTwo: number, options?: InvokeOptions) => __TAURI_INVOKE<CompareId>("start_compare", { prompt, modelOne, modelTwo }, options),
+	/**  Stops the comparison being written. The answers so far are kept. */
+	stopCompare: (id: CompareId, options?: InvokeOptions) => __TAURI_INVOKE<void>("stop_compare", { id }, options),
+	/**  Writes every answer that is not finished again. */
+	retryCompare: (id: CompareId, options?: InvokeOptions) => __TAURI_INVOKE<null>("retry_compare", { id }, options),
+	getCompare: (id: CompareId, options?: InvokeOptions) => __TAURI_INVOKE<CompareView>("get_compare", { id }, options),
+	listCompares: (options?: InvokeOptions) => __TAURI_INVOKE<CompareSummary[]>("list_compares", undefined, options),
+	/**  Picks the better answer (or a tie, or both bad) and reveals the models. */
+	voteCompare: (id: CompareId, verdict: Verdict, options?: InvokeOptions) => __TAURI_INVOKE<Reveal>("vote_compare", { id, verdict }, options),
+	deleteCompare: (id: CompareId, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_compare", { id }, options),
+	/**
+	 *  Opens an ordinary page with the prompt and the chosen side's answer, using
+	 *  that side's model. Only after the vote.
+	 */
+	keepChatting: (id: CompareId, side: Side, options?: InvokeOptions) => __TAURI_INVOKE<ConversationId>("keep_chatting", { id, side }, options),
 	/**  Every page, newest first, optionally filtered by `search`. */
 	listConversations: (search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ConversationSummary[]>("list_conversations", { search }, options),
 	/**
@@ -153,7 +174,7 @@ export const commands = {
 	hfDownload: (repo: string, file: string, revision: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("hf_download", { repo, file, revision }, options),
 	/**
 	 *  Deletes an installed model's file. Refused while a page is writing a
-	 *  reply with it, and for the default model. A loaded model is unloaded
+	 *  reply with it, while a comparison runs, and for the default model. A loaded model is unloaded
 	 *  first (Windows will not delete a file that is open); the default model
 	 *  is loaded again afterwards.
 	 */
@@ -227,6 +248,7 @@ export const commands = {
 /** Events */
 export const events = {
 	chatStream: makeEvent<ChatStream, ChatStream>("chat://stream"),
+	compareStream: makeEvent<CompareStream, CompareStream>("compare://stream"),
 	netActivity: makeEvent<NetActivityEvent, NetActivityEvent>("net://activity"),
 	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
 };
@@ -332,6 +354,56 @@ export type ChatStream = {
 	 *  (`max_tokens`) rather than because it was finished.
 	 */
 	lengthLimited: boolean,
+};
+
+export type CompareId = number;
+
+/**  Payload of the comparison stream event. Never names a model. */
+export type CompareStream = {
+	session: CompareId,
+	side: Side,
+	kind: CompareStreamKind,
+	text: string | null,
+};
+
+/**  What a `CompareStream` event reports. */
+export type CompareStreamKind = 
+/**
+ *  The side's model is being loaded (sent before a side whose model is
+ *  not the loaded one).
+ */
+"loading" | 
+/**  `text` is the next piece of the side's answer. */
+"token" | 
+/**  The side's answer is complete. */
+"done" | 
+/**
+ *  The side failed or was stopped; `text` is a plain sentence. The
+ *  answer so far is kept.
+ */
+"error";
+
+/**  One line of the comparison list. */
+export type CompareSummary = {
+	id: CompareId,
+	/**  The first 120 characters of the question. */
+	prompt: string,
+	createdAt: number,
+	voted: boolean,
+	reveal: Reveal | null,
+};
+
+/**  One comparison as the window shows it. No model name or id before the vote. */
+export type CompareView = {
+	id: CompareId,
+	prompt: string,
+	answerA: string,
+	answerB: string,
+	statusA: SideStatus,
+	statusB: SideStatus,
+	/**  Both answers are finished and no pick was made yet. */
+	canVote: boolean,
+	reveal: Reveal | null,
 };
 
 /**
@@ -669,6 +741,16 @@ export type RemoteView = {
 	reachable: boolean | null,
 };
 
+/**
+ *  Which model wrote which answer, and what the person picked. Present only
+ *  after the vote.
+ */
+export type Reveal = {
+	nameA: string,
+	nameB: string,
+	verdict: Verdict,
+};
+
 export type Role = "system" | "user" | "assistant";
 
 /**  Ids of the messages a send created (or, for `regenerate`, reused). */
@@ -719,6 +801,14 @@ export type SiblingInfo = {
 	/**  Ids of all siblings (including this message), oldest first (`created_at`, then id). */
 	ids: MessageId[],
 };
+
+/**
+ *  Which of the two answers. A and B carry no meaning of their own: the
+ *  caller decided which model sits on which side when the session was made.
+ */
+export type Side = "a" | "b";
+
+export type SideStatus = "pending" | "running" | "done" | "failed";
 
 /**  What a `ChatStream` event reports. */
 export type StreamKind = 
@@ -782,6 +872,9 @@ export type ThreadMessage = {
 	 */
 	marker: SwitchMarker | null,
 };
+
+/**  The reader's choice once both answers are in. */
+export type Verdict = "a" | "b" | "tie" | "both_bad";
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;
