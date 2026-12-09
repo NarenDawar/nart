@@ -1,3 +1,4 @@
+pub mod compare;
 pub mod conversations;
 pub mod key;
 pub mod models;
@@ -21,6 +22,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/001_init.sql")),
         M::up(include_str!("migrations/002_library_presets_remote.sql")),
         M::up(include_str!("migrations/003_models_autoincrement.sql")),
+        M::up(include_str!("migrations/004_compare.sql")),
     ])
 }
 
@@ -121,6 +123,16 @@ impl Store {
         migrations().to_latest(&mut conn)?;
         conn.execute(
             "UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'",
+            [],
+        )?;
+        // A comparison side that was still being written when the app closed
+        // will never finish. Keep the partial text and mark it failed.
+        conn.execute(
+            "UPDATE compare_sessions SET status_a = 'failed' WHERE status_a IN ('running', 'pending')",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE compare_sessions SET status_b = 'failed' WHERE status_b IN ('running', 'pending')",
             [],
         )?;
         Ok(Some(conn))
@@ -600,8 +612,8 @@ mod tests {
                 "Balanced (Plan 1 id 2) (Plan 1 id 4)",
             ]
         );
-        // The migration is complete: version 3, no leftover table.
-        assert_eq!(count(&s, "PRAGMA user_version"), 3);
+        // The migration is complete: the latest version, no leftover table.
+        assert_eq!(count(&s, "PRAGMA user_version"), 4);
         assert_eq!(
             count(
                 &s,
