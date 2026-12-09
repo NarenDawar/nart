@@ -8,7 +8,10 @@ import { About } from "./About";
 import { DataControls } from "./DataControls";
 import { PassphraseControls } from "./PassphraseControls";
 import { NetworkLog } from "./NetworkLog";
+import { Switch } from "./Switch";
+import { Updates } from "./Updates";
 import { useSettings } from "./useSettings";
+import type { UpdateState } from "./useUpdate";
 import "../first-run/firstRun.css";
 import "../conversations/conversations.css";
 import "./settings.css";
@@ -50,40 +53,6 @@ function Choice<T extends string>({
           </label>
         ))}
       </div>
-    </div>
-  );
-}
-
-function Switch({
-  label,
-  help,
-  checked,
-  onChange,
-}: {
-  label: string;
-  help: string;
-  checked: boolean;
-  onChange: (on: boolean) => void;
-}) {
-  const helpId = useId();
-  return (
-    <div className="setting setting--switch">
-      <label className="switch-row">
-        <input
-          type="checkbox"
-          role="switch"
-          className="switch"
-          checked={checked}
-          aria-describedby={helpId}
-          onChange={(e) => {
-            onChange(e.target.checked);
-          }}
-        />
-        <span className="setting__label">{label}</span>
-      </label>
-      <p className="setting__help" id={helpId}>
-        {help}
-      </p>
     </div>
   );
 }
@@ -198,14 +167,17 @@ function ContextSize({
   );
 }
 
-/** The Settings page: appearance, models, presets, privacy, your data, advanced. */
+/** The Settings page: appearance, models, presets, privacy, your data, advanced, updates. */
 export function Settings({
   onDeleted,
   focus = null,
+  update: updater,
 }: {
   onDeleted: (notice: string | null) => void;
   /** A section to bring into view on opening (from the page's model picker). */
-  focus?: "models" | "presets" | null;
+  focus?: "models" | "presets" | "updates" | null;
+  /** The update state, when the notebook supplies it. */
+  update?: UpdateState;
 }) {
   const { settings, error, update, reload } = useSettings();
   const loaded = settings !== null;
@@ -307,12 +279,6 @@ export function Settings({
             example to download a model.
           </p>
           <NetworkLog />
-          <Switch
-            label="Check for updates automatically"
-            help="Off unless you turn it on. Each check appears in the network log."
-            checked={settings.updateChecks}
-            onChange={(updateChecks) => void update({ updateChecks })}
-          />
           <div className="settings-sub">
             <h3 className="settings-sub__title">How your pages are protected</h3>
             <p className="settings-sub__lead">
@@ -359,6 +325,14 @@ export function Settings({
           )}
           <RemoteSettings />
         </section>
+
+        {updater !== undefined && (
+          <Updates
+            update={updater}
+            autoCheck={settings.updateChecks}
+            onAutoCheck={(updateChecks) => void update({ updateChecks })}
+          />
+        )}
 
         <About />
       </div>

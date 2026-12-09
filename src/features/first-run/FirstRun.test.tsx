@@ -29,6 +29,7 @@ vi.mock("../../ipc/bindings", () => ({
     getThread: vi.fn(),
     pageRoom: vi.fn(),
     getSettings: vi.fn(),
+    availableUpdate: vi.fn(),
   },
   events: {
     netActivity: {
@@ -44,6 +45,9 @@ vi.mock("../../ipc/bindings", () => ({
       }),
     },
     chatStream: {
+      listen: vi.fn(() => Promise.resolve(() => undefined)),
+    },
+    updateProgress: {
       listen: vi.fn(() => Promise.resolve(() => undefined)),
     },
   },
@@ -131,6 +135,7 @@ beforeEach(() => {
     showAdvanced: false,
     contextOverride: null,
   });
+  vi.mocked(commands.availableUpdate).mockResolvedValue(null);
 });
 
 test("welcome says everything stays on this computer", async () => {

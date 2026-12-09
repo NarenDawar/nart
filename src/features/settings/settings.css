@@ -371,3 +371,20 @@
   border-radius: var(--radius-control);
   resize: vertical;
 }
+
+/* Updates: the card offering the version found by a check. */
+
+.update-card {
+  margin-top: var(--space-5);
+}
+
+.update-card__notes {
+  max-width: 62ch;
+  margin-top: var(--space-2);
+  color: var(--ink-2);
+  white-space: pre-line;
+}
+
+.update-card .primary-button {
+  margin-top: var(--space-4);
+}

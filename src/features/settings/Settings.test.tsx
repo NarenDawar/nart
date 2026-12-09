@@ -24,6 +24,18 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 
 import { commands } from "../../ipc/bindings";
 import { Settings } from "./Settings";
+import type { UpdateState } from "./useUpdate";
+
+const UPDATE_STUB: UpdateState = {
+  available: null,
+  checking: false,
+  result: null,
+  error: null,
+  installing: false,
+  progress: null,
+  check: () => undefined,
+  install: () => undefined,
+};
 
 const BASE: SettingsView = {
   theme: "system",
@@ -142,7 +154,7 @@ test("appearance choices are saved and applied at once", async () => {
 
 test("update checks are off by default and the switch saves", async () => {
   const user = userEvent.setup();
-  render(<Settings onDeleted={() => undefined} />);
+  render(<Settings onDeleted={() => undefined} update={UPDATE_STUB} />);
   const sw = await screen.findByRole("switch", { name: "Check for updates automatically" });
   expect(sw).not.toBeChecked();
   await user.click(sw);
@@ -156,7 +168,7 @@ test("a failed save says so and puts the control back", async () => {
     message:
       "Your notebook could not be read or saved just now. Try again in a moment. If it keeps happening, close the app and open it again.",
   });
-  render(<Settings onDeleted={() => undefined} />);
+  render(<Settings onDeleted={() => undefined} update={UPDATE_STUB} />);
   const sw = await screen.findByRole("switch", { name: "Check for updates automatically" });
   await user.click(sw);
   expect(await screen.findByRole("alert")).toHaveTextContent(/could not be read or saved/);
