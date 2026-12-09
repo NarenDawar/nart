@@ -1,0 +1,388 @@
+/* Nart landing page. Colours and type are the app's own (src/design). */
+
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("fonts/HankenGrotesk-400.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("fonts/HankenGrotesk-500.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("fonts/HankenGrotesk-600.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Literata";
+  src: url("fonts/Literata-400.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Literata";
+  src: url("fonts/Literata-500.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Literata";
+  src: url("fonts/Literata-400-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --ground: #f3f4ee;
+  --panel: #e7ebe1;
+  --ink: #1e2520;
+  --ink-2: #56614f;
+  --line: #d3d9cb;
+  --accent: #3f6b3b;
+  --accent-hover: #345a31;
+  --on-accent: #f3f4ee;
+  --margin-fill: #668c5e;
+  --selection: #c5d8b9;
+  --shot-shadow: 0 1px 2px rgb(30 37 32 / 0.06), 0 12px 32px -12px rgb(30 37 32 / 0.18);
+
+  --font-ui: "Hanken Grotesk", system-ui, sans-serif;
+  --font-page: "Literata", Georgia, serif;
+  --margin-x: clamp(1.25rem, 5vw, 4.5rem);
+  --text-x: calc(var(--margin-x) + clamp(1.25rem, 3vw, 2.5rem));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #191c18;
+    --panel: #20241f;
+    --ink: #e3e6dd;
+    --ink-2: #a7b09f;
+    --line: #2f352e;
+    --accent: #9bbe91;
+    --accent-hover: #b1cda8;
+    --on-accent: #191c18;
+    --margin-fill: #6f9566;
+    --selection: #3d5537;
+    --shot-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 16px 40px -16px rgb(0 0 0 / 0.6);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  scrollbar-color: var(--line) var(--ground);
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  caret-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--selection);
+  color: var(--ink);
+}
+
+a {
+  color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.skip {
+  position: absolute;
+  top: -100px;
+  left: var(--text-x);
+  padding: 0.5rem 0.75rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: 6px;
+  z-index: 10;
+}
+.skip:focus {
+  top: 0.75rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The margin rule, as in the app: a pale line that fills with ink as you read. */
+.margin {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: var(--margin-x);
+  width: 3px;
+  background: var(--line);
+  border-radius: 2px;
+  z-index: 0;
+}
+.margin__ink {
+  height: 100%;
+  background: var(--margin-fill);
+  border-radius: 2px;
+  transform-origin: top;
+  transform: scaleY(0.45);
+}
+@supports (animation-timeline: scroll()) {
+  .margin__ink {
+    animation: ink linear both;
+    animation-timeline: scroll(root);
+  }
+  @keyframes ink {
+    from {
+      transform: scaleY(0.06);
+    }
+    to {
+      transform: scaleY(1);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .margin__ink {
+    animation: none;
+    transform: scaleY(0.45);
+  }
+}
+
+.top,
+main,
+.foot {
+  position: relative;
+  z-index: 1;
+  padding-left: var(--text-x);
+  padding-right: clamp(1.25rem, 5vw, 4.5rem);
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 1.25rem;
+  padding-bottom: 1.25rem;
+}
+.mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 1.125rem;
+  text-decoration: none;
+}
+.top nav a {
+  color: var(--ink-2);
+  font-weight: 500;
+  text-decoration: none;
+}
+.top nav a:hover {
+  color: var(--ink);
+}
+
+h1,
+h2 {
+  font-family: var(--font-page);
+  font-weight: 500;
+  text-wrap: balance;
+  letter-spacing: -0.015em;
+  margin: 0;
+}
+
+.hero {
+  padding-top: clamp(3rem, 9vh, 6.5rem);
+}
+.hero h1 {
+  max-width: 17ch;
+  font-size: clamp(2.375rem, 6vw, 4.25rem);
+  line-height: 1.08;
+}
+.lead {
+  max-width: 58ch;
+  margin: 1.5rem 0 0;
+  color: var(--ink-2);
+  font-family: var(--font-page);
+  font-size: clamp(1.125rem, 1.6vw, 1.3125rem);
+  line-height: 1.55;
+}
+
+.get {
+  margin-top: 2rem;
+}
+.get__note {
+  margin: 0.75rem 0 0;
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+.get__note a {
+  white-space: nowrap;
+}
+
+.button {
+  display: inline-block;
+  padding: 0.8125rem 1.375rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: 8px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.button:hover {
+  background: var(--accent-hover);
+}
+.button[aria-disabled="true"] {
+  background: var(--panel);
+  color: var(--ink-2);
+  cursor: default;
+}
+
+.shot {
+  display: block;
+  margin: 0;
+}
+.shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+  box-shadow: var(--shot-shadow);
+}
+.shot--hero {
+  max-width: 1120px;
+  margin-top: clamp(2.5rem, 6vh, 4rem);
+}
+
+.feature {
+  display: grid;
+  gap: 2rem;
+  max-width: 1120px;
+  padding-top: clamp(5rem, 12vh, 8rem);
+}
+.feature h2 {
+  font-size: clamp(1.625rem, 3vw, 2.25rem);
+  line-height: 1.2;
+}
+.feature__text {
+  max-width: 62ch;
+}
+.feature__text p {
+  margin: 1rem 0 0;
+  color: var(--ink-2);
+}
+.feature__text p a {
+  font-weight: 500;
+}
+
+@media (min-width: 960px) {
+  .feature:has(.shot) {
+    grid-template-columns: minmax(18rem, 5fr) 7fr;
+    align-items: start;
+    gap: 3.5rem;
+  }
+  .feature:has(.shot) .feature__text {
+    position: sticky;
+    top: 3rem;
+  }
+}
+
+table {
+  width: 100%;
+  margin-top: 1.5rem;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+th {
+  padding: 0 0 0.5rem;
+  color: var(--ink-2);
+  font-weight: 500;
+  font-size: 0.8125rem;
+  text-align: left;
+}
+td {
+  padding: 0.625rem 1rem 0.625rem 0;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+}
+td:last-child {
+  padding-right: 0;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.aside {
+  font-size: 0.9375rem;
+}
+
+.end {
+  padding-top: clamp(6rem, 14vh, 9rem);
+  padding-bottom: clamp(4rem, 10vh, 6rem);
+}
+.end h2 {
+  font-size: clamp(1.75rem, 3.5vw, 2.5rem);
+}
+.end p {
+  margin: 1.5rem 0 0;
+}
+
+.foot {
+  padding-top: 1.5rem;
+  padding-bottom: 2.5rem;
+  border-top: 1px solid var(--line);
+  margin-left: var(--text-x);
+  padding-left: 0;
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+.foot p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  margin: 0;
+}
+.foot a {
+  color: var(--ink-2);
+}
+.foot a:hover {
+  color: var(--ink);
+}
+
+@media (max-width: 520px) {
+  td:last-child {
+    white-space: normal;
+  }
+}

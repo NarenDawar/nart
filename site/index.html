@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Nart: write with an AI model that stays on your PC</title>
+    <meta
+      name="description"
+      content="Nart is a free, open source notebook for writing with an AI model that runs on your own Windows PC. No account, no cloud, and it only goes online when you ask."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f3f4ee" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#191c18" media="(prefers-color-scheme: dark)" />
+    <meta property="og:title" content="Nart" />
+    <meta
+      property="og:description"
+      content="A notebook for writing with an AI model that runs on your own PC."
+    />
+    <meta property="og:image" content="https://narendawar.github.io/moss/img/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="fonts/Literata-400.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+    <script src="download.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="margin" aria-hidden="true"><div class="margin__ink"></div></div>
+
+    <header class="top">
+      <a class="mark" href="./" aria-label="Nart home">
+        <img src="img/logo.svg" alt="" width="28" height="28" />
+        <span>Nart</span>
+      </a>
+      <nav aria-label="Site">
+        <a href="https://github.com/NarenDawar/moss">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <h1 id="hero-title">Write with an AI model that never leaves your PC.</h1>
+        <p class="lead">
+          Nart is a notebook. You write on a page, a model running on your own computer answers on
+          the same page, and nothing goes online unless you ask. No account, no cloud, free and open
+          source.
+        </p>
+        <div class="get" id="get">
+          <a
+            class="button"
+            id="download"
+            href="https://github.com/NarenDawar/moss/releases/latest/download/Nart-Setup-x64.exe"
+            >Download for Windows</a
+          >
+          <p class="get__note" id="download-note">
+            Windows 10 or 11, 64-bit. About 4 GB free for the first model.
+          </p>
+        </div>
+        <picture class="shot shot--hero">
+          <source srcset="img/chat-dark.png" media="(prefers-color-scheme: dark)" />
+          <img
+            src="img/chat-light.png"
+            width="1280"
+            height="800"
+            alt="A page in Nart: a question about drive times, a reply with a short Python script, and the ink line in the left margin about half full."
+          />
+        </picture>
+      </section>
+
+      <section class="feature" aria-labelledby="f-memory">
+        <div class="feature__text">
+          <h2 id="f-memory">A margin that tells the truth about memory</h2>
+          <p>
+            Every model can only hold so much of a conversation in mind. The line in the margin
+            fills like ink as a page uses that room up, the same way it is filling down the side of
+            this page as you read. When it gets full, Nart condenses older messages and marks the
+            spot, instead of quietly forgetting the start of your page.
+          </p>
+        </div>
+      </section>
+
+      <section class="feature" aria-labelledby="f-models">
+        <div class="feature__text">
+          <h2 id="f-models">Models picked for the PC you have</h2>
+          <p>
+            The first run looks at your processor, memory and graphics card, downloads one model
+            that fits, and times a short reply so you know what to expect. The library says plainly
+            whether each model runs well, runs slowly, or is too big for your machine. You can also
+            search Hugging Face for more.
+          </p>
+        </div>
+        <picture class="shot">
+          <source srcset="img/models-dark.png" media="(prefers-color-scheme: dark)" />
+          <img
+            src="img/models-light.png"
+            width="1280"
+            height="800"
+            loading="lazy"
+            alt="Settings, Models: the models on this computer and a list of more models, each with its size and license."
+          />
+        </picture>
+      </section>
+
+      <section class="feature" aria-labelledby="f-compare">
+        <div class="feature__text">
+          <h2 id="f-compare">Compare two models without knowing which is which</h2>
+          <p>
+            Ask both the same question. The answers come back as A and B, assigned at random, and
+            the names stay hidden until you vote. Then keep chatting with the one you liked,
+            starting from its answer.
+          </p>
+        </div>
+        <picture class="shot">
+          <source srcset="img/compare-dark.png" media="(prefers-color-scheme: dark)" />
+          <img
+            src="img/compare-light.png"
+            width="1280"
+            height="800"
+            loading="lazy"
+            alt="A finished comparison: two short haiku side by side as Answer A and Answer B, B chosen as better, with buttons to keep chatting with either model."
+          />
+        </picture>
+      </section>
+
+      <section class="feature feature--privacy" aria-labelledby="f-privacy">
+        <div class="feature__text">
+          <h2 id="f-privacy">What goes online, and when</h2>
+          <p>
+            Your pages are kept in an encrypted database on your PC. Nart works offline, and goes
+            online only for things you start. Each request is written to a log you can read in
+            Settings.
+          </p>
+          <table>
+            <caption class="visually-hidden">
+              Every reason Nart uses the internet
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">When</th>
+                <th scope="col">Where</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>You download or search for a model</td>
+                <td>Hugging Face</td>
+              </tr>
+              <tr>
+                <td>You turn on update checks, or press Check now</td>
+                <td>GitHub</td>
+              </tr>
+              <tr>
+                <td>You install an update</td>
+                <td>GitHub</td>
+              </tr>
+              <tr>
+                <td>You connect a model on another computer</td>
+                <td>The address you gave it</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="aside">Update checks are off unless you turn them on. There is no telemetry.</p>
+        </div>
+        <picture class="shot">
+          <source srcset="img/network-log-dark.png" media="(prefers-color-scheme: dark)" />
+          <img
+            src="img/network-log-light.png"
+            width="1280"
+            height="800"
+            loading="lazy"
+            alt="Settings, Privacy: the network log listing each request with the time, the website and why, such as downloading a model from huggingface.co."
+          />
+        </picture>
+      </section>
+
+      <section class="feature" aria-labelledby="f-built">
+        <div class="feature__text">
+          <h2 id="f-built">Built with Claude Code</h2>
+          <p>
+            Nart was built by one person working with Claude Code, Anthropic's coding agent: a
+            design spec, four plans, and a review of every task. The README tells the whole story,
+            including what was hard and what has not been tested for real yet.
+          </p>
+          <p>
+            <a href="https://github.com/NarenDawar/moss#built-with-claude-code"
+              >Read how it was made</a
+            >
+          </p>
+        </div>
+      </section>
+
+      <section class="end" aria-labelledby="end-title">
+        <h2 id="end-title">Try it on your own PC</h2>
+        <p>
+          <a
+            class="button"
+            href="https://github.com/NarenDawar/moss/releases/latest/download/Nart-Setup-x64.exe"
+            data-download
+            >Download for Windows</a
+          >
+        </p>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <p>
+        <a href="https://github.com/NarenDawar/moss">Source on GitHub</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/NarenDawar/moss/blob/main/LICENSE">MIT license</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/NarenDawar/moss/releases">All releases</a>
+      </p>
+    </footer>
+  </body>
+</html>
