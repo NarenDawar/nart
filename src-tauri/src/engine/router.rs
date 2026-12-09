@@ -46,6 +46,7 @@
 use crate::catalog::{self, Catalog};
 use crate::chat::service::{ActiveStreams, COMPARE_SLOT};
 use crate::commands::first_run::{EnginePhase, EngineSlot};
+use crate::compare::{COMPARE_LOADING_NAME, MSG_COMPARE_MODEL_UNAVAILABLE, MSG_COMPARE_RUNNING};
 use crate::engine::remote::{self as remote_engine, RemoteEngine};
 use crate::engine::{ChatMessage, ChatRequest, Engine, EngineSource, StreamEvent};
 use crate::error::{AppError, Result};
@@ -69,6 +70,10 @@ use tokio_util::sync::CancellationToken;
 
 /// Refused switch: another page is writing with the loaded engine.
 pub const MSG_SWITCH_BUSY: &str = "Another page is writing a reply with the model that is loaded now. Wait for it to finish, or stop it, then send again.";
+/// Refused switch: a comparison is writing with the loaded engine (and no
+/// page is).
+pub const MSG_SWITCH_COMPARE_BUSY: &str =
+    "A comparison is using the loaded model. Wait for it to finish, or stop it, then send again.";
 /// Refused unload (a folder move): a page is writing.
 pub const MSG_UNLOAD_BUSY: &str =
     "A reply is being written. Wait for it to finish, or stop it, then try again.";
@@ -670,13 +675,17 @@ impl EngineRouter {
     /// that holds stream slot `slot` (`chat::service::COMPARE_SLOT`); call it
     /// only while holding that slot. Local models only: it never uses the
     /// remote engine. The context size is the one a new page would get. A
-    /// missing row or file is refused with "This page's model (<name>) isn't
-    /// available." and no other model stands in.
+    /// missing row or file is refused with `MSG_COMPARE_MODEL_UNAVAILABLE`
+    /// and no other model stands in.
+    ///
+    /// Blind: neither its errors nor the loading status name the model (the
+    /// status shows `COMPARE_LOADING_NAME`).
     ///
     /// It shares `ensure` with pages, so the same rule holds both ways: a
     /// switch is refused (`MSG_SWITCH_BUSY`) while any other slot writes with
-    /// the loaded engine, and `slot` itself never blocks its own switch
-    /// between sides. (A debug build's pinned dev model answers here too,
+    /// the loaded engine (a page refused because of the comparison gets
+    /// `MSG_SWITCH_COMPARE_BUSY`), and `slot` itself never blocks its own
+    /// switch between sides. (A debug build's pinned dev model answers here too,
     /// as it answers every local page.)
     pub async fn engine_for_model(
         &self,
@@ -685,13 +694,17 @@ impl EngineRouter {
         slot: ConversationId,
     ) -> Result<Arc<dyn Engine>> {
         let catalog = catalog::load();
-        let (row, name) = match resolve_installed(store, &catalog, model_id)? {
-            Target::Local { row, name } => (row, name),
-            Target::Unavailable { name } | Target::Remote { model: name, .. } => {
-                return Err(AppError::EngineUnavailable(msg_unavailable(&name)));
+        let row = match resolve_installed(store, &catalog, model_id)? {
+            Target::Local { row, .. } => row,
+            Target::Unavailable { .. } | Target::Remote { .. } => {
+                return Err(AppError::EngineUnavailable(
+                    MSG_COMPARE_MODEL_UNAVAILABLE.into(),
+                ));
             }
         };
         let ctx_request = crate::commands::settings::context_request(store, None);
+        // Blind: the loading status ("Loading <name>…") must not name it.
+        let name = COMPARE_LOADING_NAME.to_string();
         self.serve_local(store, &catalog, &row, name, ctx_request, Some(slot))
             .await
     }
@@ -713,6 +726,26 @@ impl EngineRouter {
         };
         let l = self.ensure(store, catalog, key, row, name, user).await?;
         Ok(l.running.engine())
+    }
+
+    /// Why the engine of `generation` must not be stopped now, if a slot
+    /// other than `except` writes with it: `compare` when only the
+    /// comparison does (a page message would be false), else `page`.
+    fn busy<'a>(
+        &self,
+        generation: u64,
+        except: Option<ConversationId>,
+        page: &'a str,
+        compare: &'a str,
+    ) -> Option<&'a str> {
+        let users = self.inner.streams.engine_users(generation, except);
+        if users.is_empty() {
+            None
+        } else if users.iter().all(|c| *c == COMPARE_SLOT) {
+            Some(compare)
+        } else {
+            Some(page)
+        }
     }
 
     /// Records that `page` took the engine of `generation` (if it holds its slot).
@@ -741,8 +774,10 @@ impl EngineRouter {
                 self.mark(user, l.generation);
                 return Ok(l);
             }
-            if self.inner.streams.engine_in_use(l.generation, user) {
-                return Err(AppError::Invalid(MSG_SWITCH_BUSY.into()));
+            if let Some(busy) =
+                self.busy(l.generation, user, MSG_SWITCH_BUSY, MSG_SWITCH_COMPARE_BUSY)
+            {
+                return Err(AppError::Invalid(busy.into()));
             }
         }
         let launcher = self
@@ -860,7 +895,8 @@ impl EngineRouter {
 
     /// Runs `f` with no engine loaded. `only`: unload only when that model
     /// is the loaded one. Refused with `busy` while a page writes with the
-    /// engine that would be stopped. Returns `f`'s result and whether an
+    /// engine that would be stopped (`MSG_COMPARE_RUNNING` when only a
+    /// comparison does). Returns `f`'s result and whether an
     /// engine was unloaded. No page can load a model until `f` is done.
     pub async fn while_unloaded<T, F>(
         &self,
@@ -879,7 +915,7 @@ impl EngineRouter {
             _ => None,
         };
         if let Some(l) = &unload {
-            if self.inner.streams.engine_in_use(l.generation, None) {
+            if let Some(busy) = self.busy(l.generation, None, busy, MSG_COMPARE_RUNNING) {
                 return Err(AppError::Invalid(busy.to_string()));
             }
             self.unload_locked().await;

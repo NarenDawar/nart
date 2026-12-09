@@ -893,8 +893,10 @@ async fn a_page_never_unloads_the_model_a_comparison_is_writing_with() {
     assert_eq!(r.router.loaded_model(), Some(r.y));
 
     let page = r.page(r.x);
+    // The refusal names the comparison, not "another page".
     let err = r.engine(page).await.err().unwrap();
-    assert_eq!(plain(err), MSG_SWITCH_BUSY);
+    assert!(matches!(&err, AppError::Invalid(_)));
+    assert_eq!(plain(err), MSG_SWITCH_COMPARE_BUSY);
     // Without the page's slot too (attaching a file, measuring room).
     let err = r
         .router
@@ -902,7 +904,7 @@ async fn a_page_never_unloads_the_model_a_comparison_is_writing_with() {
         .await
         .err()
         .unwrap();
-    assert_eq!(plain(err), MSG_SWITCH_BUSY);
+    assert_eq!(plain(err), MSG_SWITCH_COMPARE_BUSY);
     // A send on the page is refused before anything is written.
     assert!(
         service::send_message(
@@ -918,16 +920,34 @@ async fn a_page_never_unloads_the_model_a_comparison_is_writing_with() {
         .is_err()
     );
     assert!(!r.streams.is_active(page));
-    // An unload (delete a model, move the folder) is refused too.
-    let busy = r
+    // An unload (delete a model, move the folder) is refused too, saying
+    // a comparison is running rather than "a reply" or "a page".
+    for busy in [MSG_UNLOAD_BUSY, library::MSG_IN_USE] {
+        let err = r
+            .router
+            .while_unloaded(None, busy, || Ok(()))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(plain(err), crate::compare::MSG_COMPARE_RUNNING);
+    }
+    assert_eq!(r.launcher.models(), vec![r.y]);
+    assert_eq!(r.launcher.running(0).stops(), 0);
+
+    // A page writing with the same engine as the comparison: "another
+    // page" is true, so that is what is said.
+    let same = r.page(r.y);
+    let _writing = r.streams.reserve(same).unwrap();
+    r.engine(same).await.unwrap();
+    assert_eq!(plain(r.engine(page).await.err().unwrap()), MSG_SWITCH_BUSY);
+    let err = r
         .router
         .while_unloaded(None, MSG_UNLOAD_BUSY, || Ok(()))
         .await
         .err()
         .unwrap();
-    assert_eq!(plain(busy), MSG_UNLOAD_BUSY);
-    assert_eq!(r.launcher.models(), vec![r.y]);
-    assert_eq!(r.launcher.running(0).stops(), 0);
+    assert_eq!(plain(err), MSG_UNLOAD_BUSY);
+    drop(_writing);
 
     // Once the comparison ends, the page loads its model.
     drop(_compare);
@@ -962,15 +982,71 @@ async fn engine_for_model_refuses_a_missing_file_plainly() {
     let _compare = r.streams.reserve(COMPARE_SLOT).unwrap();
     let y_name = r.name(r.y);
     std::fs::remove_file(models::get(&r.store, r.y).unwrap().path).unwrap();
+    // Blind: the refusal names neither model.
     let err = r.compare_engine(r.y).await.err().unwrap();
     assert!(matches!(&err, AppError::EngineUnavailable(_)));
-    assert_eq!(plain(err), msg_unavailable(&y_name));
+    let text = plain(err);
+    assert_eq!(text, crate::compare::MSG_COMPARE_MODEL_UNAVAILABLE);
+    assert!(!text.contains(&y_name) && !text.contains(&r.name(r.x)));
     // A model that is not installed at all is refused the same way.
     let err = r.compare_engine(9999).await.err().unwrap();
     assert!(matches!(&err, AppError::EngineUnavailable(_)));
-    assert_eq!(plain(err), msg_unavailable(UNKNOWN_MODEL_NAME));
+    assert_eq!(plain(err), crate::compare::MSG_COMPARE_MODEL_UNAVAILABLE);
     // Nothing was started, and no other model stood in.
     assert!(r.launcher.launches().is_empty());
+}
+
+#[tokio::test]
+async fn a_compare_load_never_shows_a_model_name() {
+    let r = rig();
+    let names = [r.name(r.x), r.name(r.y)];
+    let _compare = r.streams.reserve(COMPARE_SLOT).unwrap();
+    *r.launcher.delay.lock().unwrap() = Some(Duration::from_millis(60));
+    let seen = Mutex::new(Vec::new());
+    for model in [r.x, r.y] {
+        let done = CancellationToken::new();
+        let watch = async {
+            while !done.is_cancelled() {
+                seen.lock().unwrap().push(r.router.loading_name());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let load = async {
+            let e = r.compare_engine(model).await;
+            done.cancel();
+            e
+        };
+        let (_, e) = tokio::join!(watch, load);
+        e.unwrap();
+    }
+    let seen = seen.into_inner().unwrap();
+    // The status line said something was loading, never which model.
+    assert!(seen.iter().any(|n| n.is_some()));
+    for n in seen.iter().flatten() {
+        assert_eq!(n, crate::compare::COMPARE_LOADING_NAME);
+        assert!(!names.contains(n));
+    }
+    assert_eq!(r.launcher.models(), vec![r.x, r.y]);
+    // A page load still names its model.
+    drop(_compare);
+    let page = r.page(r.x);
+    let seen_page = Mutex::new(Vec::new());
+    let done = CancellationToken::new();
+    let watch = async {
+        while !done.is_cancelled() {
+            seen_page.lock().unwrap().push(r.router.loading_name());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let load = async {
+        let e = r.engine(page).await;
+        done.cancel();
+        e
+    };
+    let (_, e) = tokio::join!(watch, load);
+    e.unwrap();
+    let seen_page = seen_page.into_inner().unwrap();
+    assert!(seen_page.iter().flatten().any(|n| *n == names[0]));
 }
 
 #[tokio::test]

@@ -10,3 +10,12 @@
 /// either one at any moment).
 pub const MSG_COMPARE_RUNNING: &str =
     "A comparison is running. Wait for it to finish, then try again.";
+
+/// A comparison's model is gone (file or row). Blind: it names neither
+/// model, so it does not tell which side was which before the vote.
+pub const MSG_COMPARE_MODEL_UNAVAILABLE: &str =
+    "One of the two models isn't available now. Check Settings, under Models, then try again.";
+
+/// The name the engine status shows while a comparison loads a side
+/// ("Loading a model…"), so the status line never names either model.
+pub const COMPARE_LOADING_NAME: &str = "a model";

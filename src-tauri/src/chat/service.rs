@@ -264,12 +264,26 @@ impl ActiveStreams {
         }
     }
 
-    /// Whether a page other than `except` holds its slot with the engine of
-    /// generation `generation`: that engine must not be stopped now.
-    pub(crate) fn engine_in_use(&self, generation: u64, except: Option<ConversationId>) -> bool {
+    /// The slots other than `except` that hold the engine of generation
+    /// `generation` (pages, and `COMPARE_SLOT`): that engine must not be
+    /// stopped while any does, and a refusal can say which kind of writer
+    /// holds it.
+    pub(crate) fn engine_users(
+        &self,
+        generation: u64,
+        except: Option<ConversationId>,
+    ) -> Vec<ConversationId> {
         self.lock()
             .iter()
-            .any(|(c, s)| Some(*c) != except && s.engine == Some(generation))
+            .filter(|(c, s)| Some(**c) != except && s.engine == Some(generation))
+            .map(|(c, _)| *c)
+            .collect()
+    }
+
+    /// Whether the only thing being written is a comparison (no page reply).
+    pub fn only_comparison(&self) -> bool {
+        let map = self.lock();
+        !map.is_empty() && map.keys().all(|c| *c == COMPARE_SLOT)
     }
 
     /// Stops the reply `reply` if it is being written. Returns whether it was.

@@ -2,7 +2,9 @@
 //! model folder. The rules live in `library`; these unwrap app state.
 
 use crate::catalog;
+use crate::chat::service::ActiveStreams;
 use crate::commands::first_run::{EnginePhase, spawn_download, start_engine};
+use crate::compare::MSG_COMPARE_RUNNING;
 use crate::engine::router::MSG_UNLOAD_BUSY;
 use crate::error::{AppError, Result};
 use crate::hardware;
@@ -16,6 +18,18 @@ pub const MSG_BUSY_STREAMING: &str =
     "A reply is being written. Wait for it to finish, or stop it, then try again.";
 pub const MSG_BUSY_DOWNLOADING: &str =
     "A download is running. Wait for it to finish, or pause it, then try again.";
+
+/// Why the model folder cannot be moved now: a reply, or only a
+/// comparison, is being written. `None`: nothing is.
+pub fn move_refusal(streams: &ActiveStreams) -> Option<&'static str> {
+    if streams.is_idle() {
+        None
+    } else if streams.only_comparison() {
+        Some(MSG_COMPARE_RUNNING)
+    } else {
+        Some(MSG_BUSY_STREAMING)
+    }
+}
 
 fn join_error(what: &str, e: tauri::Error) -> AppError {
     crate::log_error!("{what} did not finish: {e}");
@@ -148,8 +162,8 @@ pub async fn set_model_dir(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<String> {
-    if !state.active_streams.is_idle() {
-        return Err(AppError::Invalid(MSG_BUSY_STREAMING.into()));
+    if let Some(busy) = move_refusal(&state.active_streams) {
+        return Err(AppError::Invalid(busy.into()));
     }
     if state
         .download
@@ -181,4 +195,26 @@ pub async fn set_model_dir(
         start_engine(app, None);
     }
     r.map(|p| p.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::service::COMPARE_SLOT;
+    use crate::store::conversations::ConversationId;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_folder_move_names_what_holds_it_up() {
+        let streams = Arc::new(ActiveStreams::default());
+        assert_eq!(move_refusal(&streams), None);
+        let compare = streams.reserve(COMPARE_SLOT).unwrap();
+        assert_eq!(move_refusal(&streams), Some(MSG_COMPARE_RUNNING));
+        let page = streams.reserve(ConversationId(1)).unwrap();
+        assert_eq!(move_refusal(&streams), Some(MSG_BUSY_STREAMING));
+        drop(compare);
+        assert_eq!(move_refusal(&streams), Some(MSG_BUSY_STREAMING));
+        drop(page);
+        assert_eq!(move_refusal(&streams), None);
+    }
 }

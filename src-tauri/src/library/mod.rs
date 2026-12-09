@@ -815,8 +815,8 @@ mod tests {
         assert!(!streams.is_idle());
         // Marking and the "is the engine in use" check take any slot key.
         streams.mark_engine(COMPARE_SLOT, 7);
-        assert!(streams.engine_in_use(7, None));
-        assert!(!streams.engine_in_use(7, Some(COMPARE_SLOT)));
+        assert_eq!(streams.engine_users(7, None), vec![COMPARE_SLOT]);
+        assert!(streams.engine_users(7, Some(COMPARE_SLOT)).is_empty());
         // A comparison is never a remote reply, and looking it up as a page
         // does not fail.
         assert!(!crate::engine::router::remote_reply_in_flight(&s, &streams));
