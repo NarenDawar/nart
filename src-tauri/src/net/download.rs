@@ -344,7 +344,16 @@ mod tests {
             .await;
         let token = CancellationToken::new();
         token.cancel();
-        let err = download_file(&door, &url(&server), Purpose::ModelDownload, &dest, &sha(&all), |_| {}, token).await;
+        let err = download_file(
+            &door,
+            &url(&server),
+            Purpose::ModelDownload,
+            &dest,
+            &sha(&all),
+            |_| {},
+            token,
+        )
+        .await;
         assert!(matches!(err, Err(AppError::Cancelled)));
         assert_eq!(std::fs::read(&part).unwrap(), &all[..1000]);
         assert!(!dest.exists());
@@ -550,7 +559,16 @@ mod tests {
             t2.cancel();
         });
         let started = Instant::now();
-        let err = download_file(&door, &url(&server), Purpose::ModelDownload, &dest, &sha(&all), |_| {}, token).await;
+        let err = download_file(
+            &door,
+            &url(&server),
+            Purpose::ModelDownload,
+            &dest,
+            &sha(&all),
+            |_| {},
+            token,
+        )
+        .await;
         assert!(matches!(err, Err(AppError::Cancelled)));
         // The server holds its answer for a minute, so ending well before
         // that proves the cancel did not wait for the headers. The bound is
