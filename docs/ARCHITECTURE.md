@@ -1,7 +1,8 @@
 # Architecture
 
-Moss is a Tauri 2 desktop app that chats with language models running on the same computer.
-Nothing leaves the machine unless the user asks for a download.
+Nart is a Tauri 2 desktop app that chats with language models running on the same computer.
+Nothing leaves the machine unless the user starts it: a model download or search, an update
+check or install, or a remote engine.
 
 ## The three processes
 
@@ -29,31 +30,57 @@ src-tauri/
     store/                  encrypted database, migrations, key manager, repos
     net/                    NetDoor + Purpose, resumable checksummed downloads
     hardware/               HardwareInfo, GPU detection, calibration, recommendations
-    engine/                 Engine trait, sidecar supervisor, llama client, context sizing
+    engine/                 Engine trait, sidecar supervisor, llama client, context sizing,
+                            router (which engine serves a page), remote engine and its
+                            connection codes, optional CUDA build
+    library/                model library: catalog fit, Hugging Face search, model folder
+    compare/                blind comparisons: two runs, the random A/B mapping, votes
+    updater/                opt-in updates: latest.json, minisign check, NSIS install
     chat/                   branch tree, prompt assembly, memory and condensing, titles,
                             attachments
     catalog.rs              loads catalog/models.json
 catalog/models.json         curated model catalog
-scripts/fetch-engine.ps1    downloads the pinned engine build
+remote/kaggle/              notebook that runs a remote engine on Kaggle
+brand/                      logo sources and the scripts that build the icons
+scripts/                    fetch-engine, the no-direct-HTTP check, release scripts
+site/                       the landing page (GitHub Pages)
 src/
   main.tsx, brand.ts
   ipc/                      generated typed bindings (committed)
   design/                   tokens.css, base.css, self-hosted fonts
   app/                      shell, sidebar, status bar, theme
-  features/                 chat, conversations, first-run, settings
+  features/                 chat, conversations, first-run, settings, library, presets,
+                            remote, compare, unlock
+  dev/mockTauri.ts          mocked backend for MOSS_MOCK_IPC=1 (scenes via ?scene=)
   icons/                    restyled icon subset, one stroke weight
 e2e/                        end-to-end specs
-.github/workflows/ci.yml    typecheck, lint, format, tests, clippy on Windows
+.github/workflows/ci.yml    typecheck, lint, format, tests, clippy, e2e on Windows
+.github/workflows/release.yml  signed release from a tag (docs/RELEASING.md)
 ```
-
-Not every folder exists yet; later tasks in the plan add them.
 
 ## One door to the network
 
 No code outside `net::NetDoor` may make an outbound network call. Every request goes through
 the door with a declared `Purpose`, and every call is written to the network log the user can
 read in Settings. There are no CDNs, remote fonts, telemetry or crash reporting. The only
-other traffic is Rust talking to its own sidecar on `127.0.0.1`.
+other traffic is Rust talking to its own sidecar on `127.0.0.1`. `scripts/check-no-direct-http.ps1`
+fails the build if `reqwest` is used anywhere else. This is also why the updater is our own:
+`tauri-plugin-updater` makes its own requests.
+
+## Updates
+
+`updater/` reads the `latest.json` that the release workflow publishes, offers a newer version
+(a pre-release only to people already on one), downloads the installer through the door,
+checks its minisign signature against the key in `updater/key.rs` and requires the signed
+version to match the offered one, then runs the NSIS installer in passive mode and exits.
+Nothing is downloaded until the user presses Install and restart.
+
+## Compare
+
+A comparison runs two models on the same question under the `COMPARE_SLOT` stream slot, so
+delete-all-data and the updater wait for it like a page's reply. Which model is A is chosen at
+random and stored. Until the user votes, events, status lines and error messages never name
+either model.
 
 ## Stable identity
 
@@ -64,7 +91,7 @@ Internal names never change, even if the product is renamed:
 - credential-store service `dev.localchat.app`, account `db-key`
 - Rust package `localchat` (library crate `localchat_lib`)
 
-The display name ("Moss") lives in exactly one constant per side: `src-tauri/src/brand.rs`
+The display name ("Nart") lives in exactly one constant per side: `src-tauri/src/brand.rs`
 and `src/brand.ts`. The `productName` in `tauri.conf.json` mirrors it because the bundler needs
 a literal.
 
