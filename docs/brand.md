@@ -15,12 +15,12 @@ Verdict: no blocking collision found. The owner confirms the name.
 
 Option C, "Margin n": a lowercase n whose stem is the ink-margin meter from the app, partly filled. It's on a sage tile.
 
-| File | Use |
-|---|---|
-| `brand/logo.svg` | The mark, 512 box. Source for `pnpm tauri icon` and the favicon |
-| `brand/logo-16.svg` | Hand-set for 16 px (the 16 px frame of `icon.ico`) |
-| `brand/wordmark.svg`, `wordmark-dark.svg` | Mark and name, for light and dark backgrounds |
-| `brand/social-preview.svg` / `.png` | 1280×640 GitHub social preview |
+| File                                      | Use                                                             |
+| ----------------------------------------- | --------------------------------------------------------------- |
+| `brand/logo.svg`                          | The mark, 512 box. Source for `pnpm tauri icon` and the favicon |
+| `brand/logo-16.svg`                       | Hand-set for 16 px (the 16 px frame of `icon.ico`)              |
+| `brand/wordmark.svg`, `wordmark-dark.svg` | Mark and name, for light and dark backgrounds                   |
+| `brand/social-preview.svg` / `.png`       | 1280×640 GitHub social preview                                  |
 
 Colors: tile `#3f6b3b` (accent), arch `#f3f4ee` (light ground), track `#2f5230`, fill `#c5d8b9`. The text in the SVGs is outlined from Hanken Grotesk (OFL), so the files need no fonts.
 
