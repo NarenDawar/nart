@@ -1,0 +1,146 @@
+name: Release
+
+# Pushing a tag v1.2.3 (or v1.2.3-beta.1) builds a signed installer and a
+# draft GitHub release with the installer, its updater signature, latest.json
+# and a stable-named copy for the landing page. The owner tests the draft and
+# publishes it by hand (docs/RELEASING.md).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches the app version
+        run: ./scripts/check-release-version.ps1 -Tag "${{ github.ref_name }}"
+        shell: pwsh
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # The database library (SQLCipher with a vendored OpenSSL) builds with
+      # Perl. Put Strawberry Perl, which the runner image has, ahead of the
+      # Perl that comes with Git.
+      - name: Use Strawberry Perl
+        shell: pwsh
+        run: |
+          "C:\Strawberry\c\bin" >> $env:GITHUB_PATH
+          "C:\Strawberry\perl\bin" >> $env:GITHUB_PATH
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+
+      - uses: actions/cache@v4
+        with:
+          path: src-tauri/binaries/.cache
+          key: llama-engine-${{ hashFiles('src-tauri/engine.lock') }}
+
+      - name: Fetch llama-server sidecar
+        run: ./scripts/fetch-engine.ps1
+        shell: pwsh
+
+      - run: cargo test
+        working-directory: src-tauri
+
+      - name: Install trusted-signing-cli
+        run: cargo install trusted-signing-cli --locked
+
+      - name: Sign the engine before bundling
+        run: ./scripts/sign-binaries.ps1
+        shell: pwsh
+
+      # Tauri runs signCommand without a shell, so the account values are
+      # written into the config here rather than left as %VARIABLES%.
+      - name: Add the signing command to the release config
+        shell: pwsh
+        run: |
+          $path = 'src-tauri/tauri.release.conf.json'
+          $conf = Get-Content -Raw $path | ConvertFrom-Json
+          $cmd = "trusted-signing-cli -e $env:AZURE_SIGNING_ENDPOINT -a $env:AZURE_SIGNING_ACCOUNT -c $env:AZURE_SIGNING_PROFILE -d Nart %1"
+          $conf.bundle | Add-Member -NotePropertyName windows -NotePropertyValue ([pscustomobject]@{ signCommand = $cmd }) -Force
+          $conf | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $path
+
+      - name: Build, sign and draft the release
+        id: build
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          args: --config src-tauri/tauri.release.conf.json
+          tagName: ${{ github.ref_name }}
+          releaseName: Nart ${{ github.ref_name }}
+          releaseBody: See the notes below for what changed.
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+
+      - name: Find the installer
+        id: setup
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw 'No NSIS installer was built.' }
+          if (-not (Test-Path "$($setup.FullName).sig")) { throw 'The installer has no updater signature (.sig).' }
+          "path=$($setup.FullName)" >> $env:GITHUB_OUTPUT
+
+      # The updater refuses any installer the key in updater/key.rs did not
+      # sign. Check the built one with the app's own verifier, so a key
+      # mismatch fails here instead of breaking every update in the field.
+      - name: The app's updater accepts the installer
+        working-directory: src-tauri
+        env:
+          RELEASE_SETUP: ${{ steps.setup.outputs.path }}
+        run: cargo test release_installer_verifies -- --ignored
+
+      - name: Every installed .exe and .dll is signed
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'nart-install'
+          $p = Start-Process -FilePath '${{ steps.setup.outputs.path }}' -ArgumentList '/S', "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Silent install failed ($($p.ExitCode))" }
+          ./scripts/sign-binaries.ps1 -Verify $dir
+          ./scripts/sign-binaries.ps1 -Verify (Split-Path '${{ steps.setup.outputs.path }}')
+
+      - name: Upload the stable-named installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $copy = Join-Path $env:RUNNER_TEMP 'Nart-Setup-x64.exe'
+          Copy-Item '${{ steps.setup.outputs.path }}' $copy
+          gh release upload '${{ github.ref_name }}' $copy --clobber

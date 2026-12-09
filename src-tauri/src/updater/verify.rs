@@ -138,6 +138,24 @@ pub(crate) mod tests {
         ));
     }
 
+    /// Run by the release workflow on the installer it just built
+    /// (`RELEASE_SETUP`, with its `.sig` beside it): the shipped key and
+    /// version must accept it, or no copy of this release could update.
+    #[test]
+    #[ignore = "release workflow only"]
+    fn release_installer_verifies() {
+        let setup = std::env::var("RELEASE_SETUP").expect("RELEASE_SETUP names the installer");
+        let bytes = std::fs::read(&setup).unwrap();
+        let sig = std::fs::read_to_string(format!("{setup}.sig")).unwrap();
+        check(
+            &bytes,
+            &sig,
+            crate::updater::key::UPDATE_PUBKEY,
+            &crate::updater::current_version(),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn reads_the_version_field() {
         assert_eq!(
