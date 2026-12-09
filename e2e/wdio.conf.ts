@@ -25,7 +25,11 @@ export const config: WebdriverIO.Config = {
   port: 4444,
   path: "/",
   // Both files run in this order and share one data folder.
-  specs: [resolve(here, "first-run.e2e.ts"), resolve(here, "chat.e2e.ts")],
+  specs: [
+    resolve(here, "first-run.e2e.ts"),
+    resolve(here, "chat.e2e.ts"),
+    resolve(here, "compare.e2e.ts"),
+  ],
   // One app at a time.
   maxInstances: 1,
   // Stop at the first failed spec: later specs write into the same folder.
