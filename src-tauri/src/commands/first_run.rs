@@ -51,6 +51,9 @@ pub enum AppStatusKind {
     /// The database exists but the stored key does not unlock it: show the
     /// recovery screen, saying the key does not match.
     WrongKey,
+    /// The notebook is locked with a passphrase: show the unlock screen.
+    /// Nothing else has been opened or started.
+    Locked,
     /// No model is installed yet: show first run.
     NeedsSetup,
     /// A default model is installed (or the dev hook is set): show the chat.
@@ -85,6 +88,7 @@ pub fn status(state: &AppState) -> AppStatus {
     match state.open_state() {
         OpenState::KeyMissing => plain(AppStatusKind::KeyMissing),
         OpenState::WrongKey => plain(AppStatusKind::WrongKey),
+        OpenState::Locked => plain(AppStatusKind::Locked),
         // The raw reason is in the log (see `AppState::try_open`), not here.
         OpenState::Failed(_) => AppStatus {
             kind: AppStatusKind::CannotOpen,
@@ -908,7 +912,7 @@ pub fn reset_after_key_loss(
     }
     if !matches!(
         state.open_state(),
-        OpenState::KeyMissing | OpenState::WrongKey
+        OpenState::KeyMissing | OpenState::WrongKey | OpenState::Locked
     ) {
         return Err(AppError::Invalid(
             "Your notebook opened normally, so there is nothing to reset.".into(),

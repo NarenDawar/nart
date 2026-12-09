@@ -17,6 +17,7 @@ vi.mock("./ipc/bindings", () => ({
     libraryView: vi.fn(),
     listPresets: vi.fn(),
     remoteStatus: vi.fn(),
+    keyMode: vi.fn(),
   },
   events: {
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
@@ -49,6 +50,7 @@ beforeEach(() => {
     contextOverride: null,
   });
   vi.mocked(commands.networkLog).mockResolvedValue([]);
+  vi.mocked(commands.keyMode).mockResolvedValue({ passphrase: false });
   vi.mocked(commands.libraryView).mockResolvedValue({ catalog: [], installed: [], modelDir: "" });
   vi.mocked(commands.listPresets).mockResolvedValue([]);
   vi.mocked(commands.remoteStatus).mockResolvedValue(null);

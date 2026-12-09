@@ -2,6 +2,7 @@ pub mod conversations;
 pub mod key;
 pub mod models;
 pub mod network_log;
+pub mod passphrase;
 pub mod presets;
 pub mod remote;
 pub mod settings;
@@ -108,21 +109,9 @@ impl Store {
     /// Opens the database with `key`. `None` when the key does not unlock
     /// it; any other failure (the file is busy, a disk error) is an error.
     fn open_keyed(path: &Path, key: &DbKey) -> Result<Option<Connection>> {
-        let mut conn = Connection::open(path)?;
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))?;
-        // Reading the schema fails here with "not a database" if the key is
-        // wrong (SQLCipher cannot tell a wrong key from a damaged file).
-        match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
-            r.get::<_, i64>(0)
-        }) {
-            Ok(_) => {}
-            Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.code == rusqlite::ErrorCode::NotADatabase =>
-            {
-                return Ok(None);
-            }
-            Err(e) => return Err(e.into()),
-        }
+        let Some(mut conn) = Self::try_key(path, key)? else {
+            return Ok(None);
+        };
         conn.execute_batch(
             "PRAGMA cipher_memory_security = ON;
              PRAGMA secure_delete = ON;
@@ -135,6 +124,31 @@ impl Store {
             [],
         )?;
         Ok(Some(conn))
+    }
+
+    pub(crate) fn from_connection(conn: Connection) -> Store {
+        Store {
+            conn: Mutex::new(conn),
+        }
+    }
+
+    /// Opens the file and applies `key`; `None` when the key does not unlock it.
+    pub(crate) fn try_key(path: &Path, key: &DbKey) -> Result<Option<Connection>> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch(&key.pragma("key"))?;
+        // Reading the schema fails here with "not a database" if the key is
+        // wrong (SQLCipher cannot tell a wrong key from a damaged file).
+        match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+            r.get::<_, i64>(0)
+        }) {
+            Ok(_) => Ok(Some(conn)),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::NotADatabase =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -215,6 +229,8 @@ impl Store {
                 Err(e) => return Err(e.into()),
             }
         }
+        // The database is gone, so a passphrase mode marker is stale too.
+        passphrase::clear_markers(dir)?;
         keys.delete()
     }
 }

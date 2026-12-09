@@ -4,7 +4,7 @@
 // runs with MOSS_MOCK_IPC=1 (see vite.config.ts); it is never in a build.
 //
 // Pick a scene with `?scene=` (chat, empty, warn, long, setup, setup-error,
-// setup-blocked, setup-cpu, keymissing, missing-model, remote, remote-drop,
+// setup-blocked, setup-cpu, keymissing, locked, missing-model, remote, remote-drop,
 // remote-lan, remote-down; `&hold=1` freezes setup progress) and a theme with
 // `?theme=dark` or `?theme=light`. Settings (the sidebar button) also reads
 // `?log=empty` (an empty network log) and `?advanced=1` (advanced shown).
@@ -885,6 +885,42 @@ function startDownload() {
   dlTimer = setTimeout(step, 200);
 }
 
+// Passphrase mode: the scene "locked" starts locked; any passphrase except
+// "wrong" opens it (so the unlock screen's retry can be seen).
+let locked = scene === "locked";
+let passphraseOn = scene === "locked";
+
+function passphraseInvoke(
+  cmd: string,
+  args: Record<string, unknown>,
+): { handled: boolean; value?: unknown; reject?: unknown } {
+  const wrong = () => ({
+    handled: true,
+    reject: appError("invalid", "That passphrase didn't open your notebook. Try again."),
+  });
+  switch (cmd) {
+    case "app_status":
+      return locked
+        ? { handled: true, value: { kind: "locked", message: null } }
+        : { handled: false };
+    case "key_mode":
+      return { handled: true, value: { passphrase: passphraseOn } };
+    case "unlock":
+      if (args["passphrase"] === "wrong") return wrong();
+      locked = false;
+      return { handled: true, value: null };
+    case "set_passphrase":
+      passphraseOn = true;
+      return { handled: true, value: null };
+    case "remove_passphrase":
+      if (args["current"] === "wrong") return wrong();
+      passphraseOn = false;
+      return { handled: true, value: null };
+    default:
+      return { handled: false };
+  }
+}
+
 function setupInvoke(cmd: string): { handled: boolean; value?: unknown; reject?: unknown } {
   switch (cmd) {
     case "app_status":
@@ -979,6 +1015,14 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       millis: 2400,
       cpuOnly: scene === "setup-cpu",
     } as T;
+  }
+  const pp = passphraseInvoke(cmd, args);
+  if (pp.handled) {
+    if (pp.reject !== undefined) {
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
+      return Promise.reject(pp.reject);
+    }
+    return pp.value as T;
   }
   const s = setupInvoke(cmd);
   if (s.handled) return s.value as T;

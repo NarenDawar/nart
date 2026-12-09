@@ -10,6 +10,7 @@ import { ConversationList, useConversations } from "./features/conversations/Con
 import { FirstRun, SetupFrame } from "./features/first-run/FirstRun";
 import { KeyMissingScreen } from "./features/first-run/KeyMissingScreen";
 import { Settings } from "./features/settings/Settings";
+import { UnlockScreen } from "./features/unlock/UnlockScreen";
 import { commands, type AppStatus, type ConversationId } from "./ipc/bindings";
 import { errorText } from "./ipc/errors";
 
@@ -120,6 +121,8 @@ export default function App() {
         return <KeyMissingScreen onReset={check} />;
       case "wrong_key":
         return <KeyMissingScreen reason="wrong_key" onReset={check} />;
+      case "locked":
+        return <UnlockScreen onUnlocked={check} />;
       case "needs_setup":
         return <FirstRun onDone={check} />;
       case "ready":

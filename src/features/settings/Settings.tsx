@@ -5,6 +5,7 @@ import { Library } from "../library/Library";
 import { Presets } from "../presets/Presets";
 import { RemoteSettings } from "../remote/RemoteSettings";
 import { DataControls } from "./DataControls";
+import { PassphraseControls } from "./PassphraseControls";
 import { NetworkLog } from "./NetworkLog";
 import { useSettings } from "./useSettings";
 import "../first-run/firstRun.css";
@@ -329,6 +330,7 @@ export function Settings({
               Windows for the key the same way {APP_NAME} does.
             </p>
           </div>
+          <PassphraseControls />
         </section>
 
         <section className="settings-section" aria-labelledby="set-data">

@@ -105,6 +105,16 @@ export const commands = {
 	 *  Downloaded models are kept.
 	 */
 	resetAfterKeyLoss: (confirmation: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reset_after_key_loss", { confirmation }, options),
+	keyMode: (options?: InvokeOptions) => __TAURI_INVOKE<KeyMode>("key_mode", undefined, options),
+	/**
+	 *  Opens a locked notebook. A wrong passphrase is answered after a wait that
+	 *  grows with each try.
+	 */
+	unlock: (passphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("unlock", { passphrase }, options),
+	/**  Locks the notebook with a passphrase. There is no way back if it is lost. */
+	setPassphrase: (passphrase: string, confirm: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_passphrase", { passphrase, confirm }, options),
+	/**  Goes back to a key kept by Windows, after checking the current passphrase. */
+	removePassphrase: (current: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_passphrase", { current }, options),
 	/**
 	 *  Throws away a paused or failed download (the user chose another model),
 	 *  so no large unfinished file is left behind. Refused while it runs.
@@ -255,6 +265,11 @@ export type AppStatusKind =
  *  recovery screen, saying the key does not match.
  */
 "wrong_key" | 
+/**
+ *  The notebook is locked with a passphrase: show the unlock screen.
+ *  Nothing else has been opened or started.
+ */
+"locked" | 
 /**  No model is installed yet: show first run. */
 "needs_setup" | 
 /**  A default model is installed (or the dev hook is set): show the chat. */
@@ -448,6 +463,12 @@ export type InstalledView = {
 	isDefault: boolean,
 	/**  False when the file was deleted or moved outside the app. */
 	filePresent: boolean,
+};
+
+/**  How the notebook's key is kept. */
+export type KeyMode = {
+	/**  True when a passphrase is asked for at every launch. */
+	passphrase: boolean,
 };
 
 export type LibraryEntry = {

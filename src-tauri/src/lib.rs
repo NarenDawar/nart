@@ -45,6 +45,8 @@ pub enum OpenState {
     /// The database exists but the stored key does not unlock it (a data
     /// folder copied from another PC, or a damaged file). Nothing was touched.
     WrongKey,
+    /// The notebook is locked with a passphrase and nothing has been opened.
+    Locked,
     /// Opening failed for another reason. The message is for people.
     Failed(String),
 }
@@ -80,6 +82,8 @@ pub struct AppState {
     pub download: Mutex<Option<CancellationToken>>,
     /// The speed check in progress, if any (cancel = skip).
     pub calibration: commands::first_run::TokenSlot,
+    /// Wrong passphrases since launch; each one lengthens the wait.
+    pub unlock_failures: std::sync::atomic::AtomicU32,
 }
 
 impl Default for AppState {
@@ -100,6 +104,7 @@ impl Default for AppState {
             pending: PendingAttachments::default(),
             download: Mutex::default(),
             calibration: Default::default(),
+            unlock_failures: Default::default(),
         }
     }
 }
@@ -174,23 +179,30 @@ impl AppState {
             self.set_open_state(OpenState::Failed("the data folder is unknown".into()));
             return;
         };
-        match Store::open_or_create(&dir, &*keys) {
-            Ok(store::OpenOutcome::Opened(s)) => {
+        match store::passphrase::open_at_launch(&dir, &*keys) {
+            Ok(store::passphrase::Launch::Locked) => self.set_open_state(OpenState::Locked),
+            Ok(store::passphrase::Launch::Open(outcome)) => self.open_outcome(outcome),
+            Err(e) => {
+                crate::log_error!("database could not be opened: {e:?}");
+                self.set_open_state(OpenState::Failed(e.to_string()));
+            }
+        }
+    }
+
+    fn open_outcome(&self, outcome: store::OpenOutcome) {
+        match outcome {
+            store::OpenOutcome::Opened(s) => {
                 if let Err(e) = self.set_store(Arc::new(s)) {
                     crate::log_error!("network setup failed: {e:?}");
                     self.set_open_state(OpenState::Failed(e.to_string()));
                 }
             }
-            Ok(store::OpenOutcome::KeyMissing) => self.set_open_state(OpenState::KeyMissing),
-            Ok(store::OpenOutcome::WrongKey) => {
+            store::OpenOutcome::KeyMissing => self.set_open_state(OpenState::KeyMissing),
+            store::OpenOutcome::WrongKey => {
                 crate::log_error!(
                     "database could not be opened: the stored key does not unlock it"
                 );
                 self.set_open_state(OpenState::WrongKey);
-            }
-            Err(e) => {
-                crate::log_error!("database could not be opened: {e:?}");
-                self.set_open_state(OpenState::Failed(e.to_string()));
             }
         }
     }
@@ -231,7 +243,9 @@ impl AppState {
 /// Integer ids are exported as `number`: they are SQLite row ids, far below
 /// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    use commands::{chat, conversations, first_run, library, presets, privacy, remote, settings};
+    use commands::{
+        chat, conversations, first_run, library, passphrase, presets, privacy, remote, settings,
+    };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             chat::send_message,
@@ -259,6 +273,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             first_run::engine_status,
             first_run::retry_engine,
             first_run::reset_after_key_loss,
+            passphrase::key_mode,
+            passphrase::unlock,
+            passphrase::set_passphrase,
+            passphrase::remove_passphrase,
             first_run::discard_partial_download,
             library::library_view,
             library::download_library_model,
