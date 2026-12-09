@@ -23,12 +23,14 @@ vi.mock("./ipc/bindings", () => ({
     keepChatting: vi.fn(),
     getPageModel: vi.fn(),
     getPagePreset: vi.fn(),
+    availableUpdate: vi.fn(),
   },
   events: {
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     chatStream: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     setupDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     compareStream: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    updateProgress: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -61,6 +63,7 @@ beforeEach(() => {
   vi.mocked(commands.listPresets).mockResolvedValue([]);
   vi.mocked(commands.remoteStatus).mockResolvedValue(null);
   vi.mocked(commands.listCompares).mockResolvedValue([]);
+  vi.mocked(commands.availableUpdate).mockResolvedValue(null);
 });
 
 async function deleteEverything(user: ReturnType<typeof userEvent.setup>) {

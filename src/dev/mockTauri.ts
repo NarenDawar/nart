@@ -1093,6 +1093,14 @@ const settings = {
   contextOverride: null as number | null,
 };
 
+/** What the update scenes offer. */
+const MOCK_UPDATE = {
+  version: "0.2.0",
+  notes:
+    "Faster first run on older laptops.\nThe model picker remembers your last choice.\nFixes a crash when a page title was very long.",
+  date: "2026-12-20T10:00:00Z",
+};
+
 function netLog() {
   if (params.get("log") === "empty") return [];
   const row = (minsAgo: number, host: string, purpose: string, status = 200) => ({
@@ -1138,6 +1146,11 @@ function emitNet(active: number) {
   };
   for (const h of handlers.get("net://activity") ?? [])
     h({ event: "net://activity", id: 0, payload });
+}
+
+function emitUpdateProgress(downloaded: number, total: number) {
+  for (const h of handlers.get("update://progress") ?? [])
+    h({ event: "update://progress", id: 0, payload: { downloaded, total } });
 }
 
 function setupEvent(state: string, extra: Record<string, unknown> = {}) {
@@ -1329,6 +1342,45 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         else (settings as Record<string, unknown>)[k] = v;
       }
       return clone(settings) as T;
+    }
+    case "available_update": {
+      const has = scene === "update-available" || scene === "update-installing";
+      return clone(has ? MOCK_UPDATE : null) as T;
+    }
+    case "check_for_update": {
+      await wait(900);
+      if (scene === "update-fail")
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
+        return Promise.reject(
+          appError("network", "Nart could not check for updates right now. Try again later."),
+        );
+      if (scene === "update-none") return null as T;
+      return clone(MOCK_UPDATE) as T;
+    }
+    case "install_update": {
+      const total = 26_400_000;
+      const step = 1_800_000;
+      const stuck = scene === "update-installing";
+      const cap = Math.floor(total * 0.6);
+      return new Promise<T>((resolve) => {
+        let downloaded = 0;
+        const tick = () => {
+          if (stuck && downloaded >= cap) {
+            emitUpdateProgress(cap, total);
+            setTimeout(tick, 200);
+            return;
+          }
+          downloaded = Math.min(total, downloaded + step);
+          if (stuck) downloaded = Math.min(downloaded, cap);
+          emitUpdateProgress(downloaded, total);
+          if (!stuck && downloaded >= total) {
+            resolve(null as unknown as T);
+            return;
+          }
+          setTimeout(tick, 200);
+        };
+        setTimeout(tick, 200);
+      });
     }
     case "library_view":
       return clone(libraryView()) as T;

@@ -11,6 +11,7 @@ import { ConversationList, useConversations } from "./features/conversations/Con
 import { FirstRun, SetupFrame } from "./features/first-run/FirstRun";
 import { KeyMissingScreen } from "./features/first-run/KeyMissingScreen";
 import { Settings } from "./features/settings/Settings";
+import { useUpdate } from "./features/settings/useUpdate";
 import { UnlockScreen } from "./features/unlock/UnlockScreen";
 import { commands, type AppStatus, type ConversationId } from "./ipc/bindings";
 import { errorText } from "./ipc/errors";
@@ -21,10 +22,11 @@ type View = "page" | "settings" | "compare";
 /** The notebook itself: page list on the left, the page (or Settings, or Compare) in the middle. */
 function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void }) {
   const pages = useConversations();
+  const updater = useUpdate();
   const [selected, setSelected] = useState<ConversationId | null>(null);
   const [view, setView] = useState<View>("page");
   /** Where Settings opens when the page's picker sent the person there. */
-  const [settingsFocus, setSettingsFocus] = useState<"models" | "presets" | null>(null);
+  const [settingsFocus, setSettingsFocus] = useState<"models" | "presets" | "updates" | null>(null);
   const refresh = pages.refresh;
 
   // The saved appearance, in case the remembered one is out of date.
@@ -49,7 +51,7 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
   const main = (() => {
     switch (view) {
       case "settings":
-        return <Settings onDeleted={onDeleted} focus={settingsFocus} />;
+        return <Settings onDeleted={onDeleted} focus={settingsFocus} update={updater} />;
       case "compare":
         return (
           <Compare
@@ -92,6 +94,14 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
             setSettingsFocus(null);
             setView("settings");
           }}
+          onOpenUpdate={
+            updater.available !== null
+              ? () => {
+                  setSettingsFocus("updates");
+                  setView("settings");
+                }
+              : undefined
+          }
         >
           <ConversationList
             items={pages.items}

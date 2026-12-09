@@ -8,6 +8,8 @@ interface SidebarProps {
   onOpenSettings?: () => void;
   /** Shown in the footer, above Settings. */
   onOpenCompare?: () => void;
+  /** Shown in the footer, above Compare, when an update is ready. */
+  onOpenUpdate?: () => void;
   /** The footer entry whose view is open, marked for screen readers too. */
   current?: "compare" | "settings" | null;
   /** The conversation list. */
@@ -22,6 +24,7 @@ export function Sidebar({
   onNewPage,
   onOpenSettings,
   onOpenCompare,
+  onOpenUpdate,
   current = null,
   children,
 }: SidebarProps) {
@@ -37,8 +40,19 @@ export function Sidebar({
         </button>
         <div className="sidebar__list">{children}</div>
       </nav>
-      {(onOpenSettings ?? onOpenCompare) && (
+      {(onOpenSettings !== undefined ||
+        onOpenCompare !== undefined ||
+        onOpenUpdate !== undefined) && (
         <div className="sidebar__foot">
+          {onOpenUpdate && (
+            <button
+              type="button"
+              className="sidebar__action sidebar__action--quiet sidebar__action--update"
+              onClick={onOpenUpdate}
+            >
+              Update ready
+            </button>
+          )}
           {onOpenCompare && (
             <button
               type="button"
