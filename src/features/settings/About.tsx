@@ -57,18 +57,30 @@ export function About() {
       <p className="settings-section__lead">
         {APP_NAME} {version}
       </p>
-      <p>If you are testing {APP_NAME}, paste this into a hardware report on GitHub.</p>
-      <button
-        type="button"
-        className="secondary-button"
-        onClick={() => {
-          void copy();
-        }}
-      >
-        Copy hardware report
-      </button>
-      {copied && <p role="status">Copied</p>}
-      {problem !== null && <p role="alert">{problem}</p>}
+      <p className="settings-sub__lead">
+        If you are testing {APP_NAME}, paste this into a hardware report on GitHub.
+      </p>
+      <div className="settings-actions">
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => {
+            void copy();
+          }}
+        >
+          Copy hardware report
+        </button>
+      </div>
+      {copied && (
+        <p className="settings-note" role="status">
+          Copied
+        </p>
+      )}
+      {problem !== null && (
+        <p className="settings-note" role="alert">
+          {problem}
+        </p>
+      )}
       {text !== null && (
         <textarea
           readOnly
