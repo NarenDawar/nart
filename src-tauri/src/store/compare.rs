@@ -162,8 +162,13 @@ pub fn list_sessions(store: &Store) -> Result<Vec<Session>> {
     Ok(out)
 }
 
+/// `set_side` on a session that already has its vote.
+pub const MSG_PICKED: &str =
+    "You already picked for this comparison, so its answers cannot change.";
+
 /// Sets one side's status and, when `answer` is given, replaces its text.
-/// `None` leaves the text as it is.
+/// `None` leaves the text as it is. Refused (`MSG_PICKED`) once the session
+/// has its vote, so the answers a vote was cast on never change.
 pub fn set_side(
     store: &Store,
     id: CompareId,
@@ -176,13 +181,23 @@ pub fn set_side(
         Side::B => ("status_b", "answer_b"),
     };
     let sql = format!(
-        "UPDATE compare_sessions SET {status_col} = ?1, {answer_col} = COALESCE(?2, {answer_col}) WHERE id = ?3"
+        "UPDATE compare_sessions SET {status_col} = ?1, {answer_col} = COALESCE(?2, {answer_col})
+         WHERE id = ?3 AND NOT EXISTS (SELECT 1 FROM compare_votes WHERE session_id = ?3)"
     );
-    let n = store
-        .conn()
-        .execute(&sql, params![status.as_str(), answer, id.0])?;
+    let conn = store.conn();
+    let n = conn.execute(&sql, params![status.as_str(), answer, id.0])?;
     if n == 0 {
-        return Err(AppError::NotFound);
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM compare_sessions WHERE id = ?1",
+                params![id.0],
+                |r| r.get(0),
+            )
+            .optional()?;
+        return Err(match exists {
+            Some(_) => AppError::Failed(MSG_PICKED.into()),
+            None => AppError::NotFound,
+        });
     }
     Ok(())
 }
@@ -302,6 +317,20 @@ mod tests {
             set_side(&s, CompareId(999), Side::A, SideStatus::Done, None),
             Err(AppError::NotFound)
         ));
+    }
+
+    #[test]
+    fn set_side_is_refused_after_the_vote() {
+        let (_d, _k, s) = fresh();
+        let id = done_session(&s);
+        cast_vote(&s, id, Verdict::A).unwrap();
+        let err = set_side(&s, id, Side::B, SideStatus::Failed, Some("other")).unwrap_err();
+        assert_eq!(err.to_string(), MSG_PICKED);
+        let got = get_session(&s, id).unwrap();
+        assert_eq!(
+            (got.status_b, got.answer_b.as_str()),
+            (SideStatus::Done, "b text")
+        );
     }
 
     #[test]
