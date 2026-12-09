@@ -13,6 +13,7 @@ vi.mock("../../ipc/bindings", () => ({
     listPresets: vi.fn(),
     remoteStatus: vi.fn(),
     keyMode: vi.fn(),
+    betaHardwareReport: vi.fn(),
   },
   events: {
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
@@ -53,6 +54,7 @@ function seed(view: SettingsView) {
 
 beforeEach(() => {
   for (const f of Object.values(commands)) vi.mocked(f).mockReset();
+  vi.mocked(commands.betaHardwareReport).mockResolvedValue("");
   seed(BASE);
   vi.mocked(commands.networkLog).mockResolvedValue([]);
   vi.mocked(commands.libraryView).mockResolvedValue({ catalog: [], installed: [], modelDir: "" });

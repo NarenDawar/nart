@@ -1,0 +1,30 @@
+name: Hardware report
+description: Tell us how Nart runs on your computer.
+title: "[hardware] "
+labels: ["hardware-report"]
+body:
+  - type: textarea
+    id: report
+    attributes:
+      label: Hardware report
+      description: Open Nart, go to Settings, About, press Copy hardware report, and paste it here.
+      render: markdown
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How did it run?
+      options:
+        - Smoothly
+        - Slow but usable
+        - Too slow to use
+        - Did not start
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else?
+    validations:
+      required: false

@@ -1,0 +1,30 @@
+name: Something went wrong
+description: Report a problem with Nart.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware report (optional)
+      description: Open Nart, go to Settings, About, press Copy hardware report, and paste it here.
+      render: markdown
+    validations:
+      required: false

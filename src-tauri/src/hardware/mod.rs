@@ -7,6 +7,8 @@ use std::path::Path;
 #[cfg(windows)]
 mod gpu_windows;
 
+pub mod report;
+
 const GIB: u64 = 1 << 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

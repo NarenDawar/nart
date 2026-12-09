@@ -356,3 +356,19 @@
     white-space: normal;
   }
 }
+
+/* About: the fallback box for a report the clipboard refused to take. */
+
+.about__report {
+  display: block;
+  width: 100%;
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  resize: vertical;
+}
+

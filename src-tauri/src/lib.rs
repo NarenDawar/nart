@@ -306,6 +306,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             presets::set_page_preset,
             settings::get_settings,
             settings::update_settings,
+            settings::beta_hardware_report,
             privacy::network_log,
             privacy::net_activity_now,
             privacy::export_conversation,
