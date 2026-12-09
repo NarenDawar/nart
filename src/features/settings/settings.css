@@ -388,3 +388,7 @@
 .update-card .primary-button {
   margin-top: var(--space-4);
 }
+
+.update-card .download__track {
+  margin-top: var(--space-4);
+}

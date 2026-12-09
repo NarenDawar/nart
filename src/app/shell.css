@@ -92,6 +92,20 @@
   font-weight: var(--weight-regular);
 }
 
+/* Still quiet, but the one foot entry that is news: accent ink and a dot. */
+.sidebar__action--update {
+  color: var(--accent);
+}
+
+.sidebar__action--update::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin: 0 5px; /* centred in the 16px column the other entries' icons use */
+  background: currentColor;
+  content: "";
+}
+
 .sidebar__nav {
   display: flex;
   flex: 1;
