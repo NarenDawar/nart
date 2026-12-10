@@ -4,3 +4,14 @@
 build = "b12329"
 asset = "llama-b12329-bin-win-vulkan-x64.zip"
 sha256 = "fcd69bb85edc63a5bd5a111e096bce1456fd1287acdd8ecf5ec1dfab4f641c8b"
+
+# Optional faster engine for NVIDIA cards, downloaded from Settings into the
+# data folder (never bundled). Same llama.cpp build as above. Ignored by
+# scripts/fetch-engine.ps1.
+[cuda]
+asset = "llama-b12329-bin-win-cuda-12.4-x64.zip"
+sha256 = "750a90143c66599bf988fd44c2223dd3582463391271627ae035579b4341550f"
+size_bytes = 317480824
+cudart_asset = "cudart-llama-bin-win-cuda-12.4-x64.zip"
+cudart_sha256 = "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+cudart_size_bytes = 391443627

@@ -19,6 +19,7 @@ function Get-Sha256([string]$path) {
 }
 
 $lock = Get-Content -Raw -Path $lockPath
+$lock = ($lock -split '(?m)^\[cuda\]\s*$')[0]
 $build = Read-LockValue $lock 'build'
 $asset = Read-LockValue $lock 'asset'
 $expected = (Read-LockValue $lock 'sha256').ToLowerInvariant()
