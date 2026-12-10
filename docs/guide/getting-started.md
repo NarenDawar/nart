@@ -2,7 +2,7 @@
 
 ## Install
 
-Download `Nart-Setup-x64.exe` from the [latest release](https://github.com/NarenDawar/moss/releases/latest) and run it. It installs for your Windows account only, so it does not ask for an administrator password. Nart needs Windows 10 or 11, 64-bit, and room for one model: about 4 GB for the default one.
+Download `Nart-Setup-x64.exe` from the [latest release](https://github.com/NarenDawar/nart/releases/latest) and run it. It installs for your Windows account only, so it does not ask for an administrator password. Nart needs Windows 10 or 11, 64-bit, and room for one model: about 4 GB for the default one.
 
 ## The first run
 

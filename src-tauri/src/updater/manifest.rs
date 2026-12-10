@@ -87,7 +87,7 @@ mod tests {
       "platforms": {
         "windows-x86_64": {
           "signature": "c2lnbmF0dXJl",
-          "url": "https://github.com/NarenDawar/moss/releases/download/v0.2.0/Nart_0.2.0_x64-setup.exe"
+          "url": "https://github.com/NarenDawar/nart/releases/download/v0.2.0/Nart_0.2.0_x64-setup.exe"
         }
       }
     }"#;

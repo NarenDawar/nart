@@ -27,7 +27,7 @@ pub use manifest::Manifest;
 /// repositories, so this keeps working if the repository is renamed (as long
 /// as no new repository takes the old name).
 pub const MANIFEST_URL: &str =
-    "https://github.com/NarenDawar/moss/releases/latest/download/latest.json";
+    "https://github.com/NarenDawar/nart/releases/latest/download/latest.json";
 
 /// A manifest is a few hundred bytes; anything far bigger is not one.
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;

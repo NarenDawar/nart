@@ -6,7 +6,7 @@ Nart is a notebook for writing with an AI model that runs on your own Windows PC
 
 ## Download
 
-Get the installer from the [Nart website](https://narendawar.github.io/moss/) or from the [latest release](https://github.com/NarenDawar/moss/releases/latest). It needs Windows 10 or 11 (64-bit) and about 4 GB of free disk space for the first model. A graphics card helps but is not required.
+Get the installer from the [Nart website](https://narendawar.github.io/nart/) or from the [latest release](https://github.com/NarenDawar/nart/releases/latest). It needs Windows 10 or 11 (64-bit) and about 4 GB of free disk space for the first model. A graphics card helps but is not required.
 
 The first run checks what your PC can handle, downloads one model that fits, and times a short reply so the app can tell you honestly how fast it will be.
 

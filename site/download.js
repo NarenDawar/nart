@@ -19,7 +19,7 @@
     button.setAttribute("aria-disabled", "true");
     note.textContent = "Nart runs on Windows for now. ";
     const watch = document.createElement("a");
-    watch.href = "https://github.com/NarenDawar/moss";
+    watch.href = "https://github.com/NarenDawar/nart";
     watch.textContent = "Watch the repository";
     note.append(watch, " to hear when the Mac version is out.");
   } else {
