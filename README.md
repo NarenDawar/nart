@@ -36,22 +36,7 @@ Update checks are off unless you turn them on. Every request appears in Settings
 
 ## Built with Claude Code
 
-Nart was built by one person working with Claude Code, Anthropic's coding agent. The owner decided what the app should be and what to cut. Claude wrote the code, the tests and most of the documents. The app itself carries no sign of that; this section is the only place it is told.
-
-The work ran in four stages. First a design spec, argued over until the owner agreed with it. Then four plans of 6 to 14 tasks each: the core notebook, the model library with presets and the remote engine, blind compare, and this release. Each plan started with a check for tasks that would collide, and every conflict got a written ruling. Each task went to a fresh agent that had only the plan to go on, and a separate reviewer then read the finished commit, usually sending back three to seven fixes. Plans 1 to 3 used cheaper models for mechanical tasks and the most capable one for anything touching engine lifetime, encryption keys, privacy or design. From the middle of Plan 3, a cheaper model run through OpenCode wrote the routine code while Claude planned, reviewed and wrote the security, release and design work itself.
-
-The owner's calls shaped most of it. They wanted the app to feel like a notebook, chose the sage green palette, named it (Nart is short for their gamertag), picked the logo, asked for a way to run bigger models on weak laptops (which became the remote engine and the Kaggle notebook), cut a leaderboard from Compare, and moved NVIDIA support to the release plan. Claude's own choices are written down as "builder's calls", each with what it costs if it turns out wrong, so the owner could overrule any of them.
-
-Some parts were harder than they look:
-
-- **Antivirus.** Norton quarantined the unsigned llama.cpp engine on the development PC, so the app was never launched there. That is why releases sign every program and library they ship, and why most interface checks ran against a mocked backend in a browser.
-- **The encrypted database.** SQLCipher builds its own OpenSSL, which needs a Windows-native Perl. Git's Perl fails with confusing errors. The fix is in the build notes below.
-- **One door to the internet.** Every request goes through one logged client, and a script fails the build if anything bypasses it. Tauri's ready-made updater makes its own requests, so Nart has a small updater of its own that checks minisign signatures and refuses an installer signed for a different version.
-- **Keeping compare blind.** Review caught the status bar saying "Loading" with a model's name mid-comparison, and error messages that named the model. Both now use neutral wording.
-- **Memory that does not lie.** Early condensing dropped earlier summaries, and two system messages broke some models' chat templates. Each was caught in review and pinned with a test.
-- **Slow PCs.** On processor-only machines the engine's hang detection restarted healthy servers that were still reading a long prompt. It now waits for real progress before deciding anything is stuck.
-
-By the release plan the project had 536 Rust tests and 162 interface tests. Some things have not been tried for real yet: a timed first run on a real PC, the end-to-end suites, the Kaggle notebook, the passphrase change against the real Windows Credential Manager, and an update from one signed release to the next. The volunteer beta is meant to cover them.
+Nart was built by one person working with Claude Code, Anthropic's coding agent. The owner decided what the app should be and made the design calls; Claude planned the work in stages, wrote most of the code and tests, and reviewed each change before it was merged.
 
 ## Build from source (Windows)
 
