@@ -4,6 +4,16 @@ import type { SettingsView } from "../../ipc/bindings";
 
 vi.mock("../../ipc/bindings", () => ({
   commands: {
+    fasterEngineStatus: vi.fn(() =>
+      Promise.resolve({
+        available: false,
+        installed: false,
+        downloading: false,
+        sizeBytes: 0,
+        failed: false,
+        running: false,
+      }),
+    ),
     getSettings: vi.fn(),
     updateSettings: vi.fn(),
     networkLog: vi.fn(),
@@ -16,6 +26,7 @@ vi.mock("../../ipc/bindings", () => ({
     betaHardwareReport: vi.fn(),
   },
   events: {
+    engineDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     setupDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },

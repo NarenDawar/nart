@@ -392,3 +392,7 @@
 .update-card .download__track {
   margin-top: var(--space-4);
 }
+
+.faster-engine__track {
+  margin-top: var(--space-3);
+}

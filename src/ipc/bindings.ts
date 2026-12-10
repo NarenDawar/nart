@@ -211,6 +211,26 @@ export const commands = {
 	 *  tester to paste into a GitHub hardware report.
 	 */
 	betaHardwareReport: (options?: InvokeOptions) => __TAURI_INVOKE<string>("beta_hardware_report", undefined, options),
+	fasterEngineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<FasterEngineView>("faster_engine_status", undefined, options),
+	/**
+	 *  Downloads and unpacks the faster engine, then switches to it from the
+	 *  next reply. Pausing (`cancel_faster_engine_download`) keeps what was
+	 *  downloaded so far.
+	 */
+	downloadFasterEngine: (options?: InvokeOptions) => __TAURI_INVOKE<FasterEngineView>("download_faster_engine", undefined, options),
+	/**  Pauses the download. Starting it again resumes from where it stopped. */
+	cancelFasterEngineDownload: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_faster_engine_download", undefined, options),
+	/**
+	 *  Deletes the faster engine. If it is the one running, the engine stops
+	 *  first (refused while a reply is being written) and the next reply uses
+	 *  the standard one.
+	 */
+	removeFasterEngine: (options?: InvokeOptions) => __TAURI_INVOKE<FasterEngineView>("remove_faster_engine", undefined, options),
+	/**
+	 *  "Try it again" after a failed start: forgets the failure and restarts
+	 *  the engine when idle, so the next reply tries the faster engine once more.
+	 */
+	retryFasterEngine: (options?: InvokeOptions) => __TAURI_INVOKE<FasterEngineView>("retry_faster_engine", undefined, options),
 	/**
 	 *  "Check now": one check, whether or not automatic checks are on. It shows
 	 *  in the network log like every request.
@@ -268,6 +288,7 @@ export const commands = {
 export const events = {
 	chatStream: makeEvent<ChatStream, ChatStream>("chat://stream"),
 	compareStream: makeEvent<CompareStream, CompareStream>("compare://stream"),
+	engineDownload: makeEvent<FasterEngineProgress, FasterEngineProgress>("engine://download"),
 	netActivity: makeEvent<NetActivityEvent, NetActivityEvent>("net://activity"),
 	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
 	updateProgress: makeEvent<UpdateProgress, UpdateProgress>("update://progress"),
@@ -484,6 +505,26 @@ export type FallbackModel = {
 	name: string,
 	/**  "Use <name> instead" */
 	label: string,
+};
+
+/**  The `engine://download` event, while the faster engine downloads. */
+export type FasterEngineProgress = {
+	downloaded: number,
+	total: number,
+};
+
+/**  What the Settings row shows. */
+export type FasterEngineView = {
+	/**  The PC has an NVIDIA card; the row is shown only then. */
+	available: boolean,
+	installed: boolean,
+	downloading: boolean,
+	/**  Download size of both parts. */
+	sizeBytes: number,
+	/**  It failed to start here, so the standard engine is used. */
+	failed: boolean,
+	/**  The loaded engine is this one. */
+	running: boolean,
 };
 
 export type Fit = "runs_well" | "runs_slowly" | "too_big";

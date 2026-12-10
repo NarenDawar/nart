@@ -3,6 +3,16 @@ import userEvent from "@testing-library/user-event";
 
 vi.mock("./ipc/bindings", () => ({
   commands: {
+    fasterEngineStatus: vi.fn(() =>
+      Promise.resolve({
+        available: false,
+        installed: false,
+        downloading: false,
+        sizeBytes: 0,
+        failed: false,
+        running: false,
+      }),
+    ),
     appStatus: vi.fn(),
     listConversations: vi.fn(),
     getThread: vi.fn(),
@@ -26,6 +36,7 @@ vi.mock("./ipc/bindings", () => ({
     availableUpdate: vi.fn(),
   },
   events: {
+    engineDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     chatStream: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     setupDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },

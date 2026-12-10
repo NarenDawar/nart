@@ -117,6 +117,31 @@ pub fn remember_engine_cpu_only(store: &Store) -> Result<()> {
     settings::set(store, ENGINE_CPU_ONLY, &true)
 }
 
+/// A GPU launch put layers on the graphics chip after all (a new driver, a
+/// card added): later launches get the normal batches again.
+pub fn forget_engine_cpu_only(store: &Store) -> Result<()> {
+    settings::set(store, ENGINE_CPU_ONLY, &false)
+}
+
+/// Settings key: the CUDA build failed to start on this PC.
+pub const ENGINE_CUDA_FAILED: &str = "engine_cuda_failed";
+
+/// Whether the CUDA build failed to start here (then it is not tried again).
+pub fn engine_cuda_failed(store: &Store) -> bool {
+    settings::get::<bool>(store, ENGINE_CUDA_FAILED)
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+pub fn remember_engine_cuda_failed(store: &Store) -> Result<()> {
+    settings::set(store, ENGINE_CUDA_FAILED, &true)
+}
+
+pub fn clear_engine_cuda_failed(store: &Store) -> Result<()> {
+    settings::set(store, ENGINE_CUDA_FAILED, &false)
+}
+
 fn read<T: serde::de::DeserializeOwned + Default>(store: &Store, key: &str) -> T {
     settings::get::<T>(store, key)
         .ok()
@@ -215,7 +240,16 @@ pub async fn beta_hardware_report(state: State<'_, AppState>) -> Result<String> 
         os: sysinfo::System::long_os_version().unwrap_or_else(|| "unknown".into()),
         hw,
         engine_build: crate::hardware::report::engine_build(),
-        engine_kind: if cpu_only { "CPU" } else { "Vulkan" },
+        engine_kind: if state
+            .engine_on_cuda
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            "CUDA"
+        } else if cpu_only {
+            "CPU"
+        } else {
+            "Vulkan"
+        },
         cpu_only_remembered: cpu_only,
         calibration_tokens_per_sec: calibration.map(|c| c.tokens_per_sec),
         last_model_size_bytes: last_size,

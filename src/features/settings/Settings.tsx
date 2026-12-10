@@ -6,6 +6,7 @@ import { Presets } from "../presets/Presets";
 import { RemoteSettings } from "../remote/RemoteSettings";
 import { About } from "./About";
 import { DataControls } from "./DataControls";
+import { FasterEngine } from "./FasterEngine";
 import { PassphraseControls } from "./PassphraseControls";
 import { NetworkLog } from "./NetworkLog";
 import { Switch } from "./Switch";
@@ -323,6 +324,7 @@ export function Settings({
               onSave={(contextOverride) => update({ contextOverride }, true)}
             />
           )}
+          <FasterEngine />
           <RemoteSettings />
         </section>
 

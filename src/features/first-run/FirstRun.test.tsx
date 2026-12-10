@@ -10,6 +10,16 @@ const bus = vi.hoisted(() => ({
 
 vi.mock("../../ipc/bindings", () => ({
   commands: {
+    fasterEngineStatus: vi.fn(() =>
+      Promise.resolve({
+        available: false,
+        installed: false,
+        downloading: false,
+        sizeBytes: 0,
+        failed: false,
+        running: false,
+      }),
+    ),
     appStatus: vi.fn(),
     hardwareReport: vi.fn(),
     libraryView: vi.fn(),
@@ -32,6 +42,7 @@ vi.mock("../../ipc/bindings", () => ({
     availableUpdate: vi.fn(),
   },
   events: {
+    engineDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     netActivity: {
       listen: vi.fn((cb: (e: { payload: unknown }) => void) => {
         bus.net = cb;

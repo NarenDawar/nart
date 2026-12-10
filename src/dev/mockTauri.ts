@@ -6,7 +6,8 @@
 // Pick a scene with `?scene=` (chat, empty, warn, long, setup, setup-error,
 // setup-blocked, setup-cpu, keymissing, locked, missing-model, remote, remote-drop,
 // remote-lan, remote-down, compare, compare-loading, compare-fail, compare-voted,
-// compare-one-model; `&hold=1` freezes setup progress) and a theme with
+// compare-one-model, update-available, update-none, update-fail, update-installing,
+// nvidia, nvidia-failed; `&hold=1` freezes setup progress) and a theme with
 // `?theme=dark` or `?theme=light`. Settings (the sidebar button) also reads
 // `?log=empty` (an empty network log) and `?advanced=1` (advanced shown).
 import type {
@@ -1094,6 +1095,20 @@ const settings = {
 };
 
 /** What the update scenes offer. */
+// ---- faster engine (scenes: nvidia, nvidia-failed) ----
+let fasterInstalled = scene === "nvidia-failed";
+let fasterFailed = scene === "nvidia-failed";
+function fasterEngine() {
+  return {
+    available: scene.startsWith("nvidia"),
+    installed: fasterInstalled,
+    downloading: false,
+    sizeBytes: 708_924_451,
+    failed: fasterFailed,
+    running: false,
+  };
+}
+
 const MOCK_UPDATE = {
   version: "0.2.0",
   notes:
@@ -1278,6 +1293,16 @@ function setupInvoke(cmd: string): { handled: boolean; value?: unknown; reject?:
         setupEvent("paused");
       }, 150);
       return { handled: true, value: null };
+    case "faster_engine_status":
+      return { handled: true, value: fasterEngine() };
+    case "cancel_faster_engine_download":
+      return { handled: true, value: null };
+    case "remove_faster_engine":
+      fasterInstalled = false;
+      return { handled: true, value: fasterEngine() };
+    case "retry_faster_engine":
+      fasterFailed = false;
+      return { handled: true, value: fasterEngine() };
     case "get_update_checks":
       return { handled: true, value: false };
     case "set_update_checks":
@@ -1332,6 +1357,22 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
   const s = setupInvoke(cmd);
   if (s.handled) return s.value as T;
   switch (cmd) {
+    case "download_faster_engine": {
+      const total = 708_924_451;
+      let downloaded = 0;
+      await new Promise<void>((resolve) => {
+        const tick = () => {
+          downloaded = Math.min(total, downloaded + 35_000_000);
+          for (const h of handlers.get("engine://download") ?? [])
+            h({ event: "engine://download", id: 0, payload: { downloaded, total } });
+          if (downloaded < total) setTimeout(tick, 200);
+          else resolve();
+        };
+        tick();
+      });
+      fasterInstalled = true;
+      return fasterEngine() as T;
+    }
     case "get_settings":
       return clone(settings) as T;
     case "update_settings": {

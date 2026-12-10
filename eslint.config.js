@@ -16,6 +16,7 @@ export default defineConfig(
       "src/ipc/bindings.ts",
       // One-off brand asset scripts, run outside the app with their own deps.
       "brand/",
+      "site/",
     ],
   },
   js.configs.recommended,

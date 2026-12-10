@@ -4,6 +4,7 @@
 pub mod chat;
 pub mod compare;
 pub mod conversations;
+pub mod faster_engine;
 pub mod first_run;
 pub mod library;
 pub mod passphrase;

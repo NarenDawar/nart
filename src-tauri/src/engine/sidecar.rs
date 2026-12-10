@@ -185,6 +185,76 @@ pub(crate) fn says_no_usable_gpu(line: &str) -> bool {
     })
 }
 
+/// Whether a startup line says the server put at least one layer on the
+/// graphics chip (`load_tensors: offloaded 29/29 layers to GPU`).
+pub(crate) fn says_gpu_offload(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    l.find("offloaded").is_some_and(|i| {
+        let rest = l[i + "offloaded".len()..].trim_start();
+        let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        rest[n.len()..].starts_with('/')
+            && n.parse::<u32>().is_ok_and(|n| n > 0)
+            && l.contains("gpu")
+    })
+}
+
+/// Which llama-server build runs: the one bundled with the app (Vulkan,
+/// with the processor as its fallback) or the optional CUDA build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineKind {
+    Standard,
+    Cuda,
+}
+
+/// Whether the PC has an NVIDIA graphics card, the only kind the CUDA build helps.
+pub fn has_nvidia(hw: &HardwareInfo) -> bool {
+    hw.gpus
+        .iter()
+        .any(|g| g.vendor == crate::hardware::GpuVendor::Nvidia)
+}
+
+/// The CUDA build only when it is installed, an NVIDIA card is present and
+/// it has not failed on this PC before; otherwise the bundled one.
+pub fn choose_binary(
+    bundled: &Path,
+    cuda: Option<&Path>,
+    hw: &HardwareInfo,
+    cuda_failed: bool,
+) -> (PathBuf, EngineKind) {
+    match cuda {
+        Some(c) if has_nvidia(hw) && !cuda_failed => (c.to_path_buf(), EngineKind::Cuda),
+        _ => (bundled.to_path_buf(), EngineKind::Standard),
+    }
+}
+
+/// With `use_cuda`, tries the CUDA build once on the graphics chip. If it
+/// does not start (an old driver, a card that is gone), calls
+/// `on_cuda_failed` once and starts the bundled build the usual way
+/// (`with_cpu_fallback`). Never retries CUDA, so a failing build cannot
+/// loop. Returns the value, whether it runs on the processor, and the kind.
+pub async fn with_cuda_fallback<T, C, CF, S, SF>(
+    use_cuda: bool,
+    mut start_cuda: C,
+    start_standard: S,
+    on_cuda_failed: impl FnOnce(&AppError),
+) -> Result<(T, bool, EngineKind)>
+where
+    C: FnMut(i32) -> CF,
+    CF: std::future::Future<Output = Result<T>>,
+    S: FnMut(i32) -> SF,
+    SF: std::future::Future<Output = Result<T>>,
+{
+    if use_cuda {
+        match start_cuda(DEFAULT_GPU_LAYERS).await {
+            Ok(v) => return Ok((v, false, EngineKind::Cuda)),
+            Err(e @ AppError::Cancelled) => return Err(e),
+            Err(e) => on_cuda_failed(&e),
+        }
+    }
+    let (v, cpu_only) = with_cpu_fallback(start_standard).await?;
+    Ok((v, cpu_only, EngineKind::Standard))
+}
+
 /// The full server command: arguments, the key in `LLAMA_API_KEY`, no window.
 pub fn server_command(
     binary: &Path,
@@ -287,6 +357,10 @@ pub(crate) trait Launcher: Send + Sync {
     fn saw_no_usable_gpu(&self) -> bool {
         false
     }
+    /// A launch put at least one layer on the graphics chip.
+    fn saw_gpu_offload(&self) -> bool {
+        false
+    }
 }
 
 struct ServerLauncher {
@@ -298,6 +372,8 @@ struct ServerLauncher {
     small_batches: bool,
     /// Set by the output readers; see `Launcher::saw_no_usable_gpu`.
     no_usable_gpu: Arc<std::sync::atomic::AtomicBool>,
+    /// Set by the output readers; see `Launcher::saw_gpu_offload`.
+    gpu_offload: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[async_trait]
@@ -333,7 +409,14 @@ impl Launcher for ServerLauncher {
         let watch_gpu = self.gpu_layers != CPU_ONLY_LAYERS;
         for pipe in pipes.into_iter().flatten() {
             let no_gpu = watch_gpu.then(|| self.no_usable_gpu.clone());
-            tokio::spawn(read_output(pipe, log.clone(), output.clone(), no_gpu));
+            let offload = watch_gpu.then(|| self.gpu_offload.clone());
+            tokio::spawn(read_output(
+                pipe,
+                log.clone(),
+                output.clone(),
+                no_gpu,
+                offload,
+            ));
         }
         Ok(Box::new(ServerProc { child, output }))
     }
@@ -345,22 +428,33 @@ impl Launcher for ServerLauncher {
     fn saw_no_usable_gpu(&self) -> bool {
         self.no_usable_gpu.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    fn saw_gpu_offload(&self) -> bool {
+        self.gpu_offload.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// Copies a server output pipe into the diagnostics log, line by line. Sets
-/// `output` on the first line, and `no_gpu` (when given) on a line that says
-/// the server found no usable graphics chip.
+/// `output` on the first line, `no_gpu` (when given) on a line that says
+/// the server found no usable graphics chip, and `offload` (when given) on
+/// a line that says it put layers on the graphics chip.
 async fn read_output(
     pipe: impl tokio::io::AsyncRead + Unpin,
     log: DiagLog,
     output: Arc<std::sync::atomic::AtomicBool>,
     no_gpu: Option<Arc<std::sync::atomic::AtomicBool>>,
+    offload: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) {
     let mut lines = BufReader::new(pipe).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         output.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(flag) = &no_gpu
             && says_no_usable_gpu(&line)
+        {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if let Some(flag) = &offload
+            && says_gpu_offload(&line)
         {
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -562,24 +656,20 @@ impl Supervisor {
         gpu_layers: i32,
         small_batches: bool,
     ) -> Result<Supervisor> {
+        let binary = Self::bundled_binary(app)?;
+        Self::start_with_binary(&binary, model_path, ctx, gpu_layers, small_batches).await
+    }
+
+    /// Path of the `llama-server` sidecar bundled next to the app executable.
+    pub fn bundled_binary<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
         use tauri_plugin_shell::ShellExt;
         let cmd = app
             .shell()
             .sidecar(SIDECAR_NAME)
             .map_err(|_| AppError::EngineBlocked(msg_engine_blocked()))?;
-        let binary = PathBuf::from(std::process::Command::from(cmd).get_program());
-        Self::start_with_binary(&binary, model_path, ctx, gpu_layers, small_batches).await
-    }
-
-    /// `start` on the graphics chip, falling back once to the processor
-    /// (`-ngl 0`). The flag is true when it runs on the processor.
-    pub async fn start_auto<R: Runtime>(
-        app: &AppHandle<R>,
-        model_path: &Path,
-        ctx: u32,
-        small_batches: bool,
-    ) -> Result<(Supervisor, bool)> {
-        with_cpu_fallback(|layers| Self::start(app, model_path, ctx, layers, small_batches)).await
+        Ok(PathBuf::from(
+            std::process::Command::from(cmd).get_program(),
+        ))
     }
 
     /// Starts llama-server from an explicit binary path. `start` uses this
@@ -604,6 +694,7 @@ impl Supervisor {
             key: key.clone(),
             small_batches,
             no_usable_gpu: Arc::default(),
+            gpu_offload: Arc::default(),
         });
         Self::start_with_launcher(launcher, LlamaEngine::new(0, key, ctx)).await
     }
@@ -658,6 +749,11 @@ impl Supervisor {
     /// next start should use the processor's small batches.
     pub fn saw_no_usable_gpu(&self) -> bool {
         self.shared.launcher.saw_no_usable_gpu()
+    }
+
+    /// The server said it put layers on the graphics chip.
+    pub fn saw_gpu_offload(&self) -> bool {
+        self.shared.launcher.saw_gpu_offload()
     }
 
     /// The engine. The same `Arc` stays valid across restarts.
@@ -917,7 +1013,14 @@ pub(crate) mod tests {
             let output = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let text = format!("{}\n{line}\nmain: server is listening\n", GPU_LINES[0]);
-            read_output(text.as_bytes(), log.clone(), output, Some(flag.clone())).await;
+            read_output(
+                text.as_bytes(),
+                log.clone(),
+                output,
+                Some(flag.clone()),
+                None,
+            )
+            .await;
             assert!(flag.load(std::sync::atomic::Ordering::SeqCst), "{line}");
             assert_eq!(log.lock().unwrap().len(), 3);
         }
@@ -947,6 +1050,7 @@ pub(crate) mod tests {
             Arc::default(),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             Some(flag.clone()),
+            None,
         )
         .await;
         assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
@@ -1478,5 +1582,147 @@ pub(crate) mod tests {
             .await
             .unwrap();
         (sup, move || l.crash_latest())
+    }
+
+    fn nvidia() -> crate::hardware::GpuInfo {
+        crate::hardware::GpuInfo {
+            name: "NVIDIA GeForce RTX 3060".into(),
+            vendor: crate::hardware::GpuVendor::Nvidia,
+            dedicated_vram_bytes: 12 << 30,
+            shared_bytes: 8 << 30,
+            integrated: false,
+        }
+    }
+
+    #[test]
+    fn cuda_not_used_without_nvidia() {
+        let (bin, kind) = choose_binary(
+            Path::new("bundled.exe"),
+            Some(Path::new("cuda.exe")),
+            &hw_with(vec![igpu()]),
+            false,
+        );
+        assert_eq!(
+            (bin.as_path(), kind),
+            (Path::new("bundled.exe"), EngineKind::Standard)
+        );
+        // Not installed: the bundled one even with an NVIDIA card.
+        let (_, kind) = choose_binary(
+            Path::new("bundled.exe"),
+            None,
+            &hw_with(vec![nvidia()]),
+            false,
+        );
+        assert_eq!(kind, EngineKind::Standard);
+    }
+
+    #[test]
+    fn cuda_chosen_when_installed_with_nvidia() {
+        let hw = hw_with(vec![igpu(), nvidia()]);
+        let (bin, kind) = choose_binary(
+            Path::new("bundled.exe"),
+            Some(Path::new("cuda.exe")),
+            &hw,
+            false,
+        );
+        assert_eq!(
+            (bin.as_path(), kind),
+            (Path::new("cuda.exe"), EngineKind::Cuda)
+        );
+        // Failed here before: never again until the person asks.
+        let (_, kind) = choose_binary(
+            Path::new("bundled.exe"),
+            Some(Path::new("cuda.exe")),
+            &hw,
+            true,
+        );
+        assert_eq!(kind, EngineKind::Standard);
+    }
+
+    #[tokio::test]
+    async fn cuda_failure_falls_back_and_is_remembered() {
+        let (_d, _k, store) = crate::store::testutil::fresh();
+        let cuda_tries = std::sync::atomic::AtomicU32::new(0);
+        let standard_layers = std::sync::Mutex::new(Vec::new());
+        let r = with_cuda_fallback(
+            true,
+            |_| {
+                cuda_tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Err::<u8, _>(AppError::EngineUnavailable("exited at once".into())) }
+            },
+            |layers| {
+                standard_layers.lock().unwrap().push(layers);
+                async { Ok(7u8) }
+            },
+            |_| crate::commands::settings::remember_engine_cuda_failed(&store).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r, (7, false, EngineKind::Standard));
+        assert_eq!(cuda_tries.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(*standard_layers.lock().unwrap(), vec![DEFAULT_GPU_LAYERS]);
+        assert!(crate::commands::settings::engine_cuda_failed(&store));
+        // The next launch chooses the bundled build.
+        let (_, kind) = choose_binary(
+            Path::new("bundled.exe"),
+            Some(Path::new("cuda.exe")),
+            &hw_with(vec![nvidia()]),
+            crate::commands::settings::engine_cuda_failed(&store),
+        );
+        assert_eq!(kind, EngineKind::Standard);
+
+        // A CUDA start that works is used as is, and a cancel is not a failure.
+        let ok = with_cuda_fallback(
+            true,
+            |_| async { Ok(1u8) },
+            |_| async { Ok(2u8) },
+            |_| panic!("not a failure"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok, (1, false, EngineKind::Cuda));
+        let cancelled = with_cuda_fallback(
+            true,
+            |_| async { Err::<u8, _>(AppError::Cancelled) },
+            |_| async { Ok(2u8) },
+            |_| panic!("not a failure"),
+        )
+        .await;
+        assert!(matches!(cancelled, Err(AppError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn gpu_offload_clears_cpu_only() {
+        assert!(says_gpu_offload(
+            "load_tensors: offloaded 29/29 layers to GPU"
+        ));
+        assert!(says_gpu_offload(
+            "load_tensors: offloaded 10/29 layers to GPU"
+        ));
+        assert!(!says_gpu_offload(
+            "load_tensors: offloaded 0/29 layers to GPU"
+        ));
+        assert!(!says_gpu_offload(
+            "load_tensors: CPU_Mapped model buffer size = 308 MiB"
+        ));
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let text = GPU_LINES.join("\n");
+        read_output(
+            text.as_bytes(),
+            Arc::default(),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
+            Some(flag.clone()),
+        )
+        .await;
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
+
+        let (_d, _k, store) = crate::store::testutil::fresh();
+        use crate::commands::settings::{
+            engine_cpu_only, forget_engine_cpu_only, remember_engine_cpu_only,
+        };
+        remember_engine_cpu_only(&store).unwrap();
+        forget_engine_cpu_only(&store).unwrap();
+        assert!(!engine_cpu_only(&store));
     }
 }

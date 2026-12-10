@@ -90,6 +90,10 @@ pub struct AppState {
     pub update: Mutex<Option<updater::Manifest>>,
     /// Set while an update downloads and its installer starts.
     pub update_installing: std::sync::atomic::AtomicBool,
+    /// The loaded local engine is the optional CUDA build.
+    pub engine_on_cuda: std::sync::atomic::AtomicBool,
+    /// The faster engine download in progress, if any (cancel = pause).
+    pub engine_download: Mutex<Option<CancellationToken>>,
 }
 
 impl Default for AppState {
@@ -113,6 +117,8 @@ impl Default for AppState {
             unlock_failures: Default::default(),
             update: Mutex::default(),
             update_installing: Default::default(),
+            engine_on_cuda: Default::default(),
+            engine_download: Mutex::default(),
         }
     }
 }
@@ -252,8 +258,8 @@ impl AppState {
 /// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use commands::{
-        chat, compare, conversations, first_run, library, passphrase, presets, privacy, remote,
-        settings, updates,
+        chat, compare, conversations, faster_engine, first_run, library, passphrase, presets,
+        privacy, remote, settings, updates,
     };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
@@ -314,6 +320,11 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::get_settings,
             settings::update_settings,
             settings::beta_hardware_report,
+            faster_engine::faster_engine_status,
+            faster_engine::download_faster_engine,
+            faster_engine::cancel_faster_engine_download,
+            faster_engine::remove_faster_engine,
+            faster_engine::retry_faster_engine,
             updates::check_for_update,
             updates::available_update,
             updates::install_update,
@@ -333,7 +344,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::compare::run::CompareStream,
             SetupDownload,
             privacy::NetActivityEvent,
-            updates::UpdateProgress
+            updates::UpdateProgress,
+            faster_engine::FasterEngineProgress
         ])
         .dangerously_cast_bigints_to_number()
         // Every exported type is only ever sent from Rust, so one shape each.

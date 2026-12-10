@@ -670,8 +670,34 @@ impl<R: Runtime> EngineLauncher for SidecarLauncher<R> {
         let ctx =
             choose_context_size_with(spec.model_max, spec.size_bytes, &hw, spec.key.ctx_request);
         let small_batches = small_batches_for(&hw, engine_cpu_only(&store));
-        let (sup, cpu_only) =
-            Supervisor::start_auto(&self.app, &spec.path, ctx, small_batches).await?;
+        let bundled = Supervisor::bundled_binary(&self.app)?;
+        let cuda = crate::engine::builds::cuda_installed(&crate::engine::builds::cuda_dir(
+            state.data_dir()?,
+        ));
+        let (binary, kind) = crate::engine::sidecar::choose_binary(
+            &bundled,
+            cuda.as_deref(),
+            &hw,
+            crate::commands::settings::engine_cuda_failed(&store),
+        );
+        let (sup, cpu_only, kind) = crate::engine::sidecar::with_cuda_fallback(
+            kind == crate::engine::sidecar::EngineKind::Cuda,
+            |layers| Supervisor::start_with_binary(&binary, &spec.path, ctx, layers, small_batches),
+            |layers| {
+                Supervisor::start_with_binary(&bundled, &spec.path, ctx, layers, small_batches)
+            },
+            |e| {
+                crate::log_error!("the faster engine did not start, using the standard one: {e}");
+                if crate::commands::settings::remember_engine_cuda_failed(&store).is_err() {
+                    crate::log_error!("could not save that the faster engine failed");
+                }
+            },
+        )
+        .await?;
+        state.engine_on_cuda.store(
+            kind == crate::engine::sidecar::EngineKind::Cuda,
+            std::sync::atomic::Ordering::SeqCst,
+        );
         note_gpu_finding(&store, &sup);
         Ok(Launched {
             running: Arc::new(sup),
@@ -689,6 +715,14 @@ fn note_gpu_finding(store: &Store, sup: &Supervisor) {
         && remember_engine_cpu_only(store).is_err()
     {
         crate::log_error!("could not save that this PC has no usable graphics chip");
+    }
+    // A graphics chip that works now (a new driver, a card added): normal
+    // batches again from the next launch.
+    if sup.saw_gpu_offload()
+        && engine_cpu_only(store)
+        && crate::commands::settings::forget_engine_cpu_only(store).is_err()
+    {
+        crate::log_error!("could not save that the graphics chip works again");
     }
 }
 
