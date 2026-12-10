@@ -1,17 +1,17 @@
 # Releasing Nart
 
-Releases are built by `.github/workflows/release.yml` when you push a tag. The workflow signs everything, runs the tests, and leaves a **draft** release. Nothing reaches users until you publish the draft yourself.
+Releases are built by `.github/workflows/release.yml` when you push a tag. The workflow runs the tests, signs the installer for the updater, and leaves a **draft** release. Nothing reaches users until you publish the draft yourself.
 
 ## One-time setup
 
-### 1. Code signing (start this first, it takes days)
+### 1. Code signing (optional)
 
-Unsigned installers trip SmartScreen and antivirus, and Norton quarantines the unsigned engine. Nart signs with Microsoft Trusted Signing.
+Nart releases are not code signed for now. Windows SmartScreen shows "Windows protected your PC" the first time someone runs the installer, and they click "More info", then "Run anyway". Some antivirus programs may also flag the unsigned engine. The README and the landing page say so.
 
-1. In the Azure portal, create a Trusted Signing account. Pick a region and note its endpoint, for example `https://eus.codesigning.azure.net`.
-2. Complete identity validation (individual or organization). This is the slow part.
-3. Create a certificate profile (Public Trust).
-4. Create an app registration (Microsoft Entra ID) with a client secret, and give it the "Trusted Signing Certificate Profile Signer" role on the account.
+The workflow signs only when all six `AZURE_*` secrets below are set, and stops if only some of them are. Two ways to sign later:
+
+- **SignPath Foundation** signs open-source projects for free. Apply at signpath.org. They sign from CI builds of a public repository, which is how this workflow already builds. Using it means replacing the Trusted Signing steps in the workflow with SignPath's GitHub action.
+- **Microsoft Trusted Signing** (paid, monthly). Create a Trusted Signing account in the Azure portal and note its endpoint, complete identity validation, create a Public Trust certificate profile, and create an Entra ID app registration with a client secret that has the "Trusted Signing Certificate Profile Signer" role. Then add the six `AZURE_*` secrets.
 
 ### 2. Updater key
 
@@ -29,7 +29,7 @@ Choose a strong password. Then:
 
 ### 3. Repository secrets
 
-Settings, Secrets and variables, Actions. Add all eight:
+Settings, Secrets and variables, Actions. The two `TAURI_SIGNING_*` secrets are required. The six `AZURE_*` ones are only for code signing (see step 1).
 
 | Secret                               | Value                            |
 | ------------------------------------ | -------------------------------- |
@@ -44,7 +44,7 @@ Settings, Secrets and variables, Actions. Add all eight:
 
 ### 4. Make the repository public
 
-Release downloads, `latest.json` and GitHub Pages need a public repository. Renaming `moss` to `nart` is safe: GitHub redirects the old URLs, so installed copies keep finding updates. Never create a new repository called `moss` after a rename, or the redirect breaks.
+Release downloads, `latest.json` and GitHub Pages need a public repository. The repository is `NarenDawar/nart` (it was `moss`; GitHub redirects the old URLs). Never create a new repository called `moss`, or that redirect breaks.
 
 ## Each release
 
@@ -57,7 +57,7 @@ Release downloads, `latest.json` and GitHub Pages need a public repository. Rena
    git push origin main v1.2.3
    ```
 
-4. Wait for the Release workflow. It fails early if the tag and versions differ or the updater key is empty. Before it drafts the release, it checks that the app's own updater accepts the new installer and that every `.exe` and `.dll` it installs is signed.
+4. Wait for the Release workflow. It fails early if the tag and versions differ or the updater key is empty. After the build, it checks that the app's own updater accepts the new installer, that the installer installs silently, and (with code signing on) that every `.exe` and `.dll` it installs is signed.
 5. Open the draft. It should hold `Nart_<version>_x64-setup.exe`, the matching `.sig`, `latest.json` and `Nart-Setup-x64.exe`. Write the notes in the release body. Nart shows them in Settings, so keep them short and plain.
 6. Test on a clean Windows user account: download `Nart-Setup-x64.exe`, install, run a first chat, then use Settings, Updates on an older copy to see the update arrive.
 7. Publish. Mark it as the latest release. Do **not** tick "pre-release", even for a beta: `releases/latest` skips pre-releases, so installed copies would never see it. The version number already keeps betas away from stable users.

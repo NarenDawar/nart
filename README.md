@@ -8,6 +8,8 @@ Nart is a notebook for writing with an AI model that runs on your own Windows PC
 
 Get the installer from the [Nart website](https://narendawar.github.io/nart/) or from the [latest release](https://github.com/NarenDawar/nart/releases/latest). It needs Windows 10 or 11 (64-bit) and about 4 GB of free disk space for the first model. A graphics card helps but is not required.
 
+The installer is not code signed yet, so Windows may show "Windows protected your PC" the first time you run it. Click **More info**, then **Run anyway**. If your antivirus quarantines `llama-server.exe` (the engine that runs the model), restore it and add an exception, or [build Nart from source](#build-from-source-windows). Updates are still checked: Nart only installs an update signed with its own key.
+
 The first run checks what your PC can handle, downloads one model that fits, and times a short reply so the app can tell you honestly how fast it will be.
 
 ## What it does

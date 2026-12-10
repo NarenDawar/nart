@@ -1,9 +1,14 @@
 name: Release
 
-# Pushing a tag v1.2.3 (or v1.2.3-beta.1) builds a signed installer and a
-# draft GitHub release with the installer, its updater signature, latest.json
+# Pushing a tag v1.2.3 (or v1.2.3-beta.1) builds an installer and a draft
+# GitHub release with the installer, its updater signature, latest.json
 # and a stable-named copy for the landing page. The owner tests the draft and
 # publishes it by hand (docs/RELEASING.md).
+#
+# Code signing (Windows Authenticode, via Trusted Signing) is optional: it
+# runs only when all six AZURE_* secrets are set. Without them the installer
+# is unsigned and Windows SmartScreen warns on first run. The updater
+# signature (TAURI_SIGNING_*) is always required.
 
 on:
   push:
@@ -29,6 +34,23 @@ jobs:
       AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Is code signing set up
+        id: signing
+        shell: pwsh
+        run: |
+          $names = 'AZURE_CLIENT_ID','AZURE_CLIENT_SECRET','AZURE_TENANT_ID','AZURE_SIGNING_ENDPOINT','AZURE_SIGNING_ACCOUNT','AZURE_SIGNING_PROFILE'
+          $set = @($names | Where-Object { [Environment]::GetEnvironmentVariable($_) })
+          if ($set.Count -eq $names.Count) {
+            "enabled=true" >> $env:GITHUB_OUTPUT
+            Write-Host 'Code signing is on.'
+          } elseif ($set.Count -eq 0) {
+            "enabled=false" >> $env:GITHUB_OUTPUT
+            Write-Host '::warning::No AZURE_* secrets: the installer will not be code signed and SmartScreen will warn.'
+          } else {
+            $missing = $names | Where-Object { $_ -notin $set }
+            throw "Code signing is half set up. Missing secrets: $($missing -join ', ')"
+          }
 
       - name: Tag matches the app version
         run: ./scripts/check-release-version.ps1 -Tag "${{ github.ref_name }}"
@@ -76,15 +98,18 @@ jobs:
         working-directory: src-tauri
 
       - name: Install trusted-signing-cli
+        if: steps.signing.outputs.enabled == 'true'
         run: cargo install trusted-signing-cli --locked
 
       - name: Sign the engine before bundling
+        if: steps.signing.outputs.enabled == 'true'
         run: ./scripts/sign-binaries.ps1
         shell: pwsh
 
       # Tauri runs signCommand without a shell, so the account values are
       # written into the config here rather than left as %VARIABLES%.
       - name: Add the signing command to the release config
+        if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
         run: |
           $path = 'src-tauri/tauri.release.conf.json'
@@ -93,7 +118,7 @@ jobs:
           $conf.bundle | Add-Member -NotePropertyName windows -NotePropertyValue ([pscustomobject]@{ signCommand = $cmd }) -Force
           $conf | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $path
 
-      - name: Build, sign and draft the release
+      - name: Build and draft the release
         id: build
         uses: tauri-apps/tauri-action@v0
         env:
@@ -127,12 +152,13 @@ jobs:
           RELEASE_SETUP: ${{ steps.setup.outputs.path }}
         run: cargo test release_installer_verifies -- --ignored
 
-      - name: Every installed .exe and .dll is signed
+      - name: The installer installs, and with code signing every .exe and .dll is signed
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'nart-install'
           $p = Start-Process -FilePath '${{ steps.setup.outputs.path }}' -ArgumentList '/S', "/D=$dir" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Silent install failed ($($p.ExitCode))" }
+          if ('${{ steps.signing.outputs.enabled }}' -ne 'true') { return }
           ./scripts/sign-binaries.ps1 -Verify $dir
           ./scripts/sign-binaries.ps1 -Verify (Split-Path '${{ steps.setup.outputs.path }}')
 

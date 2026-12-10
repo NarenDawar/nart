@@ -11,6 +11,7 @@
   const button = document.getElementById("download");
   const note = document.getElementById("download-note");
   if (!button || !note) return;
+  document.getElementById("signing-note")?.remove();
 
   if (isMac) {
     button.textContent = "Mac version coming later";

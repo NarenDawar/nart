@@ -4,6 +4,8 @@
 
 Download `Nart-Setup-x64.exe` from the [latest release](https://github.com/NarenDawar/nart/releases/latest) and run it. It installs for your Windows account only, so it does not ask for an administrator password. Nart needs Windows 10 or 11, 64-bit, and room for one model: about 4 GB for the default one.
 
+The installer is not code signed yet. If Windows says "Windows protected your PC", click **More info**, then **Run anyway**. If your antivirus quarantines `llama-server.exe`, restore it and add an exception for Nart's folder.
+
 ## The first run
 
 Setup has five short steps, named across the top of the window.
