@@ -7,3 +7,6 @@ src-tauri/binaries/
 .pytest_cache/
 __pycache__/
 .oc-tasks/
+
+# Session handoff notes, local only
+docs/HANDOFF.md
