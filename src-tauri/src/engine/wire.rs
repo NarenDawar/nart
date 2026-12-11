@@ -64,6 +64,10 @@ pub(crate) fn chat_body(req: &ChatRequest) -> Value {
     if let Some(v) = req.repeat_penalty {
         body["repeat_penalty"] = json!(v);
     }
+    if let Some(budget) = req.thinking_budget {
+        body["chat_template_kwargs"]["enable_thinking"] = json!(true);
+        body["thinking_budget_tokens"] = json!(budget);
+    }
     body
 }
 
@@ -297,7 +301,7 @@ where
                         }
                         return Ok(());
                     }
-                    StreamEvent::Token(_) => {
+                    StreamEvent::Token(_) | StreamEvent::Thinking(_) => {
                         if send(&tx, ev, &cancel).await.is_err() {
                             return Err(AppError::Cancelled);
                         }
@@ -381,7 +385,14 @@ impl ReplyState {
         }
         let mut out = vec![];
         if let Some(choice) = v["choices"].get(0) {
-            // Only `content` is reply text; `reasoning_content` (thinking) is ignored.
+            // `reasoning_content` is the model's thinking; `content` is the
+            // reply text. Thinking goes out first and is not counted as reply
+            // tokens.
+            if let Some(text) = choice["delta"]["reasoning_content"].as_str()
+                && !text.is_empty()
+            {
+                out.push(StreamEvent::Thinking(text.to_string()));
+            }
             if let Some(text) = choice["delta"]["content"].as_str()
                 && !text.is_empty()
             {
@@ -445,6 +456,7 @@ mod tests {
             top_k: None,
             min_p: None,
             repeat_penalty: None,
+            thinking_budget: None,
         }
     }
 
@@ -547,16 +559,43 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_and_progress_chunks_are_ignored() {
+    fn progress_chunks_are_ignored() {
         let s = format!(
-            "data: {}\n\ndata: {}\n\n{}data: [DONE]\n\n",
-            json!({"choices":[{"delta":{"reasoning_content":"thinking..."}}]}),
+            "data: {}\n\n{}data: [DONE]\n\n",
             json!({"choices":[],"prompt_progress":{"total":10,"processed":5}}),
             chunk("answer")
         );
         let ev = run(&[s.as_bytes()]);
         assert_eq!(ev[0], StreamEvent::Token("answer".into()));
         assert_eq!(ev.len(), 2);
+    }
+
+    #[test]
+    fn chat_body_turns_thinking_on_with_a_budget() {
+        let b = chat_body(&ChatRequest {
+            thinking_budget: Some(300),
+            ..req()
+        });
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(b["thinking_budget_tokens"], 300);
+        let off = chat_body(&req());
+        assert_eq!(off["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(off.get("thinking_budget_tokens").is_none());
+    }
+
+    #[test]
+    fn reasoning_becomes_thinking_events_in_order() {
+        let s = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\n{}data: [DONE]\n\n",
+            json!({"choices":[{"delta":{"reasoning_content":"Let me "}}]}),
+            json!({"choices":[],"prompt_progress":{"total":10,"cache":0,"processed":10,"time_ms":1}}),
+            json!({"choices":[{"delta":{"reasoning_content":"think."}}]}),
+            chunk("Answer"),
+        );
+        let ev = run(&[s.as_bytes()]);
+        assert_eq!(ev[0], StreamEvent::Thinking("Let me ".into()));
+        assert_eq!(ev[1], StreamEvent::Thinking("think.".into()));
+        assert_eq!(ev[2], StreamEvent::Token("Answer".into()));
     }
 
     #[test]

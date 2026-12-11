@@ -61,6 +61,7 @@ pub async fn run_with_budget(
         top_k: None,
         min_p: None,
         repeat_penalty: None,
+        thinking_budget: None,
     };
     let (tx, mut rx) = mpsc::channel(64);
     let inner = cancel.child_token();
@@ -98,6 +99,7 @@ pub async fn run_with_budget(
                     break;
                 }
                 Some(StreamEvent::Error(m)) => return Err(AppError::Engine(m)),
+                Some(StreamEvent::Thinking(_)) => {}
                 None => break,
             },
             r = &mut stream, if !stream_done => {
