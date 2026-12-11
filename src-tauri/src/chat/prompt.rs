@@ -109,7 +109,18 @@ mod tests {
             token_count: None,
             created_at: id,
             marker: None,
+            reasoning: None,
+            thought_ms: None,
         }
+    }
+
+    #[test]
+    fn a_reply_s_thinking_is_never_sent_to_the_model() {
+        let mut path = five();
+        path[1].reasoning = Some("secret thoughts".into());
+        let out = assemble(&path, &[], "sys", &Files::new());
+        assert!(out.iter().all(|m| !m.content.contains("secret thoughts")));
+        assert_eq!(out[2], ChatMessage::new(Role::Assistant, "a1"));
     }
 
     fn cond(id: i64, last: i64, summary: &str) -> Condensation {

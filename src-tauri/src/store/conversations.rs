@@ -86,6 +86,11 @@ pub struct Message {
     /// the webview as is; `ThreadMessage` carries it parsed.
     #[serde(skip)]
     pub marker: Option<String>,
+    /// The model's thinking before it answered (`None`: it did not think).
+    /// Shown apart, never sent back to the model.
+    pub reasoning: Option<String>,
+    /// How long the thinking took, in milliseconds.
+    pub thought_ms: Option<i64>,
 }
 
 impl Message {
@@ -209,7 +214,7 @@ pub struct ConversationSummary {
     pub pinned: bool,
 }
 
-const MESSAGE_COLS: &str = "id, conversation_id, parent_id, role, content, status, model_id, token_count, created_at, marker";
+const MESSAGE_COLS: &str = "id, conversation_id, parent_id, role, content, status, model_id, token_count, created_at, marker, reasoning, thought_ms";
 
 fn message_from_row(r: &Row) -> rusqlite::Result<Result<Message>> {
     let role: String = r.get(3)?;
@@ -228,6 +233,8 @@ fn message_from_row(r: &Row) -> rusqlite::Result<Result<Message>> {
             token_count: tokens.map(|t| t.max(0) as u32),
             created_at: r.get(8)?,
             marker: r.get(9)?,
+            reasoning: r.get(10)?,
+            thought_ms: r.get(11)?,
         })
     };
     Ok(build())
@@ -425,6 +432,29 @@ pub fn update_message_content(
         params![now_ms(), id.0],
     )?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Set a reply's thinking and how long it took. An empty `reasoning` clears
+/// both. Does not touch the text, the status or the page's `updated_at`.
+pub fn update_message_reasoning(
+    store: &Store,
+    id: MessageId,
+    reasoning: &str,
+    thought_ms: Option<i64>,
+) -> Result<()> {
+    let (reasoning, thought_ms) = if reasoning.is_empty() {
+        (None, None)
+    } else {
+        (Some(reasoning), thought_ms)
+    };
+    let n = store.conn().execute(
+        "UPDATE messages SET reasoning = ?1, thought_ms = ?2 WHERE id = ?3",
+        params![reasoning, thought_ms, id.0],
+    )?;
+    if n == 0 {
+        return Err(AppError::NotFound);
+    }
     Ok(())
 }
 
@@ -747,6 +777,30 @@ mod tests {
         assert!(list_conversations(&s, Some("\"( AND *")).is_ok());
         assert_eq!(list_conversations(&s, None).unwrap().len(), 2);
         assert_eq!(list_conversations(&s, Some("  ")).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_reply_keeps_its_thinking_and_how_long_it_took() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None).unwrap();
+        let m = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
+        let fresh_msg = get_message(&s, m).unwrap();
+        assert_eq!(fresh_msg.reasoning, None);
+        assert_eq!(fresh_msg.thought_ms, None);
+        update_message_reasoning(&s, m, "hmm", Some(1200)).unwrap();
+        let got = get_message(&s, m).unwrap();
+        assert_eq!(got.reasoning.as_deref(), Some("hmm"));
+        assert_eq!(got.thought_ms, Some(1200));
+        // Thinking is not searchable page text.
+        assert!(list_conversations(&s, Some("hmm")).unwrap().is_empty());
+        update_message_reasoning(&s, m, "", None).unwrap();
+        let cleared = get_message(&s, m).unwrap();
+        assert_eq!(cleared.reasoning, None);
+        assert_eq!(cleared.thought_ms, None);
+        assert!(matches!(
+            update_message_reasoning(&s, MessageId(9999), "x", None),
+            Err(AppError::NotFound)
+        ));
     }
 
     #[test]

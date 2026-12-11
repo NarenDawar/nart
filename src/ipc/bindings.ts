@@ -644,6 +644,13 @@ export type Message = {
 	modelId: number | null,
 	tokenCount: number | null,
 	createdAt: number,
+	/**
+	 *  The model's thinking before it answered (`None`: it did not think).
+	 *  Shown apart, never sent back to the model.
+	 */
+	reasoning: string | null,
+	/**  How long the thinking took, in milliseconds. */
+	thoughtMs: number | null,
 };
 
 export type MessageId = number;

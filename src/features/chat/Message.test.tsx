@@ -16,6 +16,8 @@ function item(role: Role, content: string, status: MessageStatus = "complete"): 
       modelId: null,
       tokenCount: null,
       createdAt: 0,
+      reasoning: null,
+      thoughtMs: null,
     },
     siblings: { index: 0, count: 1, ids: [7] },
     attachments: [],

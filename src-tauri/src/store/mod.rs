@@ -23,6 +23,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/002_library_presets_remote.sql")),
         M::up(include_str!("migrations/003_models_autoincrement.sql")),
         M::up(include_str!("migrations/004_compare.sql")),
+        M::up(include_str!("migrations/005_reasoning.sql")),
     ])
 }
 
@@ -613,7 +614,7 @@ mod tests {
             ]
         );
         // The migration is complete: the latest version, no leftover table.
-        assert_eq!(count(&s, "PRAGMA user_version"), 4);
+        assert_eq!(count(&s, "PRAGMA user_version"), 5);
         assert_eq!(
             count(
                 &s,

@@ -84,6 +84,8 @@ function m(
     modelId: null,
     tokenCount: null,
     createdAt: id,
+    reasoning: null,
+    thoughtMs: null,
   };
 }
 

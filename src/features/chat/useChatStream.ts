@@ -246,6 +246,8 @@ function tempMessage(
     modelId: null,
     tokenCount: null,
     createdAt: Date.now(),
+    reasoning: null,
+    thoughtMs: null,
   };
 }
 
