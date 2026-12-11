@@ -69,6 +69,8 @@ pub struct SendResult {
 pub enum StreamKind {
     /// `text` is the next piece of the reply.
     Token,
+    /// `text` is the next piece of the model's thinking.
+    Thinking,
     /// The reply is complete.
     Done,
     /// The user stopped the reply; the partial text is kept.
@@ -86,8 +88,8 @@ pub enum StreamKind {
 
 /// Payload of the `chat://stream` event. Every event of one reply carries
 /// that reply's id. A reply ends with exactly one `done`, `stopped` or
-/// `error`; `condensed` / `warning` come before the first `token`, and
-/// `title` (if any) comes after `done`.
+/// `error`; `condensed` / `warning` come before the first `token` (and so do
+/// the `thinking` events), and `title` (if any) comes after `done`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatStream {
@@ -118,6 +120,18 @@ pub fn reply_max_tokens(context: u32, prompt_tokens: u32) -> u32 {
         .saturating_sub(prompt_tokens)
         .min(memory::reply_reserve(context))
         .max(16)
+}
+
+/// The longest reply when the model thinks first: up to half the context
+/// (or the room left, if less), never less than `reply_max_tokens`.
+pub fn thought_reply_max_tokens(context: u32, prompt_tokens: u32) -> u32 {
+    reply_max_tokens(context, prompt_tokens)
+        .max((context / 2).min(context.saturating_sub(prompt_tokens)))
+}
+
+/// The share of a thought reply's `max_tokens` the thinking may use: 60%.
+pub fn thinking_budget(max_tokens: u32) -> u32 {
+    max_tokens * 6 / 10
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
@@ -495,9 +509,10 @@ enum Ask {
         parent: Option<MessageId>,
         text: String,
         attachments: Vec<NewAttachment>,
+        think: bool,
     },
     /// Another reply to this existing user message.
-    Again { user: Message },
+    Again { user: Message, think: bool },
 }
 
 /// Memory check, condensing, inserts and the reply request (see module docs).
@@ -507,19 +522,21 @@ async fn prepare(
     streams: &Arc<ActiveStreams>,
     ask: Ask,
 ) -> Result<PreparedReply> {
-    let (conversation, base, new_text) = match &ask {
+    let (conversation, base, new_text, think) = match &ask {
         Ask::New {
             conversation,
             parent,
             text,
             attachments,
+            think,
         } => (
             *conversation,
             *parent,
             // The message as the model will read it: its files, then the text.
             Some(attachments::with_new_files(text, attachments)),
+            *think,
         ),
-        Ask::Again { user } => (Some(user.conversation_id), Some(user.id), None),
+        Ask::Again { user, think } => (Some(user.conversation_id), Some(user.id), None, *think),
     };
     // A new page has no slot to claim yet, so the delete flag is checked first.
     if streams.is_deleting() {
@@ -634,7 +651,7 @@ async fn prepare(
             )?;
             (u.ok_or(AppError::NotFound)?, a)
         }
-        Ask::Again { user } => {
+        Ask::Again { user, .. } => {
             let (_, a) = conversations::insert_exchange(store, None, reply_slot)?;
             (user.id, a)
         }
@@ -652,7 +669,12 @@ async fn prepare(
         };
         // R12: never longer than the reserve the memory check holds back, so
         // one reply can never fill the page past what condensing can recover.
-        let max_tokens = reply_max_tokens(engine.context_size(), prompt_tokens);
+        // A thought reply may use more, since its thinking is spent first.
+        let max_tokens = if think {
+            thought_reply_max_tokens(engine.context_size(), prompt_tokens)
+        } else {
+            reply_max_tokens(engine.context_size(), prompt_tokens)
+        };
         // A preset may ask for shorter replies, never longer ones.
         let max_tokens = preset
             .max_tokens
@@ -668,7 +690,11 @@ async fn prepare(
                 top_k: preset.top_k,
                 min_p: preset.min_p,
                 repeat_penalty: preset.repeat_penalty,
-                thinking_budget: None,
+                thinking_budget: if think {
+                    Some(thinking_budget(max_tokens))
+                } else {
+                    None
+                },
             },
             (title == DEFAULT_TITLE).then_some(user_text),
         ))
@@ -713,6 +739,7 @@ pub async fn send_message(
     parent_id: Option<MessageId>,
     text: &str,
     attachments: &[NewAttachment],
+    think: bool,
 ) -> Result<PreparedReply> {
     if text.trim().is_empty() {
         return Err(AppError::Invalid(MSG_EMPTY.into()));
@@ -748,6 +775,7 @@ pub async fn send_message(
             parent: parent_id,
             text: text.to_string(),
             attachments: attachments.to_vec(),
+            think,
         },
     )
     .await
@@ -782,7 +810,16 @@ pub async fn regenerate(
             "Only a reply to your message can be written again.".into(),
         ));
     }
-    prepare(store, engines, streams, Ask::Again { user }).await
+    prepare(
+        store,
+        engines,
+        streams,
+        Ask::Again {
+            user,
+            think: reply.reasoning.is_some(),
+        },
+    )
+    .await
 }
 
 /// `text` as a new version of `user_message_id` (a sibling), then a reply to it.
@@ -828,9 +865,32 @@ pub async fn edit_message(
             parent: original.parent_id,
             text: text.to_string(),
             attachments: files,
+            think: false,
         },
     )
     .await
+}
+
+/// How long the thinking took, when there was any: from the first thought to
+/// the first answer token (or now, while thinking is still going).
+fn thought_elapsed(first_thought: Option<Instant>, first_token: Option<Instant>) -> Option<i64> {
+    first_thought.map(|start| (first_token.unwrap_or_else(Instant::now) - start).as_millis() as i64)
+}
+
+/// Save the reply's text and status, and its thinking when there is any.
+fn save_reply(
+    store: &Store,
+    id: MessageId,
+    content: &str,
+    reasoning: &str,
+    thought_ms: Option<i64>,
+    status: MessageStatus,
+) -> Result<()> {
+    conversations::update_message_content(store, id, content, status)?;
+    if !reasoning.is_empty() {
+        conversations::update_message_reasoning(store, id, reasoning, thought_ms)?;
+    }
+    Ok(())
 }
 
 /// Write the reply: emit notices, stream tokens, save every `FLUSH_EVERY`,
@@ -858,19 +918,45 @@ pub async fn run_reply(
     let run = engine.stream(request, tx, cancel.clone());
     let consume = async {
         let mut content = String::new();
+        let mut reasoning = String::new();
+        let mut first_thought: Option<Instant> = None;
+        let mut first_token: Option<Instant> = None;
         let mut done: Option<bool> = None;
         let mut failure: Option<String> = None;
         let mut last_save = Instant::now();
         while let Some(ev) = rx.recv().await {
             match ev {
-                StreamEvent::Token(t) => {
-                    content.push_str(&t);
-                    emit(ChatStream::new(id, StreamKind::Token, Some(t)));
+                StreamEvent::Thinking(t) => {
+                    if first_thought.is_none() {
+                        first_thought = Some(Instant::now());
+                    }
+                    reasoning.push_str(&t);
+                    emit(ChatStream::new(id, StreamKind::Thinking, Some(t)));
                     if last_save.elapsed() >= FLUSH_EVERY {
-                        let _ = conversations::update_message_content(
+                        let _ = save_reply(
                             store,
                             id,
                             &content,
+                            &reasoning,
+                            thought_elapsed(first_thought, first_token),
+                            MessageStatus::Streaming,
+                        );
+                        last_save = Instant::now();
+                    }
+                }
+                StreamEvent::Token(t) => {
+                    if first_token.is_none() {
+                        first_token = Some(Instant::now());
+                    }
+                    content.push_str(&t);
+                    emit(ChatStream::new(id, StreamKind::Token, Some(t)));
+                    if last_save.elapsed() >= FLUSH_EVERY {
+                        let _ = save_reply(
+                            store,
+                            id,
+                            &content,
+                            &reasoning,
+                            thought_elapsed(first_thought, first_token),
                             MessageStatus::Streaming,
                         );
                         last_save = Instant::now();
@@ -878,12 +964,19 @@ pub async fn run_reply(
                 }
                 StreamEvent::Done { length_limited, .. } => done = Some(length_limited),
                 StreamEvent::Error(m) => failure = Some(m),
-                StreamEvent::Thinking(_) => {}
             }
         }
-        (content, done, failure)
+        (
+            content,
+            reasoning,
+            first_thought,
+            first_token,
+            done,
+            failure,
+        )
     };
-    let (res, (content, done, failure)) = tokio::join!(run, consume);
+    let (res, (content, reasoning, first_thought, first_token, done, failure)) =
+        tokio::join!(run, consume);
 
     let (status, last) = if let Some(length_limited) = done {
         (
@@ -911,7 +1004,14 @@ pub async fn run_reply(
         };
         (status, ChatStream::new(id, StreamKind::Error, Some(msg)))
     };
-    let saved = conversations::update_message_content(store, id, &content, status);
+    let saved = save_reply(
+        store,
+        id,
+        &content,
+        &reasoning,
+        thought_elapsed(first_thought, first_token),
+        status,
+    );
     emit(last);
     if saved.is_err() {
         emit(ChatStream::new(
@@ -1057,4 +1157,21 @@ pub async fn switch_branch(
     let leaf = tree::latest_leaf_under(store, m.id)?;
     conversations::set_active_leaf(store, m.conversation_id, leaf)?;
     get_thread(store, engine, m.conversation_id, Some(leaf)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thought_reply_may_use_half_the_context() {
+        assert_eq!(thought_reply_max_tokens(2048, 100), 1024);
+        assert_eq!(thought_reply_max_tokens(2048, 1500), 548);
+        assert_eq!(
+            thought_reply_max_tokens(2048, 2040),
+            reply_max_tokens(2048, 2040)
+        );
+        assert_eq!(thinking_budget(1024), 614);
+        assert_eq!(thinking_budget(16), 9);
+    }
 }

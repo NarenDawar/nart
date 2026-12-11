@@ -712,10 +712,18 @@ mod tests {
                 }])
                 .collect(),
         );
-        let prepared =
-            service::send_message(&r.store, &engine, &r.streams, None, None, "tell me", &[])
-                .await
-                .unwrap();
+        let prepared = service::send_message(
+            &r.store,
+            &engine,
+            &r.streams,
+            None,
+            None,
+            "tell me",
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
         let reply_id = prepared.result.assistant_message_id;
         let page = prepared.result.conversation_id;
         let sent = Arc::new(Mutex::new(Vec::new()));
@@ -971,9 +979,17 @@ mod tests {
         let guard = streams.begin_delete().unwrap();
         // A new page (no slot to claim yet) and an existing one are both refused.
         for conversation in [None, Some(existing)] {
-            let r =
-                service::send_message(&store, &engine, &streams, conversation, None, "hello", &[])
-                    .await;
+            let r = service::send_message(
+                &store,
+                &engine,
+                &streams,
+                conversation,
+                None,
+                "hello",
+                &[],
+                false,
+            )
+            .await;
             assert!(
                 matches!(r, Err(AppError::Invalid(m)) if m == service::MSG_DELETING),
                 "{conversation:?}"
@@ -982,7 +998,7 @@ mod tests {
         // Nothing was written.
         assert_eq!(list_conversations(&store, None).unwrap().len(), 1);
         drop(guard);
-        service::send_message(&store, &engine, &streams, None, None, "hello", &[])
+        service::send_message(&store, &engine, &streams, None, None, "hello", &[], false)
             .await
             .unwrap();
     }
@@ -995,7 +1011,7 @@ mod tests {
         let ignore = |_: service::ChatStream| {};
 
         // Control: without a delete the page is named after its first reply.
-        let p = service::send_message(&store, &engine, &streams, None, None, "one", &[])
+        let p = service::send_message(&store, &engine, &streams, None, None, "one", &[], false)
             .await
             .unwrap();
         let named = p.result.conversation_id;
@@ -1006,7 +1022,7 @@ mod tests {
         );
 
         // With the flag set after the reply started, the title is left alone.
-        let p = service::send_message(&store, &engine, &streams, None, None, "two", &[])
+        let p = service::send_message(&store, &engine, &streams, None, None, "two", &[], false)
             .await
             .unwrap();
         let page = p.result.conversation_id;

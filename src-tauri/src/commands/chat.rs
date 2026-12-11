@@ -45,6 +45,7 @@ pub async fn send_message(
     parent_id: Option<MessageId>,
     text: String,
     attachment_ids: Vec<i64>,
+    think: bool,
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
     let engines = state.page_engines(store.clone());
@@ -60,6 +61,7 @@ pub async fn send_message(
                 parent_id,
                 text,
                 &files,
+                think,
             )
             .await
         }
@@ -291,6 +293,29 @@ mod tests {
                 parent,
                 text,
                 &[],
+                false,
+            )
+            .await?;
+            let r = p.result;
+            self.run(p).await;
+            Ok(r)
+        }
+
+        async fn send_thinking(
+            &self,
+            c: Option<ConversationId>,
+            parent: Option<MessageId>,
+            text: &str,
+        ) -> crate::error::Result<SendResult> {
+            let p = send_message(
+                &self.store,
+                &self.engine,
+                &self.streams,
+                c,
+                parent,
+                text,
+                &[],
+                true,
             )
             .await?;
             let r = p.result;
@@ -380,9 +405,18 @@ mod tests {
         let full = words(200, "w");
         r.engine.push_reply(&full);
         r.engine.set_delay(Some(Duration::from_millis(10)));
-        let p = send_message(&r.store, &r.engine, &r.streams, None, None, "go", &[])
-            .await
-            .unwrap();
+        let p = send_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            None,
+            None,
+            "go",
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
         let res = p.result;
         let stopper = async {
             loop {
@@ -653,6 +687,7 @@ mod tests {
                 leaf,
                 "go on please",
                 &[],
+                false,
             )
             .await
             .unwrap_or_else(|e| panic!("turn {turn} refused: {e}"));
@@ -852,6 +887,7 @@ mod tests {
             Some(first.assistant_message_id),
             "next",
             &[],
+            false,
         )
         .await
         .unwrap();
@@ -864,6 +900,7 @@ mod tests {
             Some(first.assistant_message_id),
             "again",
             &[],
+            false,
         )
         .await;
         assert!(matches!(busy, Err(AppError::Busy)));
@@ -883,9 +920,18 @@ mod tests {
         let r = rig(4096);
         r.engine.push_reply(&words(30, "t"));
         r.engine.set_delay(Some(Duration::from_millis(40)));
-        let p = send_message(&r.store, &r.engine, &r.streams, None, None, "go", &[])
-            .await
-            .unwrap();
+        let p = send_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            None,
+            None,
+            "go",
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
         let id = p.result.assistant_message_id;
         let peek = async {
             tokio::time::sleep(Duration::from_millis(700)).await;
@@ -1026,6 +1072,7 @@ mod tests {
                 parent,
                 text,
                 files,
+                false,
             )
             .await?;
             let r = p.result;
@@ -1461,6 +1508,7 @@ mod tests {
             Some(leaf_of(&r, c)),
             "more",
             &[],
+            false,
         )
         .await
         .unwrap();
@@ -1588,5 +1636,197 @@ mod tests {
         // The new reply carries on from the edit.
         let a = get_message(&r.store, third.assistant_message_id).unwrap();
         assert_eq!(a.content, "three");
+    }
+
+    #[tokio::test]
+    async fn thinking_request_carries_a_budget() {
+        let r = rig(2048);
+        r.engine.push_reply("ok");
+        r.send_thinking(None, None, "hard question").await.unwrap();
+        let req = r.engine.requests()[0].clone();
+        assert_eq!(req.thinking_budget, Some(thinking_budget(req.max_tokens)));
+        assert!(
+            req.max_tokens > 512,
+            "more than the normal quarter: {}",
+            req.max_tokens
+        );
+
+        // A plain send afterwards does not think.
+        r.engine.push_reply("plain");
+        r.send(None, None, "easy question").await.unwrap();
+        assert_eq!(r.engine.requests().last().unwrap().thinking_budget, None);
+    }
+
+    #[tokio::test]
+    async fn thinking_is_streamed_then_saved() {
+        let r = rig(4096);
+        r.engine.push_script(vec![
+            StreamEvent::Thinking("a".into()),
+            StreamEvent::Thinking("b".into()),
+            StreamEvent::Token("Hi".into()),
+            StreamEvent::Done {
+                completion_tokens: 1,
+                length_limited: false,
+            },
+        ]);
+        let res = r.send_thinking(None, None, "think").await.unwrap();
+        let kinds = r.kinds(res.assistant_message_id);
+        assert_eq!(
+            &kinds[..3],
+            &[
+                StreamKind::Thinking,
+                StreamKind::Thinking,
+                StreamKind::Token
+            ]
+        );
+        let a = get_message(&r.store, res.assistant_message_id).unwrap();
+        assert_eq!(a.reasoning.as_deref(), Some("ab"));
+        assert!(a.thought_ms.is_some());
+        assert_eq!(a.content, "Hi");
+        assert_eq!(a.status, MessageStatus::Complete);
+    }
+
+    #[tokio::test]
+    async fn stopping_while_thinking_keeps_the_thinking() {
+        let r = rig(4096);
+        let script: Vec<StreamEvent> = (0..50)
+            .map(|_| StreamEvent::Thinking("t ".into()))
+            .collect();
+        r.engine.push_script(script);
+        r.engine.set_delay(Some(Duration::from_millis(10)));
+        let p = send_message(&r.store, &r.engine, &r.streams, None, None, "go", &[], true)
+            .await
+            .unwrap();
+        let res = p.result;
+        let stopper = async {
+            loop {
+                let n = r
+                    .events()
+                    .iter()
+                    .filter(|e| e.kind == StreamKind::Thinking)
+                    .count();
+                if n >= 3 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            stop_generation(&r.streams, res.assistant_message_id);
+        };
+        let (out, ()) = tokio::join!(r.run(p), stopper);
+        assert_eq!(out.status, MessageStatus::Stopped);
+        let a = get_message(&r.store, res.assistant_message_id).unwrap();
+        assert_eq!(a.status, MessageStatus::Stopped);
+        assert_eq!(a.content, "");
+        let reasoning = a.reasoning.clone().unwrap();
+        assert!(reasoning.starts_with("t t t "), "{reasoning:?}");
+
+        // The thinking is never sent back to the model.
+        r.engine.set_delay(None);
+        r.engine.push_reply("next");
+        r.send(
+            Some(res.conversation_id),
+            Some(res.assistant_message_id),
+            "again",
+        )
+        .await
+        .unwrap();
+        let req = r.engine.requests().last().unwrap().clone();
+        assert!(
+            req.messages.iter().all(|m| !m.content.contains("t t t")),
+            "{:?}",
+            req.messages
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_while_thinking_keeps_the_thinking() {
+        let r = rig(4096);
+        r.engine.push_script(vec![
+            StreamEvent::Thinking("a".into()),
+            StreamEvent::Error("gone".into()),
+        ]);
+        let res = r.send_thinking(None, None, "question").await.unwrap();
+        let a = get_message(&r.store, res.assistant_message_id).unwrap();
+        assert_eq!(a.status, MessageStatus::Error);
+        assert_eq!(a.reasoning.as_deref(), Some("a"));
+        assert!(
+            r.kinds(res.assistant_message_id)
+                .contains(&StreamKind::Error)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_that_does_not_think_saves_no_thinking() {
+        let r = rig(4096);
+        r.engine.push_reply("plain");
+        let res = r.send_thinking(None, None, "question").await.unwrap();
+        let a = get_message(&r.store, res.assistant_message_id).unwrap();
+        assert_eq!(a.reasoning, None);
+        assert_eq!(a.thought_ms, None);
+        assert_eq!(a.content, "plain");
+    }
+
+    #[tokio::test]
+    async fn write_again_repeats_the_thinking_choice() {
+        let r = rig(4096);
+        r.engine.push_script(vec![
+            StreamEvent::Thinking("x".into()),
+            StreamEvent::Token("A".into()),
+            StreamEvent::Done {
+                completion_tokens: 1,
+                length_limited: false,
+            },
+        ]);
+        let thought = r.send_thinking(None, None, "q").await.unwrap();
+
+        r.engine.push_reply("B");
+        let p = regenerate(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            thought.assistant_message_id,
+        )
+        .await
+        .unwrap();
+        r.run(p).await;
+        let req = r.engine.requests().last().unwrap().clone();
+        assert!(matches!(req.thinking_budget, Some(n) if n > 0), "{req:?}");
+
+        // A plain reply stays plain when written again.
+        r.engine.push_reply("plain");
+        let plain = r.send(None, None, "p").await.unwrap();
+        r.engine.push_reply("plain again");
+        let p = regenerate(&r.store, &r.engine, &r.streams, plain.assistant_message_id)
+            .await
+            .unwrap();
+        r.run(p).await;
+        assert_eq!(r.engine.requests().last().unwrap().thinking_budget, None);
+    }
+
+    #[tokio::test]
+    async fn edit_never_thinks() {
+        let r = rig(4096);
+        r.engine.push_script(vec![
+            StreamEvent::Thinking("x".into()),
+            StreamEvent::Token("A".into()),
+            StreamEvent::Done {
+                completion_tokens: 1,
+                length_limited: false,
+            },
+        ]);
+        let thought = r.send_thinking(None, None, "q").await.unwrap();
+        r.engine.push_reply("edited answer");
+        let p = edit_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            thought.user_message_id,
+            "q edited",
+            None,
+        )
+        .await
+        .unwrap();
+        r.run(p).await;
+        assert_eq!(r.engine.requests().last().unwrap().thinking_budget, None);
     }
 }
