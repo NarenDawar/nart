@@ -731,6 +731,7 @@ async fn prepare(
 /// `attachments` are saved with the message and sent to the model with it
 /// (and with every later turn on this branch). They count toward the memory
 /// check like the typed text does.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_message(
     store: &Store,
     engines: &dyn EngineSource,
