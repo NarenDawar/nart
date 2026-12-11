@@ -9,7 +9,7 @@
 //! touches HTTP itself.
 
 use super::stall::{StallPolicy, StallWatch, estimate_prompt_tokens};
-use super::{ChatMessage, ChatRequest, MSG_INTERRUPTED, StreamEvent};
+use super::{ChatMessage, ChatRequest, MSG_INTERRUPTED, Role, StreamEvent};
 use crate::error::{AppError, Result};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -112,14 +112,34 @@ pub(crate) async fn count_tokens<W: Wire + ?Sized>(w: &W, text: &str) -> Result<
 
 /// Tokens the messages take once the chat template is applied
 /// (`POST /apply-template`, then `POST /tokenize` on the prompt).
+/// What `/apply-template` is given for `msgs`: `None` for no messages (they
+/// take no room). Chat templates such as Qwen3.5's raise an error when no
+/// user turn is present, which is the case when a new page is measured with
+/// only its system prompt, so an empty user turn is added then. That counts
+/// a few wrapper tokens too many, never too few.
+fn template_messages(msgs: &[ChatMessage]) -> Option<Value> {
+    if msgs.is_empty() {
+        return None;
+    }
+    if msgs.iter().any(|m| m.role == Role::User) {
+        return Some(messages_json(msgs));
+    }
+    let mut with_user = msgs.to_vec();
+    with_user.push(ChatMessage::new(Role::User, ""));
+    Some(messages_json(&with_user))
+}
+
 pub(crate) async fn count_chat_tokens<W: Wire + ?Sized>(
     w: &W,
     msgs: &[ChatMessage],
 ) -> Result<u32> {
+    let Some(messages) = template_messages(msgs) else {
+        return Ok(0);
+    };
     let v = w
         .post_json(
             "/apply-template",
-            &json!({ "messages": messages_json(msgs), "chat_template_kwargs": template_kwargs() }),
+            &json!({ "messages": messages, "chat_template_kwargs": template_kwargs() }),
         )
         .await?;
     let Some(prompt) = v["prompt"].as_str() else {
@@ -393,7 +413,6 @@ impl ReplyState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::Role;
 
     fn chunk(content: &str) -> String {
         format!(
@@ -568,6 +587,22 @@ mod tests {
             b["repeat_penalty"].as_f64().map(|v| (v * 10.0).round()),
             Some(11.0)
         );
+    }
+
+    /// Qwen3.5's template raises "No user query found" (HTTP 500) for a
+    /// system message alone, which is what a new page measures; strict
+    /// templates also reject an empty list.
+    #[test]
+    fn template_input_always_holds_a_user_turn() {
+        assert_eq!(template_messages(&[]), None);
+        let sys = [ChatMessage::new(Role::System, "Be kind.")];
+        let v = template_messages(&sys).unwrap();
+        assert_eq!(v[0]["role"], "system");
+        assert_eq!(v[1]["role"], "user");
+        assert_eq!(v[1]["content"], "");
+        // A real user turn is left alone.
+        let both = [sys[0].clone(), ChatMessage::new(Role::User, "hi")];
+        assert_eq!(template_messages(&both).unwrap(), messages_json(&both));
     }
 
     #[test]
