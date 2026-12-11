@@ -714,6 +714,11 @@ export type PageModel = {
 	 */
 	modelId: number | null,
 	name: string,
+	/**
+	 *  The model can think before it answers: false only for a catalog
+	 *  model marked so. Models from Hugging Face and remote models: true.
+	 */
+	thinks: boolean,
 	/**  False: the page opens read-only and shows `message`. */
 	available: boolean,
 	/**

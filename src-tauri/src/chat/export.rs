@@ -245,6 +245,20 @@ pub fn export_markdown(store: &Store, id: ConversationId) -> Result<String> {
                 .collect();
             out.push_str(&format!("*Attached: {}*\n\n", list.join(", ")));
         }
+        if m.role == Role::Assistant
+            && let Some(r) = &m.reasoning
+            && !r.trim().is_empty()
+        {
+            out.push_str("> **Thinking**\n>\n");
+            for line in r.trim_end().lines() {
+                if line.is_empty() {
+                    out.push_str(">\n");
+                } else {
+                    out.push_str(&format!("> {line}\n"));
+                }
+            }
+            out.push('\n');
+        }
         out.push_str(m.content.trim_end());
         out.push('\n');
         if let Some(note) = status_note(m) {
@@ -515,6 +529,29 @@ mod tests {
         let md = export_markdown(&s, c).unwrap();
         assert!(md.contains("Half a rep"));
         assert!(md.contains("*This reply was interrupted before it finished.*"));
+    }
+
+    #[test]
+    fn thinking_is_exported_as_a_quote_above_the_answer() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "Think", None).unwrap();
+        let u = msg(&s, c, None, Role::User, "q");
+        let a = msg(&s, c, Some(u), Role::Assistant, "the answer");
+        set_active_leaf(&s, c, a).unwrap();
+        update_message_reasoning(&s, a, "step one\n\nstep two", Some(5)).unwrap();
+        let md = export_markdown(&s, c).unwrap();
+        assert!(
+            md.contains(
+                "**Assistant**\n\n> **Thinking**\n>\n> step one\n>\n> step two\n\nthe answer\n"
+            ),
+            "{md}"
+        );
+
+        // A reply with no reasoning exports exactly as before.
+        let plain = msg(&s, c, Some(a), Role::Assistant, "plain");
+        set_active_leaf(&s, c, plain).unwrap();
+        let md = export_markdown(&s, c).unwrap();
+        assert!(md.contains("**Assistant**\n\nplain\n"), "{md}");
     }
 
     fn switch_to(to: &str, place: &str) -> conversations::SwitchMarker {

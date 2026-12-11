@@ -37,6 +37,14 @@ pub struct CatalogModel {
     pub license: String,
     pub params_b: f32,
     pub max_context: u32,
+    /// The model can think before it answers (Qwen3.5's `enable_thinking`).
+    /// Missing in the JSON means true.
+    #[serde(default = "thinks_by_default")]
+    pub thinks: bool,
+}
+
+fn thinks_by_default() -> bool {
+    true
 }
 
 impl CatalogModel {
@@ -187,5 +195,34 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), c.models.len(), "catalog ids must be unique");
+    }
+
+    #[test]
+    fn qwen_models_think_and_phi_does_not() {
+        let c = load();
+        for m in c.models.iter().filter(|m| m.id.starts_with("qwen3.5-")) {
+            assert!(m.thinks, "{}", m.id);
+        }
+        assert!(!c.get("phi-4-q4km").unwrap().thinks);
+    }
+
+    #[test]
+    fn thinks_defaults_to_true_when_missing() {
+        let m: CatalogModel = serde_json::from_value(serde_json::json!({
+            "role": "library",
+            "id": "example-1b-q4km",
+            "name": "Example 1B",
+            "blurb": "",
+            "repo": "example/model-GGUF",
+            "file": "model-Q4_K_M.gguf",
+            "url": "https://huggingface.co/example/model-GGUF/resolve/0123456789abcdef0123456789abcdef01234567/model-Q4_K_M.gguf",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "size_bytes": 1,
+            "license": "MIT",
+            "params_b": 1.0,
+            "max_context": 2048
+        }))
+        .unwrap();
+        assert!(m.thinks);
     }
 }

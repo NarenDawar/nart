@@ -1081,6 +1081,55 @@ async fn a_second_comparison_is_busy_and_the_slot_can_be_stopped_by_key() {
     r.streams.reserve(COMPARE_SLOT).unwrap();
 }
 
+#[tokio::test]
+async fn page_model_says_whether_the_model_thinks() {
+    let r = rig();
+    // The catalog's default entry is Qwen3.5 4B, which thinks.
+    let q = r.page(r.x);
+    assert!(
+        page_model(&r.store, &r.catalog, &r.router, q)
+            .unwrap()
+            .thinks
+    );
+
+    // Phi-4 is in the catalog and marked as not thinking.
+    let dir = r._d.path().join("models");
+    let phi = install(&r.store, r.catalog.get("phi-4-q4km").unwrap(), &dir);
+    let p = r.page(phi);
+    assert!(
+        !page_model(&r.store, &r.catalog, &r.router, p)
+            .unwrap()
+            .thinks
+    );
+
+    // A model whose repo and file are not in the catalog thinks.
+    let path = dir.join("unknown.gguf");
+    std::fs::write(&path, b"model").unwrap();
+    let unknown = models::register_installed(
+        &r.store,
+        InstalledModel {
+            id: 0,
+            source: "catalog".into(),
+            repo: "someone/unknown-GGUF".into(),
+            file: "unknown.gguf".into(),
+            quant: None,
+            size_bytes: 5,
+            license: None,
+            path: path.to_string_lossy().into_owned(),
+            sha256: String::new(),
+            installed_at: 0,
+            last_used: None,
+        },
+    )
+    .unwrap();
+    let u = r.page(unknown);
+    assert!(
+        page_model(&r.store, &r.catalog, &r.router, u)
+            .unwrap()
+            .thinks
+    );
+}
+
 // ------------------------------------------------------------ remote
 
 mod remote {

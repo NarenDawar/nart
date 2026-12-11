@@ -151,6 +151,9 @@ pub struct PageModel {
     /// model, a page from before pages remembered their model).
     pub model_id: Option<i64>,
     pub name: String,
+    /// The model can think before it answers: false only for a catalog
+    /// model marked so. Models from Hugging Face and remote models: true.
+    pub thinks: bool,
     /// False: the page opens read-only and shows `message`.
     pub available: bool,
     /// "This page's model (<name>) isn't available.", or, for a remote page
@@ -1081,10 +1084,11 @@ pub fn page_model(
         ModelKind::Remote => None,
     };
     Ok(match resolve(store, catalog, Some(c))? {
-        Target::Local { name, .. } => PageModel {
+        Target::Local { row, name } => PageModel {
             place,
             model_id,
             name,
+            thinks: library::catalog_entry_of(catalog, &row).is_none_or(|c| c.thinks),
             available: true,
             message: None,
             fallback: None,
@@ -1097,6 +1101,7 @@ pub fn page_model(
                 place,
                 model_id,
                 name: model,
+                thinks: true,
                 available: true,
                 message: down.then(|| remote_engine::MSG_UNREACHABLE.to_string()),
                 fallback: if down {
@@ -1113,6 +1118,7 @@ pub fn page_model(
             message: Some(msg_unavailable(&name)),
             fallback: fallback(store, catalog, model_id),
             name,
+            thinks: true,
             available: false,
             reachable: None,
         },
