@@ -62,6 +62,9 @@ pub struct ChatRequest {
     pub top_k: Option<u32>,
     pub min_p: Option<f32>,
     pub repeat_penalty: Option<f32>,
+    /// `Some(n)`: the model thinks first, for at most `n` tokens (the engine
+    /// then ends the thinking and the model answers). `None`: no thinking.
+    pub thinking_budget: Option<u32>,
 }
 
 /// What `Engine::stream` sends while a reply is written.
@@ -71,6 +74,8 @@ pub struct ChatRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamEvent {
     Token(String),
+    /// The next piece of the model's thinking (shown apart, never sent back).
+    Thinking(String),
     /// The reply ended. `length_limited`: the engine stopped it at
     /// `max_tokens` (finish_reason "length"), not because it was finished.
     Done {

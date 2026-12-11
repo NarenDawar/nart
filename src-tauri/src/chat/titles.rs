@@ -80,6 +80,7 @@ fn title_request(user_text: &str, reply: &str) -> ChatRequest {
         top_k: None,
         min_p: None,
         repeat_penalty: None,
+        thinking_budget: None,
     }
 }
 
@@ -94,6 +95,7 @@ async fn ask(engine: &dyn Engine, req: ChatRequest) -> Result<String> {
                 StreamEvent::Token(t) => text.push_str(&t),
                 StreamEvent::Done { .. } => {}
                 StreamEvent::Error(_) => failed = true,
+                StreamEvent::Thinking(_) => {}
             }
         }
         (text, failed)

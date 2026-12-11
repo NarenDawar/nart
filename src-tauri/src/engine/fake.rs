@@ -197,6 +197,7 @@ mod tests {
             top_k: None,
             min_p: None,
             repeat_penalty: None,
+            thinking_budget: None,
         }
     }
 

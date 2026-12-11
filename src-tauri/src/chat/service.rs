@@ -668,6 +668,7 @@ async fn prepare(
                 top_k: preset.top_k,
                 min_p: preset.min_p,
                 repeat_penalty: preset.repeat_penalty,
+                thinking_budget: None,
             },
             (title == DEFAULT_TITLE).then_some(user_text),
         ))
@@ -877,6 +878,7 @@ pub async fn run_reply(
                 }
                 StreamEvent::Done { length_limited, .. } => done = Some(length_limited),
                 StreamEvent::Error(m) => failure = Some(m),
+                StreamEvent::Thinking(_) => {}
             }
         }
         (content, done, failure)
