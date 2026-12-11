@@ -796,6 +796,7 @@ pub async fn prepare_download(
         license: info.license.unwrap_or_else(|| UNKNOWN_LICENSE.into()),
         params_b: params_for(&raw.name, repo).unwrap_or(0.0),
         max_context: 0,
+        thinks: true,
     })
 }
 

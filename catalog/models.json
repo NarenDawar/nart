@@ -12,7 +12,8 @@
       "size_bytes": 2740937888,
       "license": "Apache-2.0",
       "params_b": 4.0,
-      "max_context": 32768
+      "max_context": 32768,
+      "thinks": true
     },
     {
       "role": "fallback",
@@ -26,7 +27,8 @@
       "size_bytes": 1280835840,
       "license": "Apache-2.0",
       "params_b": 2.0,
-      "max_context": 32768
+      "max_context": 32768,
+      "thinks": true
     },
     {
       "role": "library",
@@ -40,7 +42,8 @@
       "size_bytes": 532517120,
       "license": "Apache-2.0",
       "params_b": 0.8,
-      "max_context": 32768
+      "max_context": 32768,
+      "thinks": true
     },
     {
       "role": "library",
@@ -54,7 +57,8 @@
       "size_bytes": 5680522464,
       "license": "Apache-2.0",
       "params_b": 9.0,
-      "max_context": 32768
+      "max_context": 32768,
+      "thinks": true
     },
     {
       "role": "library",
@@ -68,7 +72,8 @@
       "size_bytes": 8890306112,
       "license": "MIT",
       "params_b": 14.7,
-      "max_context": 16384
+      "max_context": 16384,
+      "thinks": false
     },
     {
       "role": "library",
@@ -82,7 +87,8 @@
       "size_bytes": 16740812704,
       "license": "Apache-2.0",
       "params_b": 27.0,
-      "max_context": 32768
+      "max_context": 32768,
+      "thinks": true
     }
   ]
 }
