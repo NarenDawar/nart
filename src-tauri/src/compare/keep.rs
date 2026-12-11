@@ -230,6 +230,7 @@ mod tests {
             leaf,
             "and why red?",
             &[],
+            false,
         )
         .await
         .unwrap();

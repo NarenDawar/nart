@@ -14,7 +14,7 @@ export const commands = {
 	 *  `attachment_ids` are files picked with `attach_file`; each can be sent once.
 	 *  An unknown or already used id is refused before anything is saved.
 	 */
-	sendMessage: (conversationId: ConversationId | null, parentId: MessageId | null, text: string, attachmentIds: number[], options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("send_message", { conversationId, parentId, text, attachmentIds }, options),
+	sendMessage: (conversationId: ConversationId | null, parentId: MessageId | null, text: string, attachmentIds: number[], think: boolean, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("send_message", { conversationId, parentId, text, attachmentIds, think }, options),
 	/**  Write a new reply next to `assistant_message_id` (a new sibling). */
 	regenerate: (assistantMessageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("regenerate", { assistantMessageId }, options),
 	/**
@@ -383,8 +383,8 @@ export type Calibration = {
 /**
  *  Payload of the `chat://stream` event. Every event of one reply carries
  *  that reply's id. A reply ends with exactly one `done`, `stopped` or
- *  `error`; `condensed` / `warning` come before the first `token`, and
- *  `title` (if any) comes after `done`.
+ *  `error`; `condensed` / `warning` come before the first `token` (and so do
+ *  the `thinking` events), and `title` (if any) comes after `done`.
  */
 export type ChatStream = {
 	assistantMessageId: MessageId,
@@ -882,6 +882,8 @@ export type SideStatus = "pending" | "running" | "done" | "failed";
 export type StreamKind = 
 /**  `text` is the next piece of the reply. */
 "token" | 
+/**  `text` is the next piece of the model's thinking. */
+"thinking" | 
 /**  The reply is complete. */
 "done" | 
 /**  The user stopped the reply; the partial text is kept. */

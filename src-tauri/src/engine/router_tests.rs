@@ -206,6 +206,7 @@ impl Rig {
             parent,
             text,
             &[],
+            false,
         )
         .await
         .unwrap();
@@ -270,7 +271,8 @@ async fn page_with_missing_model_offers_choice() {
             Some(c),
             parent,
             "more",
-            &[]
+            &[],
+            false
         )
         .await
         .is_err()
@@ -379,9 +381,18 @@ async fn switch_refused_while_other_page_streams() {
         .query_row("SELECT count(*) FROM messages", [], |x| x.get::<_, i64>(0))
         .unwrap();
     assert!(
-        service::send_message(&r.store, &r.engines(), &r.streams, Some(b), None, "hi", &[])
-            .await
-            .is_err()
+        service::send_message(
+            &r.store,
+            &r.engines(),
+            &r.streams,
+            Some(b),
+            None,
+            "hi",
+            &[],
+            false
+        )
+        .await
+        .is_err()
     );
     let after = r
         .store
@@ -538,6 +549,7 @@ async fn marker_added_on_model_switch() {
         Some(leaf),
         "next",
         &[],
+        false,
     )
     .await
     .unwrap();
@@ -914,7 +926,8 @@ async fn a_page_never_unloads_the_model_a_comparison_is_writing_with() {
             Some(page),
             None,
             "hi",
-            &[]
+            &[],
+            false
         )
         .await
         .is_err()
@@ -1151,6 +1164,7 @@ mod remote {
                 parent,
                 text,
                 &[],
+                false,
             )
             .await
             .unwrap();
@@ -1373,11 +1387,19 @@ mod remote {
             router: fresh.clone(),
             store: r.store.clone(),
         };
-        let err =
-            service::send_message(&r.store, &engines, &r.streams, Some(c), parent, "more", &[])
-                .await
-                .err()
-                .unwrap();
+        let err = service::send_message(
+            &r.store,
+            &engines,
+            &r.streams,
+            Some(c),
+            parent,
+            "more",
+            &[],
+            false,
+        )
+        .await
+        .err()
+        .unwrap();
         assert_eq!(plain(err), MSG_UNREACHABLE);
         assert_eq!(count(&r), before, "nothing is written");
         assert_eq!(r.launcher.launches().len(), launches);
