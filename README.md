@@ -1,4 +1,15 @@
-# Nart
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/wordmark-dark.svg">
+    <img src="brand/wordmark.svg" alt="Nart" height="80">
+  </picture>
+</h1>
+
+<p align="center">
+  <a href="https://github.com/NarenDawar/nart/releases/latest">Download</a> ·
+  <a href="docs/guide/getting-started.md">User guide</a> ·
+  <a href="LICENSE">MIT license</a>
+</p>
 
 Nart is a notebook for writing with an AI model that runs on your own Windows PC. You write on a page, the model answers on the same page, and nothing leaves the computer unless you ask for it: no account, no cloud, no telemetry. It is free and open source under the MIT license.
 

@@ -1,9 +1,10 @@
 // Builds the outlined brand SVGs (logo, 16 px logo, wordmarks, social preview) from the app fonts.
-// Run from a scratch folder with `fontkit` installed: node build.mjs. Paths are absolute to this repo.
+// Needs `fontkit` installed: node brand/build.mjs. Paths are relative to this file.
 import * as fontkit from "fontkit";
 import { writeFileSync } from "node:fs";
-const FONTS = "C:/Users/naren/Documents/LocalChat/src/design/fonts/";
-const OUT = "C:/Users/naren/Documents/LocalChat/brand/";
+import { fileURLToPath } from "node:url";
+const FONTS = fileURLToPath(new URL("../src/design/fonts/", import.meta.url));
+const OUT = fileURLToPath(new URL("./", import.meta.url));
 function text(font, str, size, tracking = 0) {
   const f = fontkit.openSync(FONTS + font); const run = f.layout(str); const s = size / f.unitsPerEm;
   let x = 0; const parts = [];
