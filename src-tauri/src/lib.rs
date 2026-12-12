@@ -12,6 +12,7 @@ pub mod library;
 pub mod logging;
 pub mod net;
 pub mod store;
+pub mod summon;
 pub mod updater;
 
 use chat::attachments::PendingAttachments;
@@ -319,6 +320,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             presets::set_page_preset,
             settings::get_settings,
             settings::update_settings,
+            settings::summon_status,
+            settings::set_summon_shortcut,
             settings::beta_hardware_report,
             faster_engine::faster_engine_status,
             faster_engine::download_faster_engine,
@@ -345,7 +348,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             SetupDownload,
             privacy::NetActivityEvent,
             updates::UpdateProgress,
-            faster_engine::FasterEngineProgress
+            faster_engine::FasterEngineProgress,
+            crate::summon::SummonShown
         ])
         .dangerously_cast_bigints_to_number()
         // Every exported type is only ever sent from Rust, so one shape each.
@@ -398,6 +402,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        summon::on_pressed(app);
+                    }
+                })
+                .build(),
+        )
         .manage(AppState::default())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
@@ -417,6 +430,7 @@ pub fn run() {
                     app.handle().clone(),
                 )));
             open_store(app, &state);
+            summon::apply_saved(app.handle());
             commands::privacy::ensure_net_forwarder(app.handle(), &state);
             #[cfg(debug_assertions)]
             dev::start_dev_model(app.handle());
