@@ -189,3 +189,22 @@ test("a notebook whose key does not match goes to the recovery screen", async ()
   expect(screen.getByText(/doesn.t match this notebook/i)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Start fresh" })).toBeInTheDocument();
 });
+
+test("Ctrl+P on Settings is prevented and never prints", async () => {
+  const user = userEvent.setup();
+  const print = vi.spyOn(window, "print").mockImplementation(() => undefined);
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Settings" }));
+
+  const event = new KeyboardEvent("keydown", {
+    key: "p",
+    ctrlKey: true,
+    cancelable: true,
+    bubbles: true,
+  });
+  window.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(print).not.toHaveBeenCalled();
+  print.mockRestore();
+});

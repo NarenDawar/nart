@@ -1,0 +1,101 @@
+@media print {
+  @page {
+    margin: 18mm;
+  }
+
+  html,
+  body,
+  #root,
+  .shell,
+  .shell__column,
+  .shell__main,
+  .chat,
+  .chat__body,
+  .chat__scroll {
+    height: auto !important;
+    overflow: visible !important;
+    position: static !important;
+  }
+
+  html,
+  body,
+  #root,
+  .shell,
+  .shell__column,
+  .shell__main,
+  .chat,
+  .chat__body,
+  .chat__scroll,
+  .chat__page {
+    display: block !important;
+  }
+
+  :root,
+  [data-theme] {
+    color-scheme: light;
+  }
+
+  :root,
+  :root[data-theme="dark"] {
+    --ground: #fff;
+    --panel: #fff;
+    --panel-hi: #fff;
+    --field: #fff;
+    --accent-soft: #f2f2f2;
+    --ink: #000;
+    --ink-2: #333;
+    --ink-3: #555;
+    --line: #ccc;
+  }
+
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .shell__sidebar,
+  .chat__foot,
+  .chat__rail {
+    display: none !important;
+  }
+
+  .shell__bar > :not(.page-title) {
+    display: none !important;
+  }
+
+  .chat__content button:not(.thought__toggle) {
+    display: none !important;
+  }
+
+  .thought__toggle {
+    border: 0 !important;
+    background: none !important;
+  }
+
+  .chat__content .branches,
+  .chat [role="status"],
+  .chat .banner {
+    display: none !important;
+  }
+
+  .page-title {
+    font-size: 18pt;
+    margin-bottom: 12pt;
+    white-space: normal;
+    overflow: visible;
+  }
+
+  pre,
+  code {
+    white-space: pre-wrap !important;
+    word-break: break-word;
+  }
+
+  pre {
+    break-inside: avoid;
+  }
+
+  img {
+    break-inside: avoid;
+  }
+}
