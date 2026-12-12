@@ -1129,6 +1129,11 @@ const settings = {
   contextOverride: null as number | null,
 };
 
+let summon: { shortcut: string; active: boolean } = {
+  shortcut: "Alt+Shift+Space",
+  active: true,
+};
+
 /** What the update scenes offer. */
 // ---- faster engine (scenes: nvidia, nvidia-failed) ----
 let fasterInstalled = scene === "nvidia-failed";
@@ -1410,6 +1415,13 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     }
     case "get_settings":
       return clone(settings) as T;
+    case "summon_status":
+      return clone(summon) as T;
+    case "set_summon_shortcut": {
+      const shortcut = args["shortcut"] as string;
+      summon = { shortcut, active: shortcut !== "" };
+      return clone(summon) as T;
+    }
     case "update_settings": {
       const patch = args["patch"] as Record<string, unknown>;
       for (const [k, v] of Object.entries(patch)) {

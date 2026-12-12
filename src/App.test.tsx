@@ -34,6 +34,8 @@ vi.mock("./ipc/bindings", () => ({
     getPageModel: vi.fn(),
     getPagePreset: vi.fn(),
     availableUpdate: vi.fn(),
+    summonStatus: vi.fn(),
+    setSummonShortcut: vi.fn(),
   },
   events: {
     engineDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
@@ -42,6 +44,7 @@ vi.mock("./ipc/bindings", () => ({
     setupDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     compareStream: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     updateProgress: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    summonShown: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -75,6 +78,10 @@ beforeEach(() => {
   vi.mocked(commands.remoteStatus).mockResolvedValue(null);
   vi.mocked(commands.listCompares).mockResolvedValue([]);
   vi.mocked(commands.availableUpdate).mockResolvedValue(null);
+  vi.mocked(commands.summonStatus).mockResolvedValue({
+    shortcut: "Alt+Shift+Space",
+    active: true,
+  });
 });
 
 async function deleteEverything(user: ReturnType<typeof userEvent.setup>) {

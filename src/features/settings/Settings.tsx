@@ -9,6 +9,7 @@ import { DataControls } from "./DataControls";
 import { FasterEngine } from "./FasterEngine";
 import { PassphraseControls } from "./PassphraseControls";
 import { NetworkLog } from "./NetworkLog";
+import { SummonShortcut } from "./SummonShortcut";
 import { Switch } from "./Switch";
 import { Updates } from "./Updates";
 import { useSettings } from "./useSettings";
@@ -244,6 +245,13 @@ export function Settings({
             options={WIDTHS}
             onChange={(readingWidth) => void update({ readingWidth })}
           />
+        </section>
+
+        <section className="settings-section" aria-labelledby="set-shortcut">
+          <h2 className="settings-section__title" id="set-shortcut">
+            Shortcut
+          </h2>
+          <SummonShortcut />
         </section>
 
         <section className="settings-section" aria-labelledby="set-models">

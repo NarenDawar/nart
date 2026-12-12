@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { commands, type ConversationId } from "../../ipc/bindings";
+import { commands, events, type ConversationId } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
 import { Composer } from "./Composer";
@@ -171,6 +171,18 @@ export function ChatView({
     !busy && !pageNotReady && setup.model?.available !== false,
     composerZone,
   );
+
+  // The system-wide shortcut brought the window forward: the cursor belongs in the composer.
+  useEffect(() => {
+    const unlisten = events.summonShown.listen(() => {
+      input.current?.focus();
+    });
+    return () => {
+      void unlisten.then((stop) => {
+        stop();
+      });
+    };
+  }, []);
 
   // Another page: start at the bottom with an empty composer. A new page
   // starts with the cursor in the composer.

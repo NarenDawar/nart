@@ -61,6 +61,9 @@ vi.mock("../../ipc/bindings", () => ({
     updateProgress: {
       listen: vi.fn(() => Promise.resolve(() => undefined)),
     },
+    summonShown: {
+      listen: vi.fn(() => Promise.resolve(() => undefined)),
+    },
   },
 }));
 
