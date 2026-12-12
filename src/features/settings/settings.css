@@ -437,7 +437,9 @@
 
 /* About you: facts as rows, with the buttons at the end. */
 .about__list {
-  margin-top: var(--space-3);
+  list-style: none;
+  margin: var(--space-3) 0 0;
+  padding: 0;
   border-top: 1px solid var(--line);
 }
 
