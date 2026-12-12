@@ -158,6 +158,7 @@ const pageModel = (name: string, modelId: number | null): PageModel => ({
   place: "local",
   modelId,
   name,
+  thinks: true,
   available: true,
   message: null,
   fallback: null,
@@ -223,7 +224,7 @@ test("streaming tokens append to the last assistant message", async () => {
     ]),
   );
   await user.type(screen.getByRole("textbox", { name: "Message" }), "Any towns?{Enter}");
-  expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "Any towns?", []);
+  expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "Any towns?", [], false);
   expect(screen.getByText("Any towns?")).toBeInTheDocument();
 
   emit({ assistantMessageId: 4, kind: "token", text: " towns" });
@@ -587,7 +588,7 @@ test("send waits while a file is being read and the chip says so", async () => {
   expect(await screen.findByText("800 tokens")).toBeInTheDocument();
   expect(screen.queryByText(/Reading/)).not.toBeInTheDocument();
   await user.keyboard("{Enter}");
-  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "Summarize", [9]);
+  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "Summarize", [9], false);
 });
 
 test("a picked file shows its tokens, is sent by id and then clears", async () => {
@@ -617,7 +618,7 @@ test("a picked file shows its tokens, is sent by id and then clears", async () =
   };
   vi.mocked(commands.getThread).mockResolvedValue(saved);
   await user.type(screen.getByRole("textbox", { name: "Message" }), "What is due?{Enter}");
-  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "What is due?", [7]);
+  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "What is due?", [7], false);
   // The row empties and the sent message names its file.
   await waitFor(() => {
     expect(screen.queryByLabelText("Files for this message")).not.toBeInTheDocument();
@@ -753,6 +754,53 @@ test("the preset picker switches the page preset", async () => {
   expect(commands.setPagePreset).toHaveBeenCalledWith(1, 2);
 });
 
+test("Think applies to the next message only", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  vi.mocked(commands.sendMessage).mockResolvedValue({
+    conversationId: 1,
+    userMessageId: 3,
+    assistantMessageId: 4,
+  });
+  render(<ChatView conversationId={1} />);
+  await screen.findByText("Hi there.");
+  const think = await screen.findByRole("button", { name: "Think" });
+  expect(think).toHaveAttribute("aria-pressed", "false");
+  await user.click(think);
+  expect(screen.getByRole("button", { name: "Think" })).toHaveAttribute("aria-pressed", "true");
+
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "hard question{Enter}");
+  await waitFor(() => {
+    expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "hard question", [], true);
+  });
+  expect(screen.getByRole("button", { name: "Think" })).toHaveAttribute("aria-pressed", "false");
+
+  emit({ assistantMessageId: 4, kind: "done", text: null });
+  await screen.findByRole("button", { name: "Send" });
+
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "next{Enter}");
+  await waitFor(() => {
+    expect(commands.sendMessage).toHaveBeenLastCalledWith(1, 2, "next", [], false);
+  });
+});
+
+test("a page whose model cannot think shows no Think button", async () => {
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  vi.mocked(commands.getPageModel).mockResolvedValue({
+    ...pageModel("Qwen3.5 4B", 1),
+    thinks: false,
+  });
+  render(<ChatView conversationId={1} />);
+  await screen.findByText("Hi there.");
+  await waitFor(() => {
+    expect(screen.queryByRole("button", { name: "Think" })).not.toBeInTheDocument();
+  });
+});
+
 test("a page whose model is gone is read-only and offers the default", async () => {
   const user = userEvent.setup();
   vi.mocked(commands.getThread).mockResolvedValue(
@@ -762,6 +810,7 @@ test("a page whose model is gone is read-only and offers the default", async () 
     place: "local",
     modelId: 9,
     name: "Llama 3.2 3B",
+    thinks: true,
     available: false,
     message: "This page's model (Llama 3.2 3B) isn't available.",
     fallback: { modelId: 1, name: "Qwen3.5 4B", label: "Use Qwen3.5 4B instead" },
@@ -860,6 +909,7 @@ const remotePage = (reachable: boolean | null): PageModel => ({
   place: "remote",
   modelId: null,
   name: REMOTE_MODEL,
+  thinks: true,
   available: true,
   message: reachable === false ? UNREACHABLE : null,
   fallback:

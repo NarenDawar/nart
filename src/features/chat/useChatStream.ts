@@ -29,6 +29,12 @@ import { errorText } from "../../ipc/errors";
 /** What the app has heard so far about one reply being written. */
 interface LiveReply {
   text: string;
+  /** The model's thinking so far, shown above the reply. */
+  thinking: string;
+  /** When the first thinking event arrived, in ms from `Date.now()`. */
+  thoughtStart: number | null;
+  /** When the first answer token arrived, in ms from `Date.now()`. */
+  thoughtEnd: number | null;
   end: "done" | "stopped" | "error" | null;
   error: string | null;
   warning: string | null;
@@ -88,6 +94,9 @@ export class StreamStore {
     }
     const l = this.live.get(id) ?? {
       text: "",
+      thinking: "",
+      thoughtStart: null,
+      thoughtEnd: null,
       end: null,
       error: null,
       warning: null,
@@ -96,6 +105,11 @@ export class StreamStore {
     switch (ev.kind) {
       case "token":
         l.text += ev.text ?? "";
+        if (l.thoughtStart !== null) l.thoughtEnd ??= Date.now();
+        break;
+      case "thinking":
+        l.thinking += ev.text ?? "";
+        l.thoughtStart ??= Date.now();
         break;
       case "done":
         l.end = "done";
@@ -114,7 +128,7 @@ export class StreamStore {
     }
     this.live.set(id, l);
     for (const fn of this.listeners) fn(ev);
-    if (ev.kind === "token") this.changedSoon();
+    if (ev.kind === "token" || ev.kind === "thinking") this.changedSoon();
     else this.changed();
   }
 
@@ -201,8 +215,8 @@ export interface ChatStreamApi {
   notice: string | null;
   dismissError: () => void;
   dismissNotice: () => void;
-  /** `files` are the files picked for this message (already read by `attachFile`). */
-  send: (text: string, files?: SentFile[]) => Promise<boolean>;
+  /** `files` are the files picked for this message (already read by `attachFile`). `think` asks the model to think first, for this message only. */
+  send: (text: string, files?: SentFile[], think?: boolean) => Promise<boolean>;
   stop: () => void;
   regenerate: (assistantId: MessageId) => Promise<boolean>;
   edit: (userId: MessageId, text: string) => Promise<boolean>;
@@ -440,6 +454,7 @@ export function useChatStream(
             callbacks.current.onChanged?.();
             break;
           case "token":
+          case "thinking":
           case "condensed":
             break;
         }
@@ -498,7 +513,7 @@ export function useChatStream(
   );
 
   const send = useCallback(
-    (text: string, files: SentFile[] = []) => {
+    (text: string, files: SentFile[] = [], think = false) => {
       if (busyRef.current || text.trim() === "") return Promise.resolve(false);
       const c = convRef.current;
       // An existing page that has not loaded (or failed to): sending now
@@ -535,6 +550,7 @@ export function useChatStream(
           parent,
           text,
           files.map((f) => f.id),
+          think,
         ),
       );
     },
@@ -641,8 +657,14 @@ export function useChatStream(
         if (l.end === null) {
           // The live text holds every token since the send; the saved text is a prefix.
           const content = l.text.length >= message.content.length ? l.text : message.content;
+          const reasoning =
+            l.thinking.length > (message.reasoning ?? "").length ? l.thinking : message.reasoning;
+          const thoughtMs =
+            l.thoughtStart !== null && l.thoughtEnd !== null
+              ? l.thoughtEnd - l.thoughtStart
+              : message.thoughtMs;
           return {
-            message: { ...message, content, status: "streaming" },
+            message: { ...message, content, status: "streaming", reasoning, thoughtMs },
             siblings,
             attachments,
             marker,

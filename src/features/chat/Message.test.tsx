@@ -29,6 +29,16 @@ function item(role: Role, content: string, status: MessageStatus = "complete"): 
 const noop = () => undefined;
 const handlers = { onRegenerate: noop, onEdit: noop, onSwitch: noop, busy: false };
 
+function withReasoning(
+  reasoning: string | null,
+  thoughtMs: number | null,
+  content = "An answer",
+  status: MessageStatus = "complete",
+): ChatMessage {
+  const base = item("assistant", content, status);
+  return { ...base, message: { ...base.message, reasoning, thoughtMs } };
+}
+
 test("interrupted message offers Try again", async () => {
   const user = userEvent.setup();
   const onRegenerate = vi.fn();
@@ -55,6 +65,32 @@ test("a failed reply shows the plain error it came with", () => {
 test("assistant replies render in the reading serif", () => {
   render(<Message {...handlers} item={item("assistant", "Two towns fit.")} />);
   expect(screen.getByText("Two towns fit.").closest(".reply")).not.toBeNull();
+});
+
+test("a reply shows how long it thought and reveals the thinking", async () => {
+  const user = userEvent.setup();
+  render(<Message {...handlers} item={withReasoning("abc", 12_000)} />);
+  const toggle = screen.getByRole("button", { name: "Thought for 12 s" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByText("abc")).not.toBeInTheDocument();
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("abc")).toBeInTheDocument();
+});
+
+test("a short thought rounds up to one second", () => {
+  render(<Message {...handlers} item={withReasoning("abc", 300)} />);
+  expect(screen.getByRole("button", { name: "Thought for 1 s" })).toBeInTheDocument();
+});
+
+test("a reply that is still thinking says Thinking", () => {
+  render(<Message {...handlers} item={withReasoning("working…", null, "", "streaming")} />);
+  expect(screen.getByRole("button", { name: "Thinking" })).toBeInTheDocument();
+});
+
+test("a reply without thinking has no Thought button", () => {
+  render(<Message {...handlers} item={withReasoning(null, null)} />);
+  expect(screen.queryByRole("button", { name: /Thought/ })).not.toBeInTheDocument();
 });
 
 test("user messages render as a sans bubble with edit", () => {

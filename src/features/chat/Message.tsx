@@ -154,13 +154,49 @@ function AssistantMessage({
   onSwitch,
 }: MessageProps) {
   const { message, siblings, errorText, lengthLimited } = item;
+  const [open, setOpen] = useState(false);
   const streaming = message.status === "streaming";
   const failed = message.status === "interrupted" || message.status === "error";
   const empty = message.content.trim() === "";
   const standIn = message.id < 0;
+  const reasoning =
+    message.reasoning !== null && message.reasoning.trim() !== "" ? message.reasoning : null;
+  const seconds = Math.max(1, Math.round((message.thoughtMs ?? 0) / 1000));
+  const thoughtLabel =
+    streaming && empty
+      ? "Thinking"
+      : message.thoughtMs === null
+        ? "Thought"
+        : `Thought for ${String(seconds)} s`;
 
   return (
     <div className="msg msg--assistant" data-status={message.status}>
+      {reasoning !== null && (
+        <div className="thought">
+          <button
+            type="button"
+            className="thought__toggle"
+            aria-expanded={open}
+            onClick={() => {
+              setOpen((v) => !v);
+            }}
+          >
+            <Icon.ChevronRight size={14} className="thought__chevron" />
+            <span>{thoughtLabel}</span>
+          </button>
+          {open && (
+            <div className="thought__text">
+              {reasoning
+                .split(/\n{2,}/)
+                .map((p) => p.trim())
+                .filter((p) => p !== "")
+                .map((p, i) => (
+                  <p key={i}>{p}</p>
+                ))}
+            </div>
+          )}
+        </div>
+      )}
       <div className="reply" data-streaming={streaming} data-empty={empty}>
         {!empty && <Markdown text={message.content} />}
         {streaming && empty && (
