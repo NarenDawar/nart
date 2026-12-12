@@ -24,6 +24,8 @@ vi.mock("../../ipc/bindings", () => ({
     remoteStatus: vi.fn(),
     keyMode: vi.fn(),
     betaHardwareReport: vi.fn(),
+    summonStatus: vi.fn(),
+    setSummonShortcut: vi.fn(),
   },
   events: {
     engineDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
@@ -84,6 +86,10 @@ beforeEach(() => {
   vi.mocked(commands.listPresets).mockResolvedValue([]);
   vi.mocked(commands.remoteStatus).mockResolvedValue(null);
   vi.mocked(commands.keyMode).mockResolvedValue({ passphrase: false });
+  vi.mocked(commands.summonStatus).mockResolvedValue({
+    shortcut: "Alt+Shift+Space",
+    active: true,
+  });
   vi.mocked(commands.updateSettings).mockImplementation((patch) => {
     const { contextOverride, ...rest } = patch;
     const set = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null));

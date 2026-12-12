@@ -13,6 +13,9 @@ import type {
 
 // A fake event bus in place of Tauri's `chat://stream`.
 const bus = vi.hoisted(() => ({ handler: null as null | ((e: { payload: unknown }) => void) }));
+const summonBus = vi.hoisted(() => ({
+  handler: null as null | ((e: { payload: unknown }) => void),
+}));
 
 vi.mock("../../ipc/bindings", () => ({
   commands: {
@@ -42,6 +45,12 @@ vi.mock("../../ipc/bindings", () => ({
     chatStream: {
       listen: vi.fn((cb: (e: { payload: unknown }) => void) => {
         bus.handler = cb;
+        return Promise.resolve(() => undefined);
+      }),
+    },
+    summonShown: {
+      listen: vi.fn((cb: (e: { payload: unknown }) => void) => {
+        summonBus.handler = cb;
         return Promise.resolve(() => undefined);
       }),
     },
@@ -185,6 +194,7 @@ beforeEach(() => {
   vi.mocked(commands.remoteStatus).mockReset().mockResolvedValue(null);
   vi.mocked(commands.useLocalForPage).mockReset();
   bus.handler = null;
+  summonBus.handler = null;
   vi.mocked(commands.getPageModel).mockReset().mockResolvedValue(pageModel("Qwen3.5 4B", null));
   vi.mocked(commands.setPageModel).mockReset();
   vi.mocked(commands.libraryView).mockReset().mockResolvedValue(structuredClone(LIBRARY));
@@ -1078,4 +1088,16 @@ test("without a print request the page is not printed", async () => {
   await screen.findByText("Hi there.");
   expect(print).not.toHaveBeenCalled();
   print.mockRestore();
+});
+
+test("the summon shortcut puts the cursor in the composer", async () => {
+  vi.mocked(commands.getThread).mockResolvedValue(thread([]));
+  render(<ChatView conversationId={1} />);
+  const box = await screen.findByRole("textbox", { name: "Message" });
+  box.blur();
+  expect(box).not.toHaveFocus();
+  act(() => {
+    summonBus.handler?.({ payload: null });
+  });
+  expect(box).toHaveFocus();
 });
