@@ -507,8 +507,14 @@ pub(crate) async fn page_room(
         ));
     }
     let preset = presets::for_page(store, conversation)?;
-    let usage =
-        measure_branch(store, engine, conversation, base, &system_for(store, &preset)).await?;
+    let usage = measure_branch(
+        store,
+        engine,
+        conversation,
+        base,
+        &system_for(store, &preset),
+    )
+    .await?;
     Ok(PageRoom {
         room: free(&usage),
         limit: usage.usable(),
@@ -1226,7 +1232,9 @@ mod tests {
         let first = first_prepared.result;
         run_reply(&store, first_prepared, &emit).await;
 
-        engine.push_reply("Cook a salad.").push_reply("I'm vegetarian.");
+        engine
+            .push_reply("Cook a salad.")
+            .push_reply("I'm vegetarian.");
         let second_prepared = send_message(
             &store,
             &engine,

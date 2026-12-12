@@ -15,7 +15,8 @@ pub fn msg_too_long() -> String {
 pub fn msg_full() -> String {
     format!("You can keep up to {MAX_FACTS} facts. Remove one to add another.")
 }
-pub const MSG_TOTAL: &str = "That's more than fits with every page. Shorten or remove a fact first.";
+pub const MSG_TOTAL: &str =
+    "That's more than fits with every page. Shorten or remove a fact first.";
 pub const MSG_DUPLICATE: &str = "That's already saved.";
 pub const MSG_MISSING: &str = "That fact is no longer there.";
 
@@ -33,8 +34,7 @@ pub fn list(store: &Store) -> Result<Vec<AboutFact>> {
 
 fn facts_except(store: &Store, exclude: Option<i64>) -> Result<Vec<AboutFact>> {
     let conn = store.conn();
-    let mut stmt =
-        conn.prepare("SELECT id, text, created_at FROM about_facts ORDER BY id ASC")?;
+    let mut stmt = conn.prepare("SELECT id, text, created_at FROM about_facts ORDER BY id ASC")?;
     let rows = stmt.query_map([], |r| {
         Ok(AboutFact {
             id: r.get(0)?,
@@ -66,8 +66,8 @@ fn check_others(others: &[AboutFact], text: &str) -> Result<()> {
     if others.iter().any(|f| f.text.eq_ignore_ascii_case(text)) {
         return Err(AppError::Invalid(MSG_DUPLICATE.into()));
     }
-    let total: usize = others.iter().map(|f| f.text.chars().count()).sum::<usize>()
-        + text.chars().count();
+    let total: usize =
+        others.iter().map(|f| f.text.chars().count()).sum::<usize>() + text.chars().count();
     if total > MAX_TOTAL_CHARS {
         return Err(AppError::Invalid(MSG_TOTAL.into()));
     }

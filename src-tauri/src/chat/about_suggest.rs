@@ -8,7 +8,7 @@
 use crate::chat::titles;
 use crate::engine::{ChatMessage, ChatRequest, Engine, Role};
 use crate::store::Store;
-use crate::store::about::{self, MAX_FACTS, MAX_FACT_CHARS};
+use crate::store::about::{self, MAX_FACT_CHARS, MAX_FACTS};
 
 /// Phrases that mark a message as a statement about the person (lowercase).
 pub const TRIGGERS: &[&str] = &[
@@ -42,7 +42,20 @@ fn excerpt(text: &str) -> String {
 /// `\u{2019}` into `'`, pad with a leading space, and check whether it contains
 /// any `TRIGGERS` entry preceded by a space or the start.
 pub fn looks_personal(text: &str) -> bool {
-    let lowered = text.to_lowercase().replace('\u{2019}', "'");
+    // Line breaks, tabs, quotes and brackets count as spaces, so a statement
+    // that starts a line or a quote is still found.
+    let lowered: String = text
+        .to_lowercase()
+        .replace('\u{2019}', "'")
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() || "\"(*-".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
     let padded = format!(" {lowered}");
     TRIGGERS.iter().any(|t| padded.contains(&format!(" {t}")))
 }
@@ -136,6 +149,8 @@ mod tests {
             "Hi! I am a nurse",
             "i\u{2019}m from Leeds",
             "Please always answer briefly",
+            "Quick question.\nI'm vegan, any ideas?",
+            "(I live in Oslo)",
         ] {
             assert!(looks_personal(text), "{text:?}");
         }
