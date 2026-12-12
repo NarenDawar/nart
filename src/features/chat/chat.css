@@ -300,15 +300,15 @@
   color: var(--ink-3);
   font-size: var(--text-sm);
   line-height: var(--leading-ui);
-  white-space: pre-wrap;
 }
 
-.thought__text p {
+.thought__text :is(p, ul, ol, pre, blockquote) {
   margin: 0;
 }
 
-.thought__text p + p {
-  margin-top: var(--space-2);
+.thought__text > * + *,
+.thought__text li + li {
+  margin-top: var(--space-1);
 }
 
 .reply blockquote {
