@@ -140,9 +140,11 @@ export function ChatView({
       onPrinted?.();
       return;
     }
-    if (thread === null || streaming !== null) return;
+    // Wait for this page's own thread (not the one shown before) and for any reply to finish.
+    if (thread?.conversationId !== conversationId || streaming !== null) return;
     const before = document.title;
-    if (printTitle) document.title = printTitle;
+    const heading = printTitle !== undefined && printTitle !== "" ? printTitle : thread.title;
+    if (heading !== "") document.title = heading;
     const restore = () => {
       document.title = before;
       window.removeEventListener("afterprint", restore);
@@ -152,7 +154,16 @@ export function ChatView({
     requestAnimationFrame(() => {
       window.print();
     });
-  }, [printRequested, chat.loading, thread, streaming]);
+  }, [
+    printRequested,
+    chat.loading,
+    chat.loadError,
+    thread,
+    streaming,
+    conversationId,
+    printTitle,
+    onPrinted,
+  ]);
 
   const files = useAttachments(
     conversationId,

@@ -41,11 +41,11 @@
     --panel: #fff;
     --panel-hi: #fff;
     --field: #fff;
-    --accent-soft: #fff;
+    --accent-soft: #f2f2f2;
     --ink: #000;
-    --ink-2: #000;
-    --ink-3: #000;
-    --line: #000;
+    --ink-2: #333;
+    --ink-3: #555;
+    --line: #ccc;
   }
 
   body {
