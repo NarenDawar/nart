@@ -121,3 +121,18 @@ test("a sent message lists the files it came with, by name", () => {
   expect(list).toHaveTextContent("notes.md");
   expect(screen.getByText("What changed?")).toBeInTheDocument();
 });
+
+test("a user message offers Remember when the page can save facts", async () => {
+  const user = userEvent.setup();
+  const onRemember = vi.fn();
+  render(<Message {...handlers} onRemember={onRemember} item={item("user", "Somewhere quiet")} />);
+
+  await user.click(screen.getByRole("button", { name: "Remember this about you" }));
+
+  expect(onRemember).toHaveBeenCalledWith("Somewhere quiet");
+});
+
+test("assistant replies have no Remember button", () => {
+  render(<Message {...handlers} onRemember={noop} item={item("assistant", "Two towns fit.")} />);
+  expect(screen.queryByRole("button", { name: "Remember this about you" })).not.toBeInTheDocument();
+});

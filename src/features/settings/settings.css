@@ -434,3 +434,48 @@
   color: var(--ink-2);
   font-size: var(--text-sm);
 }
+
+/* About you: facts as rows, with the buttons at the end. */
+.about__list {
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.about__fact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.about__text {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.about__input {
+  flex: 1 1 12rem;
+  min-width: 0;
+  height: 2rem;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+}
+
+.about__add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.about__add .about__input {
+  flex: 1 1 16rem;
+}

@@ -5,6 +5,7 @@ import { Library } from "../library/Library";
 import { Presets } from "../presets/Presets";
 import { RemoteSettings } from "../remote/RemoteSettings";
 import { About } from "./About";
+import { AboutYou } from "./AboutYou";
 import { DataControls } from "./DataControls";
 import { FasterEngine } from "./FasterEngine";
 import { PassphraseControls } from "./PassphraseControls";
@@ -252,6 +253,13 @@ export function Settings({
             Shortcut
           </h2>
           <SummonShortcut />
+        </section>
+
+        <section className="settings-section" aria-labelledby="set-about">
+          <h2 className="settings-section__title" id="set-about">
+            About you
+          </h2>
+          <AboutYou />
         </section>
 
         <section className="settings-section" aria-labelledby="set-models">

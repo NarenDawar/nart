@@ -278,7 +278,7 @@ function PageItem({
                       onPrint(item.id);
                     }}
                   >
-                    <Icon.Download size={15} />
+                    <Icon.Printer size={15} />
                     Print or save as PDF
                   </DropdownMenu.Item>
                   <DropdownMenu.Item
@@ -327,7 +327,7 @@ function PageItem({
                 onPrint(item.id);
               }}
             >
-              <Icon.Download size={15} />
+              <Icon.Printer size={15} />
               Print or save as PDF
               <span className="menu__key">Ctrl+P</span>
             </ContextMenu.Item>

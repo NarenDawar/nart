@@ -16,6 +16,7 @@ interface MessageListProps {
   onRegenerate: (id: MessageId) => void;
   onEdit: (id: MessageId, text: string) => void;
   onSwitch: (id: MessageId) => void;
+  onRemember?: (text: string) => void;
 }
 
 /** How often new reply text is read out to screen readers. */
@@ -67,6 +68,7 @@ export function MessageList({
   onRegenerate,
   onEdit,
   onSwitch,
+  onRemember,
 }: MessageListProps) {
   const announcement = useStreamAnnouncer(messages);
   const marksAfter = new Map(condensations.map((c) => [c.afterMessageId, c.summary]));
@@ -97,6 +99,7 @@ export function MessageList({
                   onRegenerate={onRegenerate}
                   onEdit={onEdit}
                   onSwitch={onSwitch}
+                  onRemember={onRemember}
                 />
               </li>
             );

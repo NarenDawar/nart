@@ -26,6 +26,11 @@ vi.mock("../../ipc/bindings", () => ({
     betaHardwareReport: vi.fn(),
     summonStatus: vi.fn(),
     setSummonShortcut: vi.fn(),
+    aboutView: vi.fn(),
+    addAboutFact: vi.fn(),
+    updateAboutFact: vi.fn(),
+    deleteAboutFact: vi.fn(),
+    setAboutEnabled: vi.fn(),
   },
   events: {
     engineDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
@@ -89,6 +94,12 @@ beforeEach(() => {
   vi.mocked(commands.summonStatus).mockResolvedValue({
     shortcut: "Alt+Shift+Space",
     active: true,
+  });
+  vi.mocked(commands.aboutView).mockResolvedValue({
+    enabled: true,
+    facts: [],
+    maxFacts: 25,
+    maxChars: 160,
   });
   vi.mocked(commands.updateSettings).mockImplementation((patch) => {
     const { contextOverride, ...rest } = patch;

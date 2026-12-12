@@ -22,9 +22,10 @@ interface MessageProps {
   onRegenerate: (id: MessageId) => void;
   onEdit: (id: MessageId, text: string) => void;
   onSwitch: (id: MessageId) => void;
+  onRemember?: (text: string) => void;
 }
 
-function UserMessage({ item, busy, readOnly = false, onEdit, onSwitch }: MessageProps) {
+function UserMessage({ item, busy, readOnly = false, onEdit, onSwitch, onRemember }: MessageProps) {
   const { message, siblings } = item;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
@@ -125,6 +126,19 @@ function UserMessage({ item, busy, readOnly = false, onEdit, onSwitch }: Message
           )}
           <div className="msg__actions">
             <CopyButton text={message.content} />
+            {onRemember !== undefined && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Remember this about you"
+                title="Remember this about you"
+                onClick={() => {
+                  onRemember(message.content);
+                }}
+              >
+                <Icon.BookmarkPlus size={16} />
+              </button>
+            )}
             <button
               type="button"
               className="icon-button"
