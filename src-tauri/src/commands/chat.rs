@@ -400,6 +400,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn about_you_facts_are_added_to_the_system_prompt() {
+        let r = rig(4096);
+        crate::store::about::add(&r.store, "I live in Lisbon.").unwrap();
+        r.engine.push_reply("ok");
+        r.send(None, None, "hi").await.unwrap();
+        let req = &r.engine.requests()[0];
+        let block = crate::store::about::prompt_block(&r.store).unwrap();
+        assert_eq!(
+            req.messages[0].content,
+            format!("{DEFAULT_SYSTEM_PROMPT}\n\n{block}")
+        );
+        assert!(req.messages[0].content.ends_with(&format!("\n\n{block}")));
+    }
+
+    #[tokio::test]
+    async fn about_you_disabled_sends_the_preset_prompt_alone() {
+        let r = rig(4096);
+        crate::store::about::add(&r.store, "I live in Lisbon.").unwrap();
+        crate::store::about::set_enabled(&r.store, false).unwrap();
+        r.engine.push_reply("ok");
+        r.send(None, None, "hi").await.unwrap();
+        let req = &r.engine.requests()[0];
+        assert_eq!(req.messages[0].content, DEFAULT_SYSTEM_PROMPT);
+    }
+
+    #[tokio::test]
     async fn stop_saves_partial_as_stopped() {
         let r = rig(4096);
         let full = words(200, "w");

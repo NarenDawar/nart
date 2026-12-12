@@ -1,3 +1,4 @@
+pub mod about;
 pub mod compare;
 pub mod conversations;
 pub mod key;
@@ -24,6 +25,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/003_models_autoincrement.sql")),
         M::up(include_str!("migrations/004_compare.sql")),
         M::up(include_str!("migrations/005_reasoning.sql")),
+        M::up(include_str!("migrations/006_about_facts.sql")),
     ])
 }
 
@@ -614,7 +616,7 @@ mod tests {
             ]
         );
         // The migration is complete: the latest version, no leftover table.
-        assert_eq!(count(&s, "PRAGMA user_version"), 5);
+        assert_eq!(count(&s, "PRAGMA user_version"), 6);
         assert_eq!(
             count(
                 &s,

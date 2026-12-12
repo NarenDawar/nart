@@ -22,6 +22,7 @@ use crate::chat::{prompt, tree};
 use crate::engine::{ChatRequest, Engine, EngineSource, MSG_INTERRUPTED, Role, StreamEvent};
 use crate::error::{AppError, Result};
 use crate::store::Store;
+use crate::store::about;
 use crate::store::conversations::{
     self, AttachmentRef, ConversationId, Message, MessageId, MessageStatus, NewAttachment,
     NewMessage, SwitchMarker,
@@ -447,6 +448,16 @@ pub fn system_prompt_of(preset: &Preset) -> &str {
     }
 }
 
+/// The system prompt a page gets: its preset's (see `system_prompt_of`) and, when
+/// "About you" is on and has facts, a blank line and `about::prompt_block`.
+pub fn system_for(store: &Store, preset: &Preset) -> String {
+    let base = system_prompt_of(preset);
+    match about::prompt_block(store) {
+        Some(block) => format!("{base}\n\n{block}"),
+        None => base.to_string(),
+    }
+}
+
 fn free(usage: &MemoryUsage) -> u32 {
     usage.usable().saturating_sub(usage.used)
 }
@@ -493,7 +504,7 @@ pub(crate) async fn page_room(
     }
     let preset = presets::for_page(store, conversation)?;
     let usage =
-        measure_branch(store, engine, conversation, base, system_prompt_of(&preset)).await?;
+        measure_branch(store, engine, conversation, base, &system_for(store, &preset)).await?;
     Ok(PageRoom {
         room: free(&usage),
         limit: usage.usable(),
@@ -554,7 +565,7 @@ async fn prepare(
     // The page's preset gives its system prompt and sampling. A page not
     // created yet uses Balanced.
     let preset = presets::for_page(store, conversation)?;
-    let system = system_prompt_of(&preset).to_string();
+    let system = system_for(store, &preset);
     // R4: measure what is already there, count the new message (text and
     // files, as written into the prompt) on its own.
     let usage = measure_branch(store, engine, conversation, base, &system).await?;
@@ -1102,7 +1113,7 @@ pub async fn get_thread(
     let memory = match engine {
         Some(e) => memory::measure(
             e,
-            &prompt::assemble(&path, &conds, system_prompt_of(&preset), &files),
+            &prompt::assemble(&path, &conds, &system_for(store, &preset), &files),
         )
         .await
         .ok()

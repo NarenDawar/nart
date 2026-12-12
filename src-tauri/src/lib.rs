@@ -259,8 +259,8 @@ impl AppState {
 /// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use commands::{
-        chat, compare, conversations, faster_engine, first_run, library, passphrase, presets,
-        privacy, remote, settings, updates,
+        about, chat, compare, conversations, faster_engine, first_run, library, passphrase,
+        presets, privacy, remote, settings, updates,
     };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
@@ -323,6 +323,11 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::summon_status,
             settings::set_summon_shortcut,
             settings::beta_hardware_report,
+            about::about_view,
+            about::add_about_fact,
+            about::update_about_fact,
+            about::delete_about_fact,
+            about::set_about_enabled,
             faster_engine::faster_engine_status,
             faster_engine::download_faster_engine,
             faster_engine::cancel_faster_engine_download,

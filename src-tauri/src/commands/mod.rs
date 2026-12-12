@@ -1,6 +1,7 @@
 //! Tauri commands. Each one unwraps app state and calls a service function;
 //! the logic lives in the service modules so it can be tested without Tauri.
 
+pub mod about;
 pub mod chat;
 pub mod compare;
 pub mod conversations;

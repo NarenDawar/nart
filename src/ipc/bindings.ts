@@ -215,6 +215,11 @@ export const commands = {
 	 *  tester to paste into a GitHub hardware report.
 	 */
 	betaHardwareReport: (options?: InvokeOptions) => __TAURI_INVOKE<string>("beta_hardware_report", undefined, options),
+	aboutView: (options?: InvokeOptions) => __TAURI_INVOKE<AboutView>("about_view", undefined, options),
+	addAboutFact: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<AboutView>("add_about_fact", { text }, options),
+	updateAboutFact: (id: number, text: string, options?: InvokeOptions) => __TAURI_INVOKE<AboutView>("update_about_fact", { id, text }, options),
+	deleteAboutFact: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<AboutView>("delete_about_fact", { id }, options),
+	setAboutEnabled: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AboutView>("set_about_enabled", { on }, options),
 	fasterEngineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<FasterEngineView>("faster_engine_status", undefined, options),
 	/**
 	 *  Downloads and unpacks the faster engine, then switches to it from the
@@ -300,6 +305,19 @@ export const events = {
 };
 
 /* Types */
+export type AboutFact = {
+	id: number,
+	text: string,
+	createdAt: number,
+};
+
+export type AboutView = {
+	enabled: boolean,
+	facts: AboutFact[],
+	maxFacts: number,
+	maxChars: number,
+};
+
 /**
  *  Error type returned by every Tauri command. Serializes as `{ kind, message }`.
  * 
