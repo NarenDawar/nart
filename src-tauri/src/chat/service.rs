@@ -18,7 +18,7 @@
 use crate::chat::attachments::{self, Files, PageRoom};
 use crate::chat::memory::{self, MemoryState, MemoryUsage};
 use crate::chat::titles::{self, DEFAULT_TITLE};
-use crate::chat::{prompt, tree};
+use crate::chat::{about_suggest, prompt, tree};
 use crate::engine::{ChatRequest, Engine, EngineSource, MSG_INTERRUPTED, Role, StreamEvent};
 use crate::error::{AppError, Result};
 use crate::store::Store;
@@ -85,12 +85,16 @@ pub enum StreamKind {
     Warning,
     /// The conversation got its title; `text` is the title.
     Title,
+    /// A fact about the person worth remembering; `text` is the fact. Comes
+    /// after `done` (and after `title`).
+    About,
 }
 
 /// Payload of the `chat://stream` event. Every event of one reply carries
 /// that reply's id. A reply ends with exactly one `done`, `stopped` or
 /// `error`; `condensed` / `warning` come before the first `token` (and so do
-/// the `thinking` events), and `title` (if any) comes after `done`.
+/// the `thinking` events), `title` (if any) comes after `done`, then `about`
+/// (if any).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatStream {
@@ -1060,6 +1064,20 @@ pub async fn run_reply(
             }
         }
     }
+    // After the reply and the title: offer a lasting fact about the person.
+    if status == MessageStatus::Complete && !streams.is_deleting() {
+        let parent = conversations::get_message(store, id)
+            .ok()
+            .and_then(|reply| reply.parent_id)
+            .and_then(|pid| conversations::get_message(store, pid).ok());
+        if let Some(parent) = parent
+            && parent.role == Role::User
+            && let Some(fact) = about_suggest::suggest(store, &*engine, &parent.content).await
+            && !streams.is_deleting()
+        {
+            emit(ChatStream::new(id, StreamKind::About, Some(fact)));
+        }
+    }
     ReplyOutcome { status, content }
 }
 
@@ -1174,6 +1192,8 @@ pub async fn switch_branch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::FakeEngine;
+    use crate::store::testutil::fresh;
 
     #[test]
     fn a_thought_reply_may_use_half_the_context() {
@@ -1185,5 +1205,53 @@ mod tests {
         );
         assert_eq!(thinking_budget(1024), 614);
         assert_eq!(thinking_budget(16), 9);
+    }
+
+    #[tokio::test]
+    async fn about_fact_is_emitted_after_done() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let streams = Arc::new(ActiveStreams::default());
+        let events: Arc<Mutex<Vec<ChatStream>>> = Arc::default();
+        let emit = {
+            let events = events.clone();
+            move |e: ChatStream| events.lock().unwrap().push(e)
+        };
+
+        // A first exchange titles the page, so the second send only asks for a fact.
+        engine.push_reply("ok").push_reply("Greeting");
+        let first_prepared = send_message(&store, &engine, &streams, None, None, "hi", &[], false)
+            .await
+            .unwrap();
+        let first = first_prepared.result;
+        run_reply(&store, first_prepared, &emit).await;
+
+        engine.push_reply("Cook a salad.").push_reply("I'm vegetarian.");
+        let second_prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(first.conversation_id),
+            Some(first.assistant_message_id),
+            "I'm vegetarian, what should I cook?",
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
+        let reply_id = second_prepared.result.assistant_message_id;
+        run_reply(&store, second_prepared, &emit).await;
+
+        let events = events.lock().unwrap().clone();
+        let done = events
+            .iter()
+            .position(|e| e.assistant_message_id == reply_id && e.kind == StreamKind::Done)
+            .unwrap();
+        let about = events
+            .iter()
+            .position(|e| e.assistant_message_id == reply_id && e.kind == StreamKind::About)
+            .unwrap();
+        assert!(about > done, "about comes after done");
+        assert_eq!(events[about].text.as_deref(), Some("I'm vegetarian."));
     }
 }
