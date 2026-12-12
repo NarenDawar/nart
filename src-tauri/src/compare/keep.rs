@@ -231,6 +231,7 @@ mod tests {
             "and why red?",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();

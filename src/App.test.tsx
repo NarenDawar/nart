@@ -151,6 +151,7 @@ test("Compare opens from the sidebar, and keep chatting opens the new page", asy
       modelId: null,
       activeLeafId: null,
       pinned: false,
+      projectId: null,
     },
   ]);
   const reveal = { nameA: "Zephyr Quill 7B", nameB: "Orchid Lantern 3B", verdict: "a" as const };

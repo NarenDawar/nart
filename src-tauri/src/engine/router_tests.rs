@@ -207,6 +207,7 @@ impl Rig {
             text,
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -272,7 +273,8 @@ async fn page_with_missing_model_offers_choice() {
             parent,
             "more",
             &[],
-            false
+            false,
+            None
         )
         .await
         .is_err()
@@ -389,7 +391,8 @@ async fn switch_refused_while_other_page_streams() {
             None,
             "hi",
             &[],
-            false
+            false,
+            None
         )
         .await
         .is_err()
@@ -550,6 +553,7 @@ async fn marker_added_on_model_switch() {
         "next",
         &[],
         false,
+        None,
     )
     .await
     .unwrap();
@@ -927,7 +931,8 @@ async fn a_page_never_unloads_the_model_a_comparison_is_writing_with() {
             None,
             "hi",
             &[],
-            false
+            false,
+            None
         )
         .await
         .is_err()
@@ -1214,6 +1219,7 @@ mod remote {
                 text,
                 &[],
                 false,
+                None,
             )
             .await
             .unwrap();
@@ -1445,6 +1451,7 @@ mod remote {
             "more",
             &[],
             false,
+            None,
         )
         .await
         .err()

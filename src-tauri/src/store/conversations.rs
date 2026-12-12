@@ -1,3 +1,4 @@
+use super::projects::ProjectId;
 use super::{Store, now_ms};
 use crate::error::{AppError, Result};
 use rusqlite::{OptionalExtension, Row, params};
@@ -212,6 +213,7 @@ pub struct ConversationSummary {
     pub model_id: Option<i64>,
     pub active_leaf_id: Option<MessageId>,
     pub pinned: bool,
+    pub project_id: Option<ProjectId>,
 }
 
 const MESSAGE_COLS: &str = "id, conversation_id, parent_id, role, content, status, model_id, token_count, created_at, marker, reasoning, thought_ms";
@@ -244,12 +246,13 @@ pub fn create_conversation(
     store: &Store,
     title: &str,
     model_id: Option<i64>,
+    project_id: Option<ProjectId>,
 ) -> Result<ConversationId> {
     let now = now_ms();
     let conn = store.conn();
     conn.execute(
-        "INSERT INTO conversations (title, created_at, updated_at, model_id) VALUES (?1, ?2, ?2, ?3)",
-        params![title, now, model_id],
+        "INSERT INTO conversations (title, created_at, updated_at, model_id, project_id) VALUES (?1, ?2, ?2, ?3, ?4)",
+        params![title, now, model_id, project_id.map(|p| p.0)],
     )?;
     Ok(ConversationId(conn.last_insert_rowid()))
 }
@@ -644,9 +647,10 @@ pub fn list_conversations(store: &Store, search: Option<&str>) -> Result<Vec<Con
             model_id: r.get(4)?,
             active_leaf_id: r.get::<_, Option<i64>>(5)?.map(MessageId),
             pinned: r.get::<_, i64>(6)? != 0,
+            project_id: r.get::<_, Option<i64>>(7)?.map(ProjectId),
         })
     };
-    let cols = "id, title, created_at, updated_at, model_id, active_leaf_id, pinned";
+    let cols = "id, title, created_at, updated_at, model_id, active_leaf_id, pinned, project_id";
     let order = "ORDER BY pinned DESC, updated_at DESC, id DESC";
     let out = match search.and_then(fts_query) {
         None => {
@@ -673,7 +677,7 @@ pub fn list_conversations(store: &Store, search: Option<&str>) -> Result<Vec<Con
 pub fn get_conversation(store: &Store, id: ConversationId) -> Result<ConversationSummary> {
     let conn = store.conn();
     conn.query_row(
-        "SELECT id, title, created_at, updated_at, model_id, active_leaf_id, pinned
+        "SELECT id, title, created_at, updated_at, model_id, active_leaf_id, pinned, project_id
          FROM conversations WHERE id = ?1",
         params![id.0],
         |r| {
@@ -685,11 +689,38 @@ pub fn get_conversation(store: &Store, id: ConversationId) -> Result<Conversatio
                 model_id: r.get(4)?,
                 active_leaf_id: r.get::<_, Option<i64>>(5)?.map(MessageId),
                 pinned: r.get::<_, i64>(6)? != 0,
+                project_id: r.get::<_, Option<i64>>(7)?.map(ProjectId),
             })
         },
     )
     .optional()?
     .ok_or(AppError::NotFound)
+}
+
+/// Put a page in a project, or take it out with `None`.
+pub fn set_project(store: &Store, id: ConversationId, project: Option<ProjectId>) -> Result<()> {
+    let n = store.conn().execute(
+        "UPDATE conversations SET project_id = ?1 WHERE id = ?2",
+        params![project.map(|p| p.0), id.0],
+    )?;
+    if n == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+/// The project a page belongs to, if any.
+pub fn project_of(store: &Store, id: ConversationId) -> Result<Option<ProjectId>> {
+    store
+        .conn()
+        .query_row(
+            "SELECT project_id FROM conversations WHERE id = ?1",
+            params![id.0],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .ok_or(AppError::NotFound)
+        .map(|p| p.map(ProjectId))
 }
 
 pub fn rename_conversation(store: &Store, id: ConversationId, title: &str) -> Result<()> {

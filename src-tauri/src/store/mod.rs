@@ -6,6 +6,7 @@ pub mod models;
 pub mod network_log;
 pub mod passphrase;
 pub mod presets;
+pub mod projects;
 pub mod remote;
 pub mod settings;
 
@@ -26,6 +27,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/004_compare.sql")),
         M::up(include_str!("migrations/005_reasoning.sql")),
         M::up(include_str!("migrations/006_about_facts.sql")),
+        M::up(include_str!("migrations/007_projects.sql")),
     ])
 }
 
@@ -616,7 +618,7 @@ mod tests {
             ]
         );
         // The migration is complete: the latest version, no leftover table.
-        assert_eq!(count(&s, "PRAGMA user_version"), 6);
+        assert_eq!(count(&s, "PRAGMA user_version"), 7);
         assert_eq!(
             count(
                 &s,

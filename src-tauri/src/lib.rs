@@ -260,7 +260,7 @@ impl AppState {
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use commands::{
         about, chat, compare, conversations, faster_engine, first_run, library, passphrase,
-        presets, privacy, remote, settings, updates,
+        presets, privacy, projects, remote, settings, updates,
     };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
@@ -328,6 +328,12 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             about::update_about_fact,
             about::delete_about_fact,
             about::set_about_enabled,
+            projects::list_projects,
+            projects::create_project,
+            projects::rename_project,
+            projects::set_project_instructions,
+            projects::delete_project,
+            projects::set_conversation_project,
             faster_engine::faster_engine_status,
             faster_engine::download_faster_engine,
             faster_engine::cancel_faster_engine_download,

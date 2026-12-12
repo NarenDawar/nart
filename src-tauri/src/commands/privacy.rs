@@ -721,6 +721,7 @@ mod tests {
             "tell me",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -988,6 +989,7 @@ mod tests {
                 "hello",
                 &[],
                 false,
+                None,
             )
             .await;
             assert!(
@@ -998,9 +1000,19 @@ mod tests {
         // Nothing was written.
         assert_eq!(list_conversations(&store, None).unwrap().len(), 1);
         drop(guard);
-        service::send_message(&store, &engine, &streams, None, None, "hello", &[], false)
-            .await
-            .unwrap();
+        service::send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "hello",
+            &[],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -1011,9 +1023,19 @@ mod tests {
         let ignore = |_: service::ChatStream| {};
 
         // Control: without a delete the page is named after its first reply.
-        let p = service::send_message(&store, &engine, &streams, None, None, "one", &[], false)
-            .await
-            .unwrap();
+        let p = service::send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "one",
+            &[],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
         let named = p.result.conversation_id;
         service::run_reply(&store, p, &ignore).await;
         assert_ne!(
@@ -1022,9 +1044,19 @@ mod tests {
         );
 
         // With the flag set after the reply started, the title is left alone.
-        let p = service::send_message(&store, &engine, &streams, None, None, "two", &[], false)
-            .await
-            .unwrap();
+        let p = service::send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "two",
+            &[],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
         let page = p.result.conversation_id;
         let guard = streams.begin_delete().unwrap();
         service::run_reply(&store, p, &ignore).await;

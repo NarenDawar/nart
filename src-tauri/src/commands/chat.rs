@@ -15,6 +15,7 @@ use crate::chat::service::{self, ChatStream, PreparedReply, SendResult, Thread};
 use crate::error::AppError;
 use crate::store::Store;
 use crate::store::conversations::{ConversationId, MessageId};
+use crate::store::projects::ProjectId;
 use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
@@ -38,6 +39,7 @@ fn spawn_reply(app: AppHandle, store: Arc<Store>, p: PreparedReply) {
 /// An unknown or already used id is refused before anything is saved.
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub async fn send_message(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -46,6 +48,7 @@ pub async fn send_message(
     text: String,
     attachment_ids: Vec<i64>,
     think: bool,
+    project_id: Option<ProjectId>,
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
     let engines = state.page_engines(store.clone());
@@ -62,6 +65,7 @@ pub async fn send_message(
                 text,
                 &files,
                 think,
+                project_id,
             )
             .await
         }
@@ -294,6 +298,7 @@ mod tests {
                 text,
                 &[],
                 false,
+                None,
             )
             .await?;
             let r = p.result;
@@ -316,6 +321,7 @@ mod tests {
                 text,
                 &[],
                 true,
+                None,
             )
             .await?;
             let r = p.result;
@@ -440,6 +446,7 @@ mod tests {
             "go",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -714,6 +721,7 @@ mod tests {
                 "go on please",
                 &[],
                 false,
+                None,
             )
             .await
             .unwrap_or_else(|e| panic!("turn {turn} refused: {e}"));
@@ -914,6 +922,7 @@ mod tests {
             "next",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -927,6 +936,7 @@ mod tests {
             "again",
             &[],
             false,
+            None,
         )
         .await;
         assert!(matches!(busy, Err(AppError::Busy)));
@@ -955,6 +965,7 @@ mod tests {
             "go",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -1099,6 +1110,7 @@ mod tests {
                 text,
                 files,
                 false,
+                None,
             )
             .await?;
             let r = p.result;
@@ -1535,6 +1547,7 @@ mod tests {
             "more",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -1720,9 +1733,19 @@ mod tests {
             .collect();
         r.engine.push_script(script);
         r.engine.set_delay(Some(Duration::from_millis(10)));
-        let p = send_message(&r.store, &r.engine, &r.streams, None, None, "go", &[], true)
-            .await
-            .unwrap();
+        let p = send_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            None,
+            None,
+            "go",
+            &[],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
         let res = p.result;
         let stopper = async {
             loop {
