@@ -38,7 +38,7 @@ Update checks are off unless you turn them on. Every request appears in Settings
 
 ## Built with Claude Code
 
-Nart was built by one person working with Claude Code, Anthropic's coding agent. The owner decided what the app should be and made the design calls; Claude planned the work in stages, wrote most of the code and tests, and reviewed each change before it was merged.
+Nart was built by just me & Claude Code, Anthropic's coding agent. The owner decided what the app should be and made the design calls; Claude planned the work in stages, wrote most of the code and tests, and reviewed each change before it was merged.
 
 ## Build from source (Windows)
 
