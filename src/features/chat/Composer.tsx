@@ -39,6 +39,11 @@ interface ComposerProps {
   onDismissFileProblem?: () => void;
   /** The composer's outer element, where dropped files are accepted. */
   zoneRef?: RefObject<HTMLDivElement | null>;
+  /** Think before answering, for the next message only. */
+  think: boolean;
+  onThinkChange: (on: boolean) => void;
+  /** The page's model can think; false hides the Think button. */
+  canThink: boolean;
 }
 
 /** Share of memory in use, 0 to 100. */
@@ -76,6 +81,9 @@ export function Composer({
   onRemoveFile,
   onDismissFileProblem,
   zoneRef,
+  think,
+  onThinkChange,
+  canThink,
 }: ComposerProps) {
   const own = useRef<HTMLTextAreaElement | null>(null);
   const box = inputRef ?? own;
@@ -204,6 +212,20 @@ export function Composer({
           <span className="composer__meta" data-state={full ? "warn" : "ok"}>
             {memoryPercent(memory)}% memory used
           </span>
+        )}
+        {canThink && (
+          <button
+            type="button"
+            className="composer__think"
+            aria-pressed={think}
+            title="Think before answering (this message only)"
+            disabled={streaming || pending || blocked}
+            onClick={() => {
+              onThinkChange(!think);
+            }}
+          >
+            Think
+          </button>
         )}
         {streaming ? (
           <button

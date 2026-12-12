@@ -11,6 +11,9 @@ function Harness(props: {
   onStop?: () => void;
   streaming?: boolean;
   memory?: MemoryView | null;
+  think?: boolean;
+  canThink?: boolean;
+  onThinkChange?: (on: boolean) => void;
 }) {
   const [value, setValue] = useState("");
   return (
@@ -22,6 +25,9 @@ function Harness(props: {
       streaming={props.streaming ?? false}
       pending={false}
       memory={props.memory === undefined ? memory : props.memory}
+      think={props.think ?? false}
+      onThinkChange={props.onThinkChange ?? (() => undefined)}
+      canThink={props.canThink ?? true}
     />
   );
 }
@@ -85,6 +91,9 @@ test("a file chip names the file and its tokens and is removed from the keyboard
       streaming={false}
       pending={false}
       memory={memory}
+      think={false}
+      onThinkChange={() => undefined}
+      canThink={true}
       files={[{ id: 3, filename: "budget.csv", tokens: 12_345, byteSize: 9, tooBig: null }]}
       onRemoveFile={onRemoveFile}
       onAttach={() => undefined}
@@ -96,4 +105,22 @@ test("a file chip names the file and its tokens and is removed from the keyboard
   expect(screen.getByRole("button", { name: "Remove budget.csv" })).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(onRemoveFile).toHaveBeenCalledWith(3);
+});
+
+test("the Think button shows its state and toggles", async () => {
+  const user = userEvent.setup();
+  const onThinkChange = vi.fn();
+  const { rerender } = render(<Harness onThinkChange={onThinkChange} />);
+  const button = screen.getByRole("button", { name: "Think" });
+  expect(button).toHaveAttribute("aria-pressed", "false");
+  await user.click(button);
+  expect(onThinkChange).toHaveBeenCalledWith(true);
+
+  rerender(<Harness think onThinkChange={onThinkChange} />);
+  expect(screen.getByRole("button", { name: "Think" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a model that cannot think hides the Think button", () => {
+  render(<Harness canThink={false} />);
+  expect(screen.queryByRole("button", { name: "Think" })).not.toBeInTheDocument();
 });

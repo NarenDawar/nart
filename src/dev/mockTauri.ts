@@ -3,7 +3,7 @@
 // `@tauri-apps/api/core` and `@tauri-apps/api/event` only when the dev server
 // runs with MOSS_MOCK_IPC=1 (see vite.config.ts); it is never in a build.
 //
-// Pick a scene with `?scene=` (chat, empty, warn, long, setup, setup-error,
+// Pick a scene with `?scene=` (chat, empty, warn, long, thought-reply, setup, setup-error,
 // setup-blocked, setup-cpu, keymissing, locked, missing-model, remote, remote-drop,
 // remote-lan, remote-down, compare, compare-loading, compare-fail, compare-voted,
 // compare-one-model, update-available, update-none, update-fail, update-installing,
@@ -186,6 +186,22 @@ function tm(message: Message, siblings?: ThreadMessage["siblings"]): ThreadMessa
 const threads = new Map<number, Thread>();
 threads.set(1, chatThread());
 
+if (scene === "thought-reply") {
+  threads.set(1, {
+    ...emptyThread(1),
+    title: "A thought",
+    leafId: 2,
+    messages: [
+      tm(m(1, "user", "What should I bring?", null)),
+      tm({
+        ...m(2, "assistant", "A rain shell and good shoes.", 1),
+        reasoning: "First, the question.\n\nThen the answer.",
+        thoughtMs: 12_000,
+      }),
+    ],
+  });
+}
+
 function emit(event: Omit<ChatStream, "lengthLimited"> & { lengthLimited?: boolean }) {
   const payload: ChatStream = { lengthLimited: false, ...event };
   for (const h of handlers.get("chat://stream") ?? [])
@@ -195,7 +211,12 @@ function emit(event: Omit<ChatStream, "lengthLimited"> & { lengthLimited?: boole
 const STREAM_TEXT =
   "Yes, May works well. The falls are at their fullest after the April rains, the trails are open, and the summer crowds have not arrived yet. Go midweek if you can, and start early.";
 
-function streamReply(threadId: number, userText: string, parentId: number | null): SendResult {
+function streamReply(
+  threadId: number,
+  userText: string,
+  parentId: number | null,
+  think = false,
+): SendResult {
   const t = threads.get(threadId) ?? emptyThread(threadId);
   const userId = nextId++;
   const replyId = nextId++;
@@ -207,11 +228,20 @@ function streamReply(threadId: number, userText: string, parentId: number | null
   t.leafId = replyId;
   threads.set(threadId, t);
   const words = STREAM_TEXT.split(/(?= )/);
+  const thoughts = think ? ["Let me", " work", " this out."] : [];
+  let thoughtIndex = 0;
   let i = 0;
   const tick = () => {
     if (stopped.has(replyId)) {
       reply.status = "stopped";
       emit({ assistantMessageId: replyId, kind: "stopped", text: null });
+      return;
+    }
+    const thought = thoughts[thoughtIndex++];
+    if (thought !== undefined) {
+      reply.reasoning = (reply.reasoning ?? "") + thought;
+      emit({ assistantMessageId: replyId, kind: "thinking", text: thought });
+      setTimeout(tick, 70);
       return;
     }
     const w = words[i++];
@@ -432,6 +462,7 @@ function pageModelView(pageId: number): PageModel {
     place,
     modelId: ref?.kind === "local" ? ref.modelId : null,
     name,
+    thinks: true,
     available: false,
     message: `This page's model (${name}) isn't available.`,
     fallback,
@@ -444,6 +475,7 @@ function pageModelView(pageId: number): PageModel {
       place: "remote",
       modelId: null,
       name: ref.model,
+      thinks: true,
       available: true,
       message: down ? MSG_UNREACHABLE : null,
       fallback: down ? fallback : null,
@@ -461,6 +493,7 @@ function pageModelView(pageId: number): PageModel {
     place: "local",
     modelId: id ?? null,
     name: m.name,
+    thinks: true,
     available: true,
     message: null,
     fallback: null,
@@ -1668,6 +1701,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         id,
         args["text"] as string,
         (args["parentId"] as number | null) ?? null,
+        args["think"] === true,
       ) as T;
     }
     case "attach_file": {

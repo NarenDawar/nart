@@ -107,6 +107,7 @@ export function ChatView({ conversationId, onCreated, onChanged, onManage }: Cha
   });
   const setup = usePageSetup(conversationId);
   const [draft, setDraft] = useState("");
+  const [think, setThink] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -137,6 +138,7 @@ export function ChatView({ conversationId, onCreated, onChanged, onManage }: Cha
     stick.current = true;
     setDraft("");
     setSwitchError(null);
+    setThink(false);
     if (conversationId === null) input.current?.focus();
   }, [conversationId]);
 
@@ -159,7 +161,10 @@ export function ChatView({ conversationId, onCreated, onChanged, onManage }: Cha
     (text: string) => {
       stick.current = true;
       const chips = takeFiles();
-      void sendText(text, chips).then((ok) => {
+      const useThink = think;
+      // The Think choice is for this message only.
+      setThink(false);
+      void sendText(text, chips, useThink).then((ok) => {
         // Refused: give the words and the files back.
         if (!ok) {
           setDraft((d) => (d === "" ? text : d));
@@ -167,7 +172,7 @@ export function ChatView({ conversationId, onCreated, onChanged, onManage }: Cha
         }
       });
     },
-    [sendText, takeFiles, restoreFiles],
+    [sendText, takeFiles, restoreFiles, think],
   );
 
   const pick = (text: string) => {
@@ -422,6 +427,9 @@ export function ChatView({ conversationId, onCreated, onChanged, onManage }: Cha
           onRemoveFile={files.remove}
           onDismissFileProblem={files.dismissProblem}
           zoneRef={composerZone}
+          think={think}
+          onThinkChange={setThink}
+          canThink={pageModel === null ? true : pageModel.thinks}
         />
       </div>
     </div>
