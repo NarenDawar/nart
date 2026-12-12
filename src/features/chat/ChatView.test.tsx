@@ -1101,3 +1101,30 @@ test("the summon shortcut puts the cursor in the composer", async () => {
   });
   expect(box).toHaveFocus();
 });
+
+test("an about event shows a chip above the composer", async () => {
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  render(<ChatView conversationId={1} />);
+  await screen.findByText("Hi there.");
+
+  emit({ assistantMessageId: 2, kind: "about", text: "Likes tea." });
+
+  expect(await screen.findByRole("group", { name: "Remember this about you" })).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Fact" })).toHaveValue("Likes tea.");
+});
+
+test("Remember on a user message shows the chip prefilled", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "I am vegetarian", null), msg(2, "assistant", "Noted.", 1)]),
+  );
+  render(<ChatView conversationId={1} />);
+  await screen.findByText("Noted.");
+
+  expect(screen.queryByRole("textbox", { name: "Fact" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Remember this about you" }));
+
+  expect(screen.getByRole("textbox", { name: "Fact" })).toHaveValue("I am vegetarian");
+});

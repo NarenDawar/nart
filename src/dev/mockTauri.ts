@@ -11,6 +11,7 @@
 // `?theme=dark` or `?theme=light`. Settings (the sidebar button) also reads
 // `?log=empty` (an empty network log) and `?advanced=1` (advanced shown).
 import type {
+  AboutView,
   ChatStream,
   CompareStream,
   CompareSummary,
@@ -1117,6 +1118,27 @@ function hfDownload(repo: string, file: string, revision: string): Promise<never
   return null;
 }
 
+// ---- about you ----
+
+const ABOUT_MAX_FACTS = 25;
+const ABOUT_MAX_CHARS = 160;
+let aboutEnabled = true;
+let aboutFacts: AboutView["facts"] = [];
+let aboutNextId = 1;
+
+function aboutView(): AboutView {
+  return {
+    enabled: aboutEnabled,
+    facts: aboutFacts,
+    maxFacts: ABOUT_MAX_FACTS,
+    maxChars: ABOUT_MAX_CHARS,
+  };
+}
+
+function aboutText(raw: string): string {
+  return raw.trim();
+}
+
 // ---- settings ----
 
 const themeParam = params.get("theme");
@@ -1413,6 +1435,36 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       fasterInstalled = true;
       return fasterEngine() as T;
     }
+    case "about_view":
+      return clone(aboutView()) as T;
+    case "add_about_fact": {
+      const text = aboutText(args["text"] as string);
+      if (text === "") return presetError("Type a fact to save.");
+      if (aboutFacts.length >= ABOUT_MAX_FACTS)
+        return presetError("You have saved the most facts there is room for.");
+      if (text.length > ABOUT_MAX_CHARS)
+        return presetError("That fact is too long. Keep it shorter and try again.");
+      aboutFacts = [...aboutFacts, { id: aboutNextId++, text, createdAt: Date.now() }];
+      return clone(aboutView()) as T;
+    }
+    case "update_about_fact": {
+      const id = args["id"] as number;
+      const text = aboutText(args["text"] as string);
+      if (!aboutFacts.some((x) => x.id === id)) return presetError("That fact no longer exists.");
+      if (text === "") return presetError("Type a fact to save.");
+      if (text.length > ABOUT_MAX_CHARS)
+        return presetError("That fact is too long. Keep it shorter and try again.");
+      aboutFacts = aboutFacts.map((x) => (x.id === id ? { ...x, text } : x));
+      return clone(aboutView()) as T;
+    }
+    case "delete_about_fact": {
+      const id = args["id"] as number;
+      aboutFacts = aboutFacts.filter((x) => x.id !== id);
+      return clone(aboutView()) as T;
+    }
+    case "set_about_enabled":
+      aboutEnabled = args["on"] as boolean;
+      return clone(aboutView()) as T;
     case "get_settings":
       return clone(settings) as T;
     case "summon_status":

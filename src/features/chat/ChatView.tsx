@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { commands, events, type ConversationId } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
+import { AboutChip } from "./AboutChip";
 import { Composer } from "./Composer";
 import { InkMargin } from "./InkMargin";
 import { MessageList, markPositions } from "./MessageList";
@@ -121,6 +122,7 @@ export function ChatView({
   });
   const setup = usePageSetup(conversationId);
   const [draft, setDraft] = useState("");
+  const [chipText, setChipText] = useState<string | null>(null);
   const [think, setThink] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -195,10 +197,21 @@ export function ChatView({
     if (own) return;
     stick.current = true;
     setDraft("");
+    setChipText(null);
     setSwitchError(null);
     setThink(false);
     if (conversationId === null) input.current?.focus();
   }, [conversationId]);
+
+  // A fact the model suggested saving for the last reply becomes the chip.
+  const { aboutSuggestion, clearAboutSuggestion } = chat;
+  useEffect(() => {
+    if (aboutSuggestion === null) return;
+    // The hook keeps the suggestion until a page shows it, then forgets it.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- copy the hook's one-shot suggestion into the page's chip
+    setChipText(aboutSuggestion);
+    clearAboutSuggestion();
+  }, [aboutSuggestion, clearAboutSuggestion]);
 
   // Follow the reply while the reader is at the bottom.
   useLayoutEffect(() => {
@@ -340,6 +353,9 @@ export function ChatView({
         onSwitch={(id) => {
           void chat.switchBranch(id);
         }}
+        onRemember={(text) => {
+          setChipText(text.trim().slice(0, 160));
+        }}
       />
     );
 
@@ -450,6 +466,15 @@ export function ChatView({
               <Icon.X size={14} />
             </button>
           </div>
+        )}
+        {chipText !== null && (
+          <AboutChip
+            key={chipText}
+            text={chipText}
+            onDone={() => {
+              setChipText(null);
+            }}
+          />
         )}
         <Composer
           value={draft}

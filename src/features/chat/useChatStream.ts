@@ -213,8 +213,11 @@ export interface ChatStreamApi {
   pending: boolean;
   error: string | null;
   notice: string | null;
+  /** A fact the model suggested saving about the person, for the page's reply. */
+  aboutSuggestion: string | null;
   dismissError: () => void;
   dismissNotice: () => void;
+  clearAboutSuggestion: () => void;
   /** `files` are the files picked for this message (already read by `attachFile`). `think` asks the model to think first, for this message only. */
   send: (text: string, files?: SentFile[], think?: boolean) => Promise<boolean>;
   stop: () => void;
@@ -327,6 +330,7 @@ export function useChatStream(
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [aboutSuggestion, setAboutSuggestion] = useState<string | null>(null);
   const live = useSyncExternalStore(store.subscribe, store.getSnapshot);
   /** The page this state belongs to, and the page our own first send created. */
   const [shownId, setShownId] = useState(conversationId);
@@ -345,6 +349,7 @@ export function useChatStream(
       setPending(false);
       setError(null);
       setNotice(null);
+      setAboutSuggestion(null);
       setLoadError(null);
       setLoading(conversationId !== null);
     }
@@ -445,6 +450,9 @@ export function useChatStream(
             break;
           case "warning":
             if (ev.text) setNotice(ev.text);
+            break;
+          case "about":
+            if (ev.text) setAboutSuggestion(ev.text);
             break;
           case "done":
           case "stopped":
@@ -691,11 +699,15 @@ export function useChatStream(
     pending,
     error,
     notice,
+    aboutSuggestion,
     dismissError: useCallback(() => {
       setError(null);
     }, []),
     dismissNotice: useCallback(() => {
       setNotice(null);
+    }, []),
+    clearAboutSuggestion: useCallback(() => {
+      setAboutSuggestion(null);
     }, []),
     send,
     stop,
