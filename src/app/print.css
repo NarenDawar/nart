@@ -30,22 +30,41 @@
     display: block !important;
   }
 
-  :root,
-  [data-theme] {
+  /* The light theme's colors on white paper, whatever the screen theme.
+     html:root outranks tokens.css's :root[data-theme="dark"], which loads later. */
+  html:root,
+  html:root[data-theme] {
     color-scheme: light;
+    --ground: #fff;
+    --panel: #e7ebe1;
+    --panel-hi: #dce2d4;
+    --field: #fff;
+    --ink: #1e2520;
+    --ink-2: #56614f;
+    --ink-3: #606a59;
+    --line: #d3d9cb;
+    --accent: #3f6b3b;
+    --accent-soft: #dde6d6;
+    --on-accent: #fff;
+    --code-background: #f3f4ee;
+    --code-foreground: #1e2520;
+    --code-token-keyword: #3f6b3b;
+    --code-token-string: #7a4f1c;
+    --code-token-string-expression: #7a4f1c;
+    --code-token-function: #2c5866;
+    --code-token-constant: #8a3b55;
+    --code-token-parameter: #1e2520;
+    --code-token-comment: #606a59;
+    --code-token-punctuation: #56614f;
+    --code-token-link: #3f6b3b;
   }
 
-  :root,
-  :root[data-theme="dark"] {
-    --ground: #fff;
-    --panel: #fff;
-    --panel-hi: #fff;
-    --field: #fff;
-    --accent-soft: #f2f2f2;
-    --ink: #000;
-    --ink-2: #333;
-    --ink-3: #555;
-    --line: #ccc;
+  html,
+  .shell,
+  .shell__column,
+  .shell__bar,
+  .shell__main {
+    background: #fff !important;
   }
 
   body {
@@ -95,7 +114,8 @@
     break-inside: avoid;
   }
 
-  img {
+  img,
+  .bubble {
     break-inside: avoid;
   }
 }
