@@ -186,13 +186,7 @@ function AssistantMessage({
           </button>
           {open && (
             <div className="thought__text">
-              {reasoning
-                .split(/\n{2,}/)
-                .map((p) => p.trim())
-                .filter((p) => p !== "")
-                .map((p, i) => (
-                  <p key={i}>{p}</p>
-                ))}
+              <Markdown text={reasoning} />
             </div>
           )}
         </div>
