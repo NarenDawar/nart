@@ -622,7 +622,7 @@ mod tests {
 
     /// A conversation of `n` alternating messages of `w` words, active leaf set.
     fn long_chat(s: &Store, n: usize, w: usize) -> (ConversationId, MessageId) {
-        let c = create_conversation(s, "Long one", None).unwrap();
+        let c = create_conversation(s, "Long one", None, None).unwrap();
         let mut parent = None;
         for i in 0..n {
             let mut m = NewMessage::user(c, parent, &words(w, &format!("m{i}x")));
@@ -1001,7 +1001,7 @@ mod tests {
     #[tokio::test]
     async fn empty_thread_and_thread_without_engine() {
         let r = rig(4096);
-        let c = create_conversation(&r.store, DEFAULT_TITLE, None).unwrap();
+        let c = create_conversation(&r.store, DEFAULT_TITLE, None, None).unwrap();
         let t = get_thread(&r.store, None, c, None).await.unwrap();
         assert!(t.messages.is_empty());
         assert_eq!(t.leaf_id, None);
@@ -1507,7 +1507,7 @@ mod tests {
         switch(&r, c, "Creative").unwrap();
         assert_eq!(leaf_of(&r, c), after);
         // A page with nothing in it takes the preset with no marker.
-        let empty = create_conversation(&r.store, DEFAULT_TITLE, None).unwrap();
+        let empty = create_conversation(&r.store, DEFAULT_TITLE, None, None).unwrap();
         switch(&r, empty, "Precise").unwrap();
         assert_eq!(
             r.count("SELECT count(*) FROM messages WHERE marker IS NOT NULL"),
@@ -1605,7 +1605,7 @@ mod tests {
 
         // With no reply above the note there is nothing to write again, and
         // that is said plainly.
-        let c2 = create_conversation(&r.store, DEFAULT_TITLE, None).unwrap();
+        let c2 = create_conversation(&r.store, DEFAULT_TITLE, None, None).unwrap();
         let u2 = insert_message(&r.store, NewMessage::user(c2, None, "unanswered")).unwrap();
         set_active_leaf(&r.store, c2, u2).unwrap();
         let m2 = insert_switch_marker(

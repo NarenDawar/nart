@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn saved_files_come_back_in_order_and_follow_their_message() {
         let (_d, _k, store) = fresh();
-        let c = create_conversation(&store, "T", None).unwrap();
+        let c = create_conversation(&store, "T", None, None).unwrap();
         let files = [
             NewAttachment {
                 filename: "a.txt".into(),

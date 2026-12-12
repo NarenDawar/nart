@@ -633,7 +633,7 @@ async fn prepare(
         None => {
             // A new page uses the default model.
             let model = crate::library::default_installed_id(store, &crate::catalog::load());
-            let c = conversations::create_conversation(store, DEFAULT_TITLE, model)?;
+            let c = conversations::create_conversation(store, DEFAULT_TITLE, model, None)?;
             guard = Some(streams.reserve(c)?);
             // Taken again now that the page holds its slot, so the engine
             // counts as in use by it.

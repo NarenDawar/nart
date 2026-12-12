@@ -42,7 +42,7 @@ pub fn keep_chatting(store: &Store, id: CompareId, side: Side) -> Result<Convers
     }
     let preset = presets::default_preset(store)?;
     let title = titles::fallback(&session.prompt);
-    let page = conversations::create_conversation(store, &title, Some(model))?;
+    let page = conversations::create_conversation(store, &title, Some(model), None)?;
     let filled = (|| -> Result<()> {
         conversations::set_engine_choice(
             store,

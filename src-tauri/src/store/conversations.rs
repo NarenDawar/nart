@@ -760,13 +760,13 @@ mod tests {
     #[test]
     fn search_finds_message_text() {
         let (_d, _k, s) = fresh();
-        let a = create_conversation(&s, "Bread", None).unwrap();
+        let a = create_conversation(&s, "Bread", None, None).unwrap();
         insert_message(
             &s,
             NewMessage::user(a, None, "how do I feed my sourdough starter"),
         )
         .unwrap();
-        let b = create_conversation(&s, "Other", None).unwrap();
+        let b = create_conversation(&s, "Other", None, None).unwrap();
         insert_message(&s, NewMessage::user(b, None, "tell me about rust")).unwrap();
         let found = list_conversations(&s, Some("sourdough")).unwrap();
         assert_eq!(found.len(), 1);
@@ -782,7 +782,7 @@ mod tests {
     #[test]
     fn a_reply_keeps_its_thinking_and_how_long_it_took() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let m = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
         let fresh_msg = get_message(&s, m).unwrap();
         assert_eq!(fresh_msg.reasoning, None);
@@ -806,7 +806,7 @@ mod tests {
     #[test]
     fn edited_message_text_is_searchable_and_old_text_is_not() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let m = insert_message(&s, NewMessage::user(c, None, "alpha")).unwrap();
         update_message_content(&s, m, "bravo", MessageStatus::Complete).unwrap();
         assert!(list_conversations(&s, Some("alpha")).unwrap().is_empty());
@@ -816,7 +816,7 @@ mod tests {
     #[test]
     fn delete_conversation_removes_messages_and_fts_rows() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "gone", None).unwrap();
+        let c = create_conversation(&s, "gone", None, None).unwrap();
         let m1 = insert_message(&s, NewMessage::user(c, None, "one")).unwrap();
         let m2 = insert_message(&s, NewMessage::user(c, Some(m1), "two")).unwrap();
         insert_condensation(
@@ -830,7 +830,7 @@ mod tests {
             },
         )
         .unwrap();
-        let keep = create_conversation(&s, "keep", None).unwrap();
+        let keep = create_conversation(&s, "keep", None, None).unwrap();
         insert_message(&s, NewMessage::user(keep, None, "stay")).unwrap();
 
         delete_conversation(&s, c).unwrap();
@@ -843,7 +843,7 @@ mod tests {
     #[test]
     fn branches_children_and_active_leaf() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", Some(7)).unwrap();
+        let c = create_conversation(&s, "t", Some(7), None).unwrap();
         let root = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
         let mut a = NewMessage::user(c, Some(root), "a1");
         a.role = Role::Assistant;
@@ -866,8 +866,8 @@ mod tests {
     #[test]
     fn set_active_leaf_rejects_message_from_another_conversation() {
         let (_d, _k, s) = fresh();
-        let a = create_conversation(&s, "a", None).unwrap();
-        let b = create_conversation(&s, "b", None).unwrap();
+        let a = create_conversation(&s, "a", None, None).unwrap();
+        let b = create_conversation(&s, "b", None, None).unwrap();
         let ma = insert_message(&s, NewMessage::user(a, None, "x")).unwrap();
         let mb = insert_message(&s, NewMessage::user(b, None, "y")).unwrap();
         assert!(matches!(set_active_leaf(&s, a, mb), Err(AppError::Data(_))));
@@ -886,7 +886,7 @@ mod tests {
     #[test]
     fn content_update_bumps_conversation_updated_at() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let m = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
         s.conn()
             .execute("UPDATE conversations SET updated_at = 1", [])
@@ -902,7 +902,7 @@ mod tests {
     #[test]
     fn insert_exchange_adds_both_and_sets_leaf() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let mut a = NewMessage::user(c, None, "");
         a.role = Role::Assistant;
         a.status = MessageStatus::Streaming;
@@ -922,7 +922,7 @@ mod tests {
     #[test]
     fn root_messages_lists_parentless_only() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let r1 = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
         insert_message(&s, NewMessage::user(c, Some(r1), "a")).unwrap();
         let r2 = insert_message(&s, NewMessage::user(c, None, "q edited")).unwrap();
@@ -933,7 +933,7 @@ mod tests {
     #[test]
     fn rename_and_condensations_round_trip() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "old", None).unwrap();
+        let c = create_conversation(&s, "old", None, None).unwrap();
         rename_conversation(&s, c, "new").unwrap();
         assert_eq!(list_conversations(&s, None).unwrap()[0].title, "new");
         assert!(matches!(

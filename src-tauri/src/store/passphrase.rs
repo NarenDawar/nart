@@ -332,7 +332,7 @@ mod tests {
     /// A notebook with one page in it, so a relaunch can prove nothing was lost.
     fn notebook() -> (tempfile::TempDir, MemoryKeySource, Store) {
         let (d, k, s) = crate::store::testutil::fresh();
-        conversations::create_conversation(&s, "Kept page", None).unwrap();
+        conversations::create_conversation(&s, "Kept page", None, None).unwrap();
         (d, k, s)
     }
 

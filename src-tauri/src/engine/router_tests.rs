@@ -177,7 +177,7 @@ fn rig() -> Rig {
 
 impl Rig {
     fn page(&self, model: i64) -> ConversationId {
-        create_conversation(&self.store, "p", Some(model)).unwrap()
+        create_conversation(&self.store, "p", Some(model), None).unwrap()
     }
     fn name(&self, model: i64) -> String {
         library::model_name(&self.catalog, &models::get(&self.store, model).unwrap())
@@ -471,7 +471,7 @@ async fn new_page_uses_default_model() {
     assert_eq!(r.launcher.models(), vec![r.x, r.y]);
 
     // A page from before pages remembered their model follows the default.
-    let old = create_conversation(&r.store, "old", None).unwrap();
+    let old = create_conversation(&r.store, "old", None, None).unwrap();
     let v = page_model(&r.store, &r.catalog, &r.router, old).unwrap();
     assert_eq!((v.model_id, v.available), (None, true));
     assert_eq!(v.name, r.name(r.y));

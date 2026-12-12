@@ -296,7 +296,7 @@ mod tests {
         let k = MemoryKeySource::default();
         {
             let s = open(d.path(), &k);
-            let c = create_conversation(&s, "secret title", None).unwrap();
+            let c = create_conversation(&s, "secret title", None, None).unwrap();
             insert_message(&s, NewMessage::user(c, None, "secret text")).unwrap();
         }
         let bytes = std::fs::read(d.path().join(DB_FILE)).unwrap();
@@ -347,7 +347,7 @@ mod tests {
         let k = MemoryKeySource::default();
         {
             let s = open(d.path(), &k);
-            create_conversation(&s, "kept", None).unwrap();
+            create_conversation(&s, "kept", None, None).unwrap();
         }
         let s = open(d.path(), &k);
         assert_eq!(list_conversations(&s, None).unwrap().len(), 1);
@@ -366,9 +366,9 @@ mod tests {
     #[test]
     fn vacuum_leaves_no_free_pages_and_keeps_the_data() {
         let (_d, _k, s) = fresh();
-        let keep = create_conversation(&s, "keep", None).unwrap();
+        let keep = create_conversation(&s, "keep", None, None).unwrap();
         insert_message(&s, NewMessage::user(keep, None, "kept")).unwrap();
-        let gone = create_conversation(&s, "gone", None).unwrap();
+        let gone = create_conversation(&s, "gone", None, None).unwrap();
         let big = "x".repeat(200_000);
         insert_message(&s, NewMessage::user(gone, None, &big)).unwrap();
         delete_conversation(&s, gone).unwrap();
@@ -390,7 +390,7 @@ mod tests {
         let id;
         {
             let s = open(d.path(), &k);
-            let c = create_conversation(&s, "t", None).unwrap();
+            let c = create_conversation(&s, "t", None, None).unwrap();
             let u = insert_message(&s, NewMessage::user(c, None, "hi")).unwrap();
             id = insert_message(
                 &s,
@@ -417,7 +417,7 @@ mod tests {
         let d = tempdir().unwrap();
         let k = MemoryKeySource::default();
         let s = open(d.path(), &k);
-        let c = create_conversation(&s, "secret title", None).unwrap();
+        let c = create_conversation(&s, "secret title", None, None).unwrap();
         insert_message(&s, NewMessage::user(c, None, "secret text")).unwrap();
         let old_key = k.load().unwrap().unwrap();
 
@@ -425,7 +425,7 @@ mod tests {
 
         // The same handle works and is empty.
         assert!(list_conversations(&s, None).unwrap().is_empty());
-        create_conversation(&s, "after", None).unwrap();
+        create_conversation(&s, "after", None, None).unwrap();
         // A different key now guards a different file.
         assert_ne!(k.load().unwrap().unwrap(), old_key);
         drop(s);
@@ -440,7 +440,7 @@ mod tests {
         let d = tempdir().unwrap();
         let k = MemoryKeySource::default();
         let s = open(d.path(), &k);
-        let c = create_conversation(&s, "keep me", None).unwrap();
+        let c = create_conversation(&s, "keep me", None, None).unwrap();
         insert_message(&s, NewMessage::user(c, None, "still here")).unwrap();
         let key = k.load().unwrap().unwrap();
 
@@ -455,7 +455,7 @@ mod tests {
         // Same handle, same data, same key.
         assert_eq!(list_conversations(&s, None).unwrap().len(), 1);
         assert_eq!(k.load().unwrap().unwrap(), key);
-        create_conversation(&s, "and writable", None).unwrap();
+        create_conversation(&s, "and writable", None, None).unwrap();
     }
 
     #[test]
@@ -463,7 +463,7 @@ mod tests {
         let d = tempdir().unwrap();
         let k = MemoryKeySource::default();
         let s = open(d.path(), &k);
-        create_conversation(&s, "x", None).unwrap();
+        create_conversation(&s, "x", None, None).unwrap();
         // The file goes, then removing the key fails.
         let err = s
             .reset_using(d.path(), &k, |dir, _| {
@@ -729,7 +729,7 @@ mod tests {
     #[test]
     fn deleting_remote_engine_nulls_page_reference() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         s.conn()
             .execute(
                 "INSERT INTO remote_engines (id, label, url, secret, created_at) VALUES (1, 'Home', 'https://x.test', 'abc', 1)",
@@ -763,7 +763,7 @@ mod tests {
     #[test]
     fn model_kind_only_accepts_local_or_remote() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let r = s.conn().execute(
             "UPDATE conversations SET model_kind = 'cloud' WHERE id = ?1",
             [c.0],
@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn marker_rows_stay_out_of_search() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let (_, a) = exchange(&s, c);
         let k = insert_switch_marker(&s, c, &a_marker()).unwrap().unwrap();
         assert_eq!(get_message(&s, k).unwrap().parent_id, Some(a));
@@ -815,7 +815,7 @@ mod tests {
     #[test]
     fn no_marker_on_an_empty_page() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         assert_eq!(insert_switch_marker(&s, c, &a_marker()).unwrap(), None);
         assert!(matches!(
             insert_switch_marker(&s, ConversationId(99), &a_marker()),
@@ -826,7 +826,7 @@ mod tests {
     #[test]
     fn marker_json_has_the_documented_shape() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         exchange(&s, c);
         let k = insert_switch_marker(&s, c, &a_marker()).unwrap().unwrap();
         let row = get_message(&s, k).unwrap();

@@ -105,7 +105,7 @@ mod tests {
     }
 
     fn chain(s: &Store) -> (ConversationId, [MessageId; 4]) {
-        let c = conversations::create_conversation(s, "t", None).unwrap();
+        let c = conversations::create_conversation(s, "t", None, None).unwrap();
         let u1 = add(s, c, None, Role::User);
         let a1 = add(s, c, Some(u1), Role::Assistant);
         let u2 = add(s, c, Some(a1), Role::User);
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn deep_conversation_is_fine() {
         let (_d, _k, s) = fresh();
-        let c = conversations::create_conversation(&s, "deep", None).unwrap();
+        let c = conversations::create_conversation(&s, "deep", None, None).unwrap();
         let mut parent = None;
         let mut first = None;
         let mut last = None;

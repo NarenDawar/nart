@@ -437,7 +437,7 @@ mod tests {
     }
 
     fn page(s: &Store) -> Page {
-        let c = create_conversation(s, "Weekend plans", None).unwrap();
+        let c = create_conversation(s, "Weekend plans", None, None).unwrap();
         let (u1, _) = insert_exchange_with(
             s,
             Some(NewMessage::user(c, None, "Where should I go?")),
@@ -516,7 +516,7 @@ mod tests {
     #[test]
     fn markdown_notes_unfinished_replies_and_empty_pages() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "Empty\none", None).unwrap();
+        let c = create_conversation(&s, "Empty\none", None, None).unwrap();
         let md = export_markdown(&s, c).unwrap();
         assert_eq!(md, "# Empty one\n\nThis page is empty.\n");
 
@@ -534,7 +534,7 @@ mod tests {
     #[test]
     fn thinking_is_exported_as_a_quote_above_the_answer() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "Think", None).unwrap();
+        let c = create_conversation(&s, "Think", None, None).unwrap();
         let u = msg(&s, c, None, Role::User, "q");
         let a = msg(&s, c, Some(u), Role::Assistant, "the answer");
         set_active_leaf(&s, c, a).unwrap();
@@ -777,8 +777,8 @@ mod tests {
     fn write_all_makes_a_new_folder_with_one_file_per_page() {
         let (d, _k, s) = fresh();
         let p = page(&s);
-        let other = create_conversation(&s, "Same: title?", None).unwrap();
-        let same = create_conversation(&s, "Same: title?", None).unwrap();
+        let other = create_conversation(&s, "Same: title?", None, None).unwrap();
+        let same = create_conversation(&s, "Same: title?", None, None).unwrap();
         let out = tempfile::tempdir().unwrap();
 
         let r = write_all(&s, ExportFormat::Json, out.path()).unwrap();
@@ -819,7 +819,7 @@ mod tests {
             Side, SideStatus, Verdict, cast_vote, create_session, set_side,
         };
         let (_d, _k, s) = fresh();
-        create_conversation(&s, "A page", None).unwrap();
+        create_conversation(&s, "A page", None, None).unwrap();
         let out = tempfile::tempdir().unwrap();
         let names = |folder: &str| -> Vec<String> {
             let mut v: Vec<String> = std::fs::read_dir(folder)

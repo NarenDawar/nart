@@ -514,7 +514,7 @@ mod tests {
     #[tokio::test]
     async fn condense_keeps_system_prompt_and_recent_turns() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
         e.push_reply("short notes");
@@ -535,7 +535,7 @@ mod tests {
     #[tokio::test]
     async fn a_marker_at_the_boundary_is_never_the_condensation_anchor() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         // u a u a u a u a, marker, u a u a: the range to condense ends at the marker.
         let mut ids = chat(&s, c, 8, 60);
         conversations::set_active_leaf(&s, c, ids[7]).unwrap();
@@ -575,7 +575,7 @@ mod tests {
     #[tokio::test]
     async fn summary_request_uses_the_fixed_prompt_and_settings() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
         e.push_reply("notes");
@@ -603,7 +603,7 @@ mod tests {
     #[tokio::test]
     async fn condense_brings_usage_under_target() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
         e.push_reply("short notes");
@@ -621,7 +621,7 @@ mod tests {
     #[tokio::test]
     async fn condense_takes_no_more_than_the_target_needs() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 16, 30);
         let e = FakeEngine::new(1000);
         e.push_reply("short notes");
@@ -633,7 +633,7 @@ mod tests {
     #[tokio::test]
     async fn condense_keeps_originals_in_db() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
         condense(&s, &e, c, ids[11], "sys", 0).await.unwrap();
@@ -646,7 +646,7 @@ mod tests {
     #[tokio::test]
     async fn condense_is_atomic() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
         e.push_script(vec![
@@ -667,7 +667,7 @@ mod tests {
     #[tokio::test]
     async fn blank_summary_is_an_error_and_writes_nothing() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
         e.push_script(vec![
@@ -685,7 +685,7 @@ mod tests {
     #[tokio::test]
     async fn condense_with_too_few_messages_errors_plainly() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, KEEP_RECENT, 20);
         let e = FakeEngine::new(1000);
         let err = condense(&s, &e, c, ids[KEEP_RECENT - 1], "sys", 0)
@@ -701,7 +701,7 @@ mod tests {
     #[tokio::test]
     async fn summary_request_is_capped_to_fit_the_context() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 14, 30);
         let e = FakeEngine::new(544);
         e.push_reply("notes");
@@ -717,7 +717,7 @@ mod tests {
     #[tokio::test]
     async fn condense_fails_when_even_the_smallest_range_cannot_fit() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 8, 30);
         let e = FakeEngine::new(450);
         let err = condense(&s, &e, c, ids[7], "sys", 0).await.unwrap_err();
@@ -731,7 +731,7 @@ mod tests {
     #[tokio::test]
     async fn chained_condense_carries_the_earlier_summary_forward() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 60);
         let e = FakeEngine::new(1000);
         e.push_reply("FIRSTSUM remembers alpha");
@@ -774,7 +774,7 @@ mod tests {
     #[tokio::test]
     async fn pending_input_raises_how_much_is_condensed() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 16, 30);
         let e = FakeEngine::new(1000);
         e.push_reply("short notes");
@@ -787,7 +787,7 @@ mod tests {
     #[tokio::test]
     async fn range_ends_on_an_assistant_message() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 17, 30);
         let e = FakeEngine::new(1000);
         let cond = condense(&s, &e, c, ids[16], "sys", 0).await.unwrap();
@@ -798,7 +798,7 @@ mod tests {
     #[tokio::test]
     async fn rounding_is_skipped_when_no_user_boundary_exists() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let mut ids: Vec<MessageId> = Vec::new();
         for i in 0..8 {
             let mut m = NewMessage::user(c, ids.last().copied(), &words(30, &format!("a{i}w")));
@@ -813,7 +813,7 @@ mod tests {
     #[tokio::test]
     async fn keep_recent_counts_sendable_messages_not_rows() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 60);
         for i in [9, 10, 11] {
             conversations::update_message_content(
@@ -858,7 +858,7 @@ mod tests {
     #[tokio::test]
     async fn the_summary_sees_file_text_when_the_request_fits() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 20);
         attach_row(&s, ids[0], "a.txt", &words(50, "filew"));
         let e = FakeEngine::new(1000);
@@ -876,7 +876,7 @@ mod tests {
     #[tokio::test]
     async fn the_summary_falls_back_to_file_names_when_text_does_not_fit() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 20);
         attach_row(&s, ids[0], "a.txt", &words(700, "filew"));
         let e = FakeEngine::new(1000);
@@ -893,7 +893,7 @@ mod tests {
     #[tokio::test]
     async fn a_range_without_files_is_never_reported_as_trimmed() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let ids = chat(&s, c, 12, 60);
         // the only file sits in the part that is kept
         attach_row(&s, ids[10], "late.txt", &words(900, "z"));

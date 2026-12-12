@@ -651,7 +651,7 @@ mod tests {
         // Keeping the models: the pages and the key go, the model files stay
         // and are registered again.
         let r = rig();
-        let c = create_conversation(&r.store, "secret title", None).unwrap();
+        let c = create_conversation(&r.store, "secret title", None, None).unwrap();
         insert_message(&r.store, NewMessage::user(c, None, "secret text")).unwrap();
         let old_key = r.keys.load().unwrap().unwrap();
         let file = r.model_file();
@@ -670,7 +670,7 @@ mod tests {
 
         // Deleting the models too: nothing is left of them.
         let r = rig();
-        create_conversation(&r.store, "x", None).unwrap();
+        create_conversation(&r.store, "x", None, None).unwrap();
         r.model_file();
         delete_all(r.target(), true, &r.streams.begin_delete().unwrap(), || {})
             .await
@@ -683,7 +683,7 @@ mod tests {
                 .is_empty()
         );
         // The store still works afterwards: a new page can be made.
-        create_conversation(&r.store, "fresh", None).unwrap();
+        create_conversation(&r.store, "fresh", None, None).unwrap();
     }
 
     #[tokio::test]
@@ -801,7 +801,7 @@ mod tests {
     #[tokio::test]
     async fn delete_all_stops_a_running_comparison_before_wiping() {
         let r = rig();
-        create_conversation(&r.store, "x", None).unwrap();
+        create_conversation(&r.store, "x", None, None).unwrap();
         // A comparison is writing: it ends (and frees its slot) a moment
         // after it is told to stop, as a reply does.
         let guard = r.streams.reserve(service::COMPARE_SLOT).unwrap();
@@ -832,7 +832,7 @@ mod tests {
     #[tokio::test]
     async fn delete_all_deletes_nothing_when_a_comparison_will_not_stop() {
         let r = rig();
-        create_conversation(&r.store, "keep me", None).unwrap();
+        create_conversation(&r.store, "keep me", None, None).unwrap();
         let _hold = r.streams.reserve(service::COMPARE_SLOT).unwrap();
         let err = delete_all_within(
             r.target(),
@@ -851,7 +851,7 @@ mod tests {
     #[tokio::test]
     async fn delete_all_deletes_nothing_when_a_reply_will_not_stop() {
         let r = rig();
-        let c = create_conversation(&r.store, "keep me", None).unwrap();
+        let c = create_conversation(&r.store, "keep me", None, None).unwrap();
         let old_key = r.keys.load().unwrap().unwrap();
         // A reply that never lets go of its slot.
         let _hold = r.streams.reserve(c).unwrap();
@@ -898,7 +898,7 @@ mod tests {
     #[tokio::test]
     async fn a_locked_database_file_deletes_nothing_and_says_so() {
         let r = rig();
-        let c = create_conversation(&r.store, "keep me", None).unwrap();
+        let c = create_conversation(&r.store, "keep me", None, None).unwrap();
         insert_message(&r.store, NewMessage::user(c, None, "still here")).unwrap();
         let key = r.keys.load().unwrap().unwrap();
 
@@ -909,13 +909,13 @@ mod tests {
         // The old notebook is open again: same data, same key, still writable.
         assert_eq!(list_conversations(&r.store, None).unwrap().len(), 1);
         assert_eq!(r.keys.load().unwrap().unwrap(), key);
-        create_conversation(&r.store, "writable", None).unwrap();
+        create_conversation(&r.store, "writable", None, None).unwrap();
     }
 
     #[tokio::test]
     async fn a_delete_that_cannot_start_a_new_notebook_says_to_restart() {
         let r = rig();
-        create_conversation(&r.store, "x", None).unwrap();
+        create_conversation(&r.store, "x", None, None).unwrap();
         let steps = Steps {
             wipe: |dir, _| {
                 std::fs::remove_file(dir.join(crate::store::DB_FILE)).unwrap();
@@ -932,7 +932,7 @@ mod tests {
     #[tokio::test]
     async fn models_that_cannot_be_removed_are_a_notice_on_a_finished_delete() {
         let r = rig();
-        create_conversation(&r.store, "x", None).unwrap();
+        create_conversation(&r.store, "x", None, None).unwrap();
         r.model_file();
         let steps = Steps {
             remove_models: |_| Err(std::io::Error::other("Access is denied. (os error 5)")),
@@ -949,7 +949,7 @@ mod tests {
     #[tokio::test]
     async fn kept_models_that_cannot_be_listed_are_a_notice_too() {
         let r = rig();
-        create_conversation(&r.store, "x", None).unwrap();
+        create_conversation(&r.store, "x", None, None).unwrap();
         let steps = Steps {
             reregister: |_, _, _| Err(AppError::Io("disk error".into())),
             ..Steps::REAL
@@ -975,7 +975,7 @@ mod tests {
         let (_d, _k, store) = crate::store::testutil::fresh();
         let streams = Arc::new(ActiveStreams::default());
         let engine = FakeEngine::new(4096);
-        let existing = create_conversation(&store, "page", None).unwrap();
+        let existing = create_conversation(&store, "page", None, None).unwrap();
         let guard = streams.begin_delete().unwrap();
         // A new page (no slot to claim yet) and an existing one are both refused.
         for conversation in [None, Some(existing)] {
