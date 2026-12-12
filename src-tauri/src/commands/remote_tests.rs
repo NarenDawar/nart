@@ -155,7 +155,7 @@ async fn secret_never_leaves_rust() {
     seen.push(json_of(&status(&store, &router).unwrap()));
 
     // Pages, their models, switches and exports.
-    let c = create_conversation(&store, "Page", None).unwrap();
+    let c = create_conversation(&store, "Page", None, None).unwrap();
     insert_message(&store, NewMessage::user(c, None, "hello")).unwrap();
     let pm = set_page_model(
         &store,

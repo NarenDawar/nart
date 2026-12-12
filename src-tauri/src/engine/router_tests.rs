@@ -177,7 +177,7 @@ fn rig() -> Rig {
 
 impl Rig {
     fn page(&self, model: i64) -> ConversationId {
-        create_conversation(&self.store, "p", Some(model)).unwrap()
+        create_conversation(&self.store, "p", Some(model), None).unwrap()
     }
     fn name(&self, model: i64) -> String {
         library::model_name(&self.catalog, &models::get(&self.store, model).unwrap())
@@ -207,6 +207,7 @@ impl Rig {
             text,
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -272,7 +273,8 @@ async fn page_with_missing_model_offers_choice() {
             parent,
             "more",
             &[],
-            false
+            false,
+            None
         )
         .await
         .is_err()
@@ -389,7 +391,8 @@ async fn switch_refused_while_other_page_streams() {
             None,
             "hi",
             &[],
-            false
+            false,
+            None
         )
         .await
         .is_err()
@@ -471,7 +474,7 @@ async fn new_page_uses_default_model() {
     assert_eq!(r.launcher.models(), vec![r.x, r.y]);
 
     // A page from before pages remembered their model follows the default.
-    let old = create_conversation(&r.store, "old", None).unwrap();
+    let old = create_conversation(&r.store, "old", None, None).unwrap();
     let v = page_model(&r.store, &r.catalog, &r.router, old).unwrap();
     assert_eq!((v.model_id, v.available), (None, true));
     assert_eq!(v.name, r.name(r.y));
@@ -550,6 +553,7 @@ async fn marker_added_on_model_switch() {
         "next",
         &[],
         false,
+        None,
     )
     .await
     .unwrap();
@@ -927,7 +931,8 @@ async fn a_page_never_unloads_the_model_a_comparison_is_writing_with() {
             None,
             "hi",
             &[],
-            false
+            false,
+            None
         )
         .await
         .is_err()
@@ -1214,6 +1219,7 @@ mod remote {
                 text,
                 &[],
                 false,
+                None,
             )
             .await
             .unwrap();
@@ -1445,6 +1451,7 @@ mod remote {
             "more",
             &[],
             false,
+            None,
         )
         .await
         .err()

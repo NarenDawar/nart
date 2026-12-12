@@ -16,6 +16,7 @@ function summary(overrides: Partial<ConversationSummary> = {}): ConversationSumm
     modelId: null,
     activeLeafId: null,
     pinned: false,
+    projectId: null,
     ...overrides,
   };
 }

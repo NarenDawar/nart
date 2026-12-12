@@ -1450,7 +1450,7 @@ mod tests {
         let keys = MemoryKeySource::default();
         {
             let s = open(d.path(), &keys);
-            crate::store::conversations::create_conversation(&s, "old page", None).unwrap();
+            crate::store::conversations::create_conversation(&s, "old page", None, None).unwrap();
         }
         keys.delete().unwrap();
         assert!(matches!(

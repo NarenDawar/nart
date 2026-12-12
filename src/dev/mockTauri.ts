@@ -63,6 +63,7 @@ function page(id: number, title: string, updatedAt: number): ConversationSummary
     modelId: null,
     activeLeafId: null,
     pinned: false,
+    projectId: null,
   };
 }
 

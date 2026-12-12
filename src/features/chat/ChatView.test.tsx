@@ -234,7 +234,7 @@ test("streaming tokens append to the last assistant message", async () => {
     ]),
   );
   await user.type(screen.getByRole("textbox", { name: "Message" }), "Any towns?{Enter}");
-  expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "Any towns?", [], false);
+  expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "Any towns?", [], false, null);
   expect(screen.getByText("Any towns?")).toBeInTheDocument();
 
   emit({ assistantMessageId: 4, kind: "token", text: " towns" });
@@ -598,7 +598,7 @@ test("send waits while a file is being read and the chip says so", async () => {
   expect(await screen.findByText("800 tokens")).toBeInTheDocument();
   expect(screen.queryByText(/Reading/)).not.toBeInTheDocument();
   await user.keyboard("{Enter}");
-  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "Summarize", [9], false);
+  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "Summarize", [9], false, null);
 });
 
 test("a picked file shows its tokens, is sent by id and then clears", async () => {
@@ -628,7 +628,7 @@ test("a picked file shows its tokens, is sent by id and then clears", async () =
   };
   vi.mocked(commands.getThread).mockResolvedValue(saved);
   await user.type(screen.getByRole("textbox", { name: "Message" }), "What is due?{Enter}");
-  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "What is due?", [7], false);
+  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "What is due?", [7], false, null);
   // The row empties and the sent message names its file.
   await waitFor(() => {
     expect(screen.queryByLabelText("Files for this message")).not.toBeInTheDocument();
@@ -783,7 +783,7 @@ test("Think applies to the next message only", async () => {
 
   await user.type(screen.getByRole("textbox", { name: "Message" }), "hard question{Enter}");
   await waitFor(() => {
-    expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "hard question", [], true);
+    expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "hard question", [], true, null);
   });
   expect(screen.getByRole("button", { name: "Think" })).toHaveAttribute("aria-pressed", "false");
 
@@ -792,7 +792,7 @@ test("Think applies to the next message only", async () => {
 
   await user.type(screen.getByRole("textbox", { name: "Message" }), "next{Enter}");
   await waitFor(() => {
-    expect(commands.sendMessage).toHaveBeenLastCalledWith(1, 2, "next", [], false);
+    expect(commands.sendMessage).toHaveBeenLastCalledWith(1, 2, "next", [], false, null);
   });
 });
 

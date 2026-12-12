@@ -131,7 +131,7 @@ mod tests {
     use std::sync::Arc;
 
     fn page(s: &Store, title: &str, text: &str) -> ConversationId {
-        let c = create_conversation(s, title, None).unwrap();
+        let c = create_conversation(s, title, None, None).unwrap();
         insert_message(s, NewMessage::user(c, None, text)).unwrap();
         c
     }

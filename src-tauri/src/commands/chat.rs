@@ -15,6 +15,7 @@ use crate::chat::service::{self, ChatStream, PreparedReply, SendResult, Thread};
 use crate::error::AppError;
 use crate::store::Store;
 use crate::store::conversations::{ConversationId, MessageId};
+use crate::store::projects::ProjectId;
 use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
@@ -38,6 +39,7 @@ fn spawn_reply(app: AppHandle, store: Arc<Store>, p: PreparedReply) {
 /// An unknown or already used id is refused before anything is saved.
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub async fn send_message(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -46,6 +48,7 @@ pub async fn send_message(
     text: String,
     attachment_ids: Vec<i64>,
     think: bool,
+    project_id: Option<ProjectId>,
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
     let engines = state.page_engines(store.clone());
@@ -62,6 +65,7 @@ pub async fn send_message(
                 text,
                 &files,
                 think,
+                project_id,
             )
             .await
         }
@@ -294,6 +298,7 @@ mod tests {
                 text,
                 &[],
                 false,
+                None,
             )
             .await?;
             let r = p.result;
@@ -316,6 +321,7 @@ mod tests {
                 text,
                 &[],
                 true,
+                None,
             )
             .await?;
             let r = p.result;
@@ -440,6 +446,7 @@ mod tests {
             "go",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -622,7 +629,7 @@ mod tests {
 
     /// A conversation of `n` alternating messages of `w` words, active leaf set.
     fn long_chat(s: &Store, n: usize, w: usize) -> (ConversationId, MessageId) {
-        let c = create_conversation(s, "Long one", None).unwrap();
+        let c = create_conversation(s, "Long one", None, None).unwrap();
         let mut parent = None;
         for i in 0..n {
             let mut m = NewMessage::user(c, parent, &words(w, &format!("m{i}x")));
@@ -714,6 +721,7 @@ mod tests {
                 "go on please",
                 &[],
                 false,
+                None,
             )
             .await
             .unwrap_or_else(|e| panic!("turn {turn} refused: {e}"));
@@ -914,6 +922,7 @@ mod tests {
             "next",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -927,6 +936,7 @@ mod tests {
             "again",
             &[],
             false,
+            None,
         )
         .await;
         assert!(matches!(busy, Err(AppError::Busy)));
@@ -955,6 +965,7 @@ mod tests {
             "go",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -1001,7 +1012,7 @@ mod tests {
     #[tokio::test]
     async fn empty_thread_and_thread_without_engine() {
         let r = rig(4096);
-        let c = create_conversation(&r.store, DEFAULT_TITLE, None).unwrap();
+        let c = create_conversation(&r.store, DEFAULT_TITLE, None, None).unwrap();
         let t = get_thread(&r.store, None, c, None).await.unwrap();
         assert!(t.messages.is_empty());
         assert_eq!(t.leaf_id, None);
@@ -1099,6 +1110,7 @@ mod tests {
                 text,
                 files,
                 false,
+                None,
             )
             .await?;
             let r = p.result;
@@ -1507,7 +1519,7 @@ mod tests {
         switch(&r, c, "Creative").unwrap();
         assert_eq!(leaf_of(&r, c), after);
         // A page with nothing in it takes the preset with no marker.
-        let empty = create_conversation(&r.store, DEFAULT_TITLE, None).unwrap();
+        let empty = create_conversation(&r.store, DEFAULT_TITLE, None, None).unwrap();
         switch(&r, empty, "Precise").unwrap();
         assert_eq!(
             r.count("SELECT count(*) FROM messages WHERE marker IS NOT NULL"),
@@ -1535,6 +1547,7 @@ mod tests {
             "more",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -1605,7 +1618,7 @@ mod tests {
 
         // With no reply above the note there is nothing to write again, and
         // that is said plainly.
-        let c2 = create_conversation(&r.store, DEFAULT_TITLE, None).unwrap();
+        let c2 = create_conversation(&r.store, DEFAULT_TITLE, None, None).unwrap();
         let u2 = insert_message(&r.store, NewMessage::user(c2, None, "unanswered")).unwrap();
         set_active_leaf(&r.store, c2, u2).unwrap();
         let m2 = insert_switch_marker(
@@ -1720,9 +1733,19 @@ mod tests {
             .collect();
         r.engine.push_script(script);
         r.engine.set_delay(Some(Duration::from_millis(10)));
-        let p = send_message(&r.store, &r.engine, &r.streams, None, None, "go", &[], true)
-            .await
-            .unwrap();
+        let p = send_message(
+            &r.store,
+            &r.engine,
+            &r.streams,
+            None,
+            None,
+            "go",
+            &[],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
         let res = p.result;
         let stopper = async {
             loop {

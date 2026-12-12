@@ -11,6 +11,7 @@ pub mod library;
 pub mod passphrase;
 pub mod presets;
 pub mod privacy;
+pub mod projects;
 pub mod remote;
 pub mod settings;
 pub mod updates;

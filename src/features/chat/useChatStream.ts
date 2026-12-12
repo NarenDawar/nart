@@ -559,6 +559,7 @@ export function useChatStream(
           text,
           files.map((f) => f.id),
           think,
+          null,
         ),
       );
     },

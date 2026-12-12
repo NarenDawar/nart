@@ -518,12 +518,12 @@ mod tests {
     fn a_preset_that_pages_use_cannot_be_deleted() {
         let (_d, _k, s) = fresh();
         let mine = save(&s, &input("Mine")).unwrap();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let streams = std::sync::Arc::new(ActiveStreams::default());
         apply_page_preset(&s, &streams, c, mine.id).unwrap();
         let msg = plain(delete(&s, mine.id).unwrap_err());
         assert!(msg.starts_with("One page uses this preset."), "{msg}");
-        let c2 = create_conversation(&s, "t2", None).unwrap();
+        let c2 = create_conversation(&s, "t2", None, None).unwrap();
         apply_page_preset(&s, &streams, c2, mine.id).unwrap();
         assert!(plain(delete(&s, mine.id).unwrap_err()).starts_with("2 pages"));
         assert!(get(&s, mine.id).is_ok());
@@ -540,8 +540,8 @@ mod tests {
     fn a_presets_context_wins_and_the_settings_override_is_the_fallback() {
         let (_d, _k, s) = fresh();
         let streams = std::sync::Arc::new(ActiveStreams::default());
-        let c = create_conversation(&s, "t", None).unwrap();
-        let other = create_conversation(&s, "u", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
+        let other = create_conversation(&s, "u", None, None).unwrap();
         // Nothing set anywhere: automatic.
         assert_eq!(context_request(&s, Some(c)), None);
         assert_eq!(context_request(&s, None), None);

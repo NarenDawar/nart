@@ -1,3 +1,4 @@
+use super::projects::ProjectId;
 use super::{Store, now_ms};
 use crate::error::{AppError, Result};
 use rusqlite::{OptionalExtension, Row, params};
@@ -212,6 +213,7 @@ pub struct ConversationSummary {
     pub model_id: Option<i64>,
     pub active_leaf_id: Option<MessageId>,
     pub pinned: bool,
+    pub project_id: Option<ProjectId>,
 }
 
 const MESSAGE_COLS: &str = "id, conversation_id, parent_id, role, content, status, model_id, token_count, created_at, marker, reasoning, thought_ms";
@@ -244,12 +246,13 @@ pub fn create_conversation(
     store: &Store,
     title: &str,
     model_id: Option<i64>,
+    project_id: Option<ProjectId>,
 ) -> Result<ConversationId> {
     let now = now_ms();
     let conn = store.conn();
     conn.execute(
-        "INSERT INTO conversations (title, created_at, updated_at, model_id) VALUES (?1, ?2, ?2, ?3)",
-        params![title, now, model_id],
+        "INSERT INTO conversations (title, created_at, updated_at, model_id, project_id) VALUES (?1, ?2, ?2, ?3, ?4)",
+        params![title, now, model_id, project_id.map(|p| p.0)],
     )?;
     Ok(ConversationId(conn.last_insert_rowid()))
 }
@@ -644,9 +647,10 @@ pub fn list_conversations(store: &Store, search: Option<&str>) -> Result<Vec<Con
             model_id: r.get(4)?,
             active_leaf_id: r.get::<_, Option<i64>>(5)?.map(MessageId),
             pinned: r.get::<_, i64>(6)? != 0,
+            project_id: r.get::<_, Option<i64>>(7)?.map(ProjectId),
         })
     };
-    let cols = "id, title, created_at, updated_at, model_id, active_leaf_id, pinned";
+    let cols = "id, title, created_at, updated_at, model_id, active_leaf_id, pinned, project_id";
     let order = "ORDER BY pinned DESC, updated_at DESC, id DESC";
     let out = match search.and_then(fts_query) {
         None => {
@@ -673,7 +677,7 @@ pub fn list_conversations(store: &Store, search: Option<&str>) -> Result<Vec<Con
 pub fn get_conversation(store: &Store, id: ConversationId) -> Result<ConversationSummary> {
     let conn = store.conn();
     conn.query_row(
-        "SELECT id, title, created_at, updated_at, model_id, active_leaf_id, pinned
+        "SELECT id, title, created_at, updated_at, model_id, active_leaf_id, pinned, project_id
          FROM conversations WHERE id = ?1",
         params![id.0],
         |r| {
@@ -685,11 +689,38 @@ pub fn get_conversation(store: &Store, id: ConversationId) -> Result<Conversatio
                 model_id: r.get(4)?,
                 active_leaf_id: r.get::<_, Option<i64>>(5)?.map(MessageId),
                 pinned: r.get::<_, i64>(6)? != 0,
+                project_id: r.get::<_, Option<i64>>(7)?.map(ProjectId),
             })
         },
     )
     .optional()?
     .ok_or(AppError::NotFound)
+}
+
+/// Put a page in a project, or take it out with `None`.
+pub fn set_project(store: &Store, id: ConversationId, project: Option<ProjectId>) -> Result<()> {
+    let n = store.conn().execute(
+        "UPDATE conversations SET project_id = ?1 WHERE id = ?2",
+        params![project.map(|p| p.0), id.0],
+    )?;
+    if n == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+/// The project a page belongs to, if any.
+pub fn project_of(store: &Store, id: ConversationId) -> Result<Option<ProjectId>> {
+    store
+        .conn()
+        .query_row(
+            "SELECT project_id FROM conversations WHERE id = ?1",
+            params![id.0],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .ok_or(AppError::NotFound)
+        .map(|p| p.map(ProjectId))
 }
 
 pub fn rename_conversation(store: &Store, id: ConversationId, title: &str) -> Result<()> {
@@ -760,13 +791,13 @@ mod tests {
     #[test]
     fn search_finds_message_text() {
         let (_d, _k, s) = fresh();
-        let a = create_conversation(&s, "Bread", None).unwrap();
+        let a = create_conversation(&s, "Bread", None, None).unwrap();
         insert_message(
             &s,
             NewMessage::user(a, None, "how do I feed my sourdough starter"),
         )
         .unwrap();
-        let b = create_conversation(&s, "Other", None).unwrap();
+        let b = create_conversation(&s, "Other", None, None).unwrap();
         insert_message(&s, NewMessage::user(b, None, "tell me about rust")).unwrap();
         let found = list_conversations(&s, Some("sourdough")).unwrap();
         assert_eq!(found.len(), 1);
@@ -782,7 +813,7 @@ mod tests {
     #[test]
     fn a_reply_keeps_its_thinking_and_how_long_it_took() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let m = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
         let fresh_msg = get_message(&s, m).unwrap();
         assert_eq!(fresh_msg.reasoning, None);
@@ -806,7 +837,7 @@ mod tests {
     #[test]
     fn edited_message_text_is_searchable_and_old_text_is_not() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let m = insert_message(&s, NewMessage::user(c, None, "alpha")).unwrap();
         update_message_content(&s, m, "bravo", MessageStatus::Complete).unwrap();
         assert!(list_conversations(&s, Some("alpha")).unwrap().is_empty());
@@ -816,7 +847,7 @@ mod tests {
     #[test]
     fn delete_conversation_removes_messages_and_fts_rows() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "gone", None).unwrap();
+        let c = create_conversation(&s, "gone", None, None).unwrap();
         let m1 = insert_message(&s, NewMessage::user(c, None, "one")).unwrap();
         let m2 = insert_message(&s, NewMessage::user(c, Some(m1), "two")).unwrap();
         insert_condensation(
@@ -830,7 +861,7 @@ mod tests {
             },
         )
         .unwrap();
-        let keep = create_conversation(&s, "keep", None).unwrap();
+        let keep = create_conversation(&s, "keep", None, None).unwrap();
         insert_message(&s, NewMessage::user(keep, None, "stay")).unwrap();
 
         delete_conversation(&s, c).unwrap();
@@ -843,7 +874,7 @@ mod tests {
     #[test]
     fn branches_children_and_active_leaf() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", Some(7)).unwrap();
+        let c = create_conversation(&s, "t", Some(7), None).unwrap();
         let root = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
         let mut a = NewMessage::user(c, Some(root), "a1");
         a.role = Role::Assistant;
@@ -866,8 +897,8 @@ mod tests {
     #[test]
     fn set_active_leaf_rejects_message_from_another_conversation() {
         let (_d, _k, s) = fresh();
-        let a = create_conversation(&s, "a", None).unwrap();
-        let b = create_conversation(&s, "b", None).unwrap();
+        let a = create_conversation(&s, "a", None, None).unwrap();
+        let b = create_conversation(&s, "b", None, None).unwrap();
         let ma = insert_message(&s, NewMessage::user(a, None, "x")).unwrap();
         let mb = insert_message(&s, NewMessage::user(b, None, "y")).unwrap();
         assert!(matches!(set_active_leaf(&s, a, mb), Err(AppError::Data(_))));
@@ -886,7 +917,7 @@ mod tests {
     #[test]
     fn content_update_bumps_conversation_updated_at() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let m = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
         s.conn()
             .execute("UPDATE conversations SET updated_at = 1", [])
@@ -902,7 +933,7 @@ mod tests {
     #[test]
     fn insert_exchange_adds_both_and_sets_leaf() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let mut a = NewMessage::user(c, None, "");
         a.role = Role::Assistant;
         a.status = MessageStatus::Streaming;
@@ -922,7 +953,7 @@ mod tests {
     #[test]
     fn root_messages_lists_parentless_only() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "t", None).unwrap();
+        let c = create_conversation(&s, "t", None, None).unwrap();
         let r1 = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
         insert_message(&s, NewMessage::user(c, Some(r1), "a")).unwrap();
         let r2 = insert_message(&s, NewMessage::user(c, None, "q edited")).unwrap();
@@ -933,7 +964,7 @@ mod tests {
     #[test]
     fn rename_and_condensations_round_trip() {
         let (_d, _k, s) = fresh();
-        let c = create_conversation(&s, "old", None).unwrap();
+        let c = create_conversation(&s, "old", None, None).unwrap();
         rename_conversation(&s, c, "new").unwrap();
         assert_eq!(list_conversations(&s, None).unwrap()[0].title, "new");
         assert!(matches!(

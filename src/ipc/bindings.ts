@@ -14,7 +14,7 @@ export const commands = {
 	 *  `attachment_ids` are files picked with `attach_file`; each can be sent once.
 	 *  An unknown or already used id is refused before anything is saved.
 	 */
-	sendMessage: (conversationId: ConversationId | null, parentId: MessageId | null, text: string, attachmentIds: number[], think: boolean, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("send_message", { conversationId, parentId, text, attachmentIds, think }, options),
+	sendMessage: (conversationId: ConversationId | null, parentId: MessageId | null, text: string, attachmentIds: number[], think: boolean, projectId: ProjectId | null, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("send_message", { conversationId, parentId, text, attachmentIds, think, projectId }, options),
 	/**  Write a new reply next to `assistant_message_id` (a new sibling). */
 	regenerate: (assistantMessageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("regenerate", { assistantMessageId }, options),
 	/**
@@ -220,6 +220,14 @@ export const commands = {
 	updateAboutFact: (id: number, text: string, options?: InvokeOptions) => __TAURI_INVOKE<AboutView>("update_about_fact", { id, text }, options),
 	deleteAboutFact: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<AboutView>("delete_about_fact", { id }, options),
 	setAboutEnabled: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AboutView>("set_about_enabled", { on }, options),
+	listProjects: (options?: InvokeOptions) => __TAURI_INVOKE<Project[]>("list_projects", undefined, options),
+	createProject: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<Project>("create_project", { name }, options),
+	renameProject: (id: ProjectId, name: string, options?: InvokeOptions) => __TAURI_INVOKE<Project>("rename_project", { id, name }, options),
+	setProjectInstructions: (id: ProjectId, instructions: string, options?: InvokeOptions) => __TAURI_INVOKE<Project>("set_project_instructions", { id, instructions }, options),
+	/**  Deletes the project; its pages are kept, outside any project. */
+	deleteProject: (id: ProjectId, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_project", { id }, options),
+	/**  Put a page in a project, or take it out with `null`. */
+	setConversationProject: (conversationId: ConversationId, projectId: ProjectId | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_conversation_project", { conversationId, projectId }, options),
 	fasterEngineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<FasterEngineView>("faster_engine_status", undefined, options),
 	/**
 	 *  Downloads and unpacks the faster engine, then switches to it from the
@@ -490,6 +498,7 @@ export type ConversationSummary = {
 	modelId: number | null,
 	activeLeafId: MessageId | null,
 	pinned: boolean,
+	projectId: ProjectId | null,
 };
 
 /**
@@ -804,6 +813,17 @@ export type PresetInput = {
 	maxTokens: number | null,
 	contextSize: number | null,
 };
+
+export type Project = {
+	id: ProjectId,
+	name: string,
+	instructions: string,
+	folder: string | null,
+	createdAt: number,
+	pageCount: number,
+};
+
+export type ProjectId = number;
 
 export type ReadingWidth = "narrow" | "medium" | "wide";
 

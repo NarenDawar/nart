@@ -28,6 +28,7 @@ use crate::store::conversations::{
     NewMessage, SwitchMarker,
 };
 use crate::store::presets::{self, Preset};
+use crate::store::projects::{self, ProjectId};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -452,14 +453,26 @@ pub fn system_prompt_of(preset: &Preset) -> &str {
     }
 }
 
-/// The system prompt a page gets: its preset's (see `system_prompt_of`) and, when
-/// "About you" is on and has facts, a blank line and `about::prompt_block`.
-pub fn system_for(store: &Store, preset: &Preset) -> String {
-    let base = system_prompt_of(preset);
-    match about::prompt_block(store) {
-        Some(block) => format!("{base}\n\n{block}"),
-        None => base.to_string(),
+/// The system prompt a page gets: its preset's (see `system_prompt_of`); then,
+/// when the page is in a project with instructions, a blank line and
+/// `projects::prompt_block`; then, when "About you" is on and has facts, a
+/// blank line and `about::prompt_block`.
+pub fn system_for(store: &Store, preset: &Preset, project: Option<ProjectId>) -> String {
+    let mut out = system_prompt_of(preset).to_string();
+    let blocks = [
+        project.and_then(|p| projects::prompt_block(store, p)),
+        about::prompt_block(store),
+    ];
+    for block in blocks.into_iter().flatten() {
+        out.push_str("\n\n");
+        out.push_str(&block);
     }
+    out
+}
+
+/// The project a saved page belongs to (`None` for no page, or no project).
+fn page_project(store: &Store, conversation: Option<ConversationId>) -> Option<ProjectId> {
+    conversation.and_then(|c| conversations::project_of(store, c).ok().flatten())
 }
 
 fn free(usage: &MemoryUsage) -> u32 {
@@ -512,7 +525,7 @@ pub(crate) async fn page_room(
         engine,
         conversation,
         base,
-        &system_for(store, &preset),
+        &system_for(store, &preset, page_project(store, conversation)),
     )
     .await?;
     Ok(PageRoom {
@@ -531,6 +544,9 @@ enum Ask {
         text: String,
         attachments: Vec<NewAttachment>,
         think: bool,
+        /// The project a page created by this send goes in (ignored when
+        /// `conversation` is set: the page keeps its own).
+        project: Option<ProjectId>,
     },
     /// Another reply to this existing user message.
     Again { user: Message, think: bool },
@@ -543,21 +559,33 @@ async fn prepare(
     streams: &Arc<ActiveStreams>,
     ask: Ask,
 ) -> Result<PreparedReply> {
-    let (conversation, base, new_text, think) = match &ask {
+    let (conversation, base, new_text, think, new_project) = match &ask {
         Ask::New {
             conversation,
             parent,
             text,
             attachments,
             think,
+            project,
         } => (
             *conversation,
             *parent,
             // The message as the model will read it: its files, then the text.
             Some(attachments::with_new_files(text, attachments)),
             *think,
+            *project,
         ),
-        Ask::Again { user, think } => (Some(user.conversation_id), Some(user.id), None, *think),
+        Ask::Again { user, think } => (
+            Some(user.conversation_id),
+            Some(user.id),
+            None,
+            *think,
+            None,
+        ),
+    };
+    let project = match conversation {
+        Some(_) => page_project(store, conversation),
+        None => new_project,
     };
     // A new page has no slot to claim yet, so the delete flag is checked first.
     if streams.is_deleting() {
@@ -575,7 +603,7 @@ async fn prepare(
     // The page's preset gives its system prompt and sampling. A page not
     // created yet uses Balanced.
     let preset = presets::for_page(store, conversation)?;
-    let system = system_for(store, &preset);
+    let system = system_for(store, &preset, project);
     // R4: measure what is already there, count the new message (text and
     // files, as written into the prompt) on its own.
     let usage = measure_branch(store, engine, conversation, base, &system).await?;
@@ -633,7 +661,7 @@ async fn prepare(
         None => {
             // A new page uses the default model.
             let model = crate::library::default_installed_id(store, &crate::catalog::load());
-            let c = conversations::create_conversation(store, DEFAULT_TITLE, model)?;
+            let c = conversations::create_conversation(store, DEFAULT_TITLE, model, project)?;
             guard = Some(streams.reserve(c)?);
             // Taken again now that the page holds its slot, so the engine
             // counts as in use by it.
@@ -762,6 +790,7 @@ pub async fn send_message(
     text: &str,
     attachments: &[NewAttachment],
     think: bool,
+    project: Option<ProjectId>,
 ) -> Result<PreparedReply> {
     if text.trim().is_empty() {
         return Err(AppError::Invalid(MSG_EMPTY.into()));
@@ -786,7 +815,11 @@ pub async fn send_message(
                 "A reply needs the page it belongs to. Open the page and try again.".into(),
             ));
         }
-        None => {}
+        None => {
+            if let Some(p) = project {
+                projects::get(store, p)?;
+            }
+        }
     }
     prepare(
         store,
@@ -798,6 +831,7 @@ pub async fn send_message(
             text: text.to_string(),
             attachments: attachments.to_vec(),
             think,
+            project,
         },
     )
     .await
@@ -888,6 +922,7 @@ pub async fn edit_message(
             text: text.to_string(),
             attachments: files,
             think: false,
+            project: None,
         },
     )
     .await
@@ -1137,7 +1172,12 @@ pub async fn get_thread(
     let memory = match engine {
         Some(e) => memory::measure(
             e,
-            &prompt::assemble(&path, &conds, &system_for(store, &preset), &files),
+            &prompt::assemble(
+                &path,
+                &conds,
+                &system_for(store, &preset, page_project(store, Some(conversation_id))),
+                &files,
+            ),
         )
         .await
         .ok()
@@ -1226,9 +1266,19 @@ mod tests {
 
         // A first exchange titles the page, so the second send only asks for a fact.
         engine.push_reply("ok").push_reply("Greeting");
-        let first_prepared = send_message(&store, &engine, &streams, None, None, "hi", &[], false)
-            .await
-            .unwrap();
+        let first_prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "hi",
+            &[],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
         let first = first_prepared.result;
         run_reply(&store, first_prepared, &emit).await;
 
@@ -1244,6 +1294,7 @@ mod tests {
             "I'm vegetarian, what should I cook?",
             &[],
             false,
+            None,
         )
         .await
         .unwrap();
@@ -1261,5 +1312,72 @@ mod tests {
             .unwrap();
         assert!(about > done, "about comes after done");
         assert_eq!(events[about].text.as_deref(), Some("I'm vegetarian."));
+    }
+
+    #[tokio::test]
+    async fn a_new_page_in_a_project_gets_its_instructions() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let streams = Arc::new(ActiveStreams::default());
+        let p = projects::create(&store, "Thesis").unwrap();
+        projects::set_instructions(&store, p.id, "Use British spelling.").unwrap();
+        about::add(&store, "I live in Leeds.").unwrap();
+
+        engine.push_reply("ok").push_reply("Title");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "hi",
+            &[],
+            false,
+            Some(p.id),
+        )
+        .await
+        .unwrap();
+        let c = prepared.result.conversation_id;
+        run_reply(&store, prepared, &|_| {}).await;
+
+        assert_eq!(
+            conversations::get_conversation(&store, c)
+                .unwrap()
+                .project_id,
+            Some(p.id)
+        );
+        let system = &engine.requests()[0].messages[0].content;
+        let instructions = system
+            .find("\n\nInstructions for this project:\nUse British spelling.")
+            .expect("project block");
+        let about_at = system.find("I live in Leeds.").expect("about block");
+        assert!(instructions > 0 && instructions < about_at, "{system}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_project_is_refused_before_anything_is_saved() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let streams = Arc::new(ActiveStreams::default());
+        let err = send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "hi",
+            &[],
+            false,
+            Some(ProjectId(999)),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(err, AppError::Invalid(ref m) if m == projects::MSG_MISSING));
+        assert!(
+            conversations::list_conversations(&store, None)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

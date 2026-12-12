@@ -696,7 +696,7 @@ mod tests {
         set_default_model(&s, &c, keep).unwrap();
         let streams = Arc::new(ActiveStreams::default());
         // A page that chose `other` is writing a reply.
-        let page = create_conversation(&s, "t", None).unwrap();
+        let page = create_conversation(&s, "t", None, None).unwrap();
         set_engine_choice(
             &s,
             page,
@@ -716,7 +716,7 @@ mod tests {
         assert!(dir.join(&c.fallback_model().file).is_file());
         assert_eq!(models::list_installed(&s).unwrap().len(), 2);
         // A page on another model does not block it.
-        let page2 = create_conversation(&s, "t2", None).unwrap();
+        let page2 = create_conversation(&s, "t2", None, None).unwrap();
         let g2 = streams.reserve(page2).unwrap();
         drop(guard);
         delete_model(&s, &streams, &c, other).unwrap();
@@ -758,7 +758,7 @@ mod tests {
         let other = install(&s, c.fallback_model(), &dir, b"other");
         set_default_model(&s, &c, keep).unwrap();
         let streams = Arc::new(ActiveStreams::default());
-        let page = create_conversation(&s, "t", None).unwrap();
+        let page = create_conversation(&s, "t", None, None).unwrap();
         // A remote page keeps a stale local model id; it does not use it.
         set_engine_choice(
             &s,
@@ -826,7 +826,7 @@ mod tests {
             Err(AppError::Invalid(m)) if m == MSG_COMPARE_RUNNING
         ));
         // Deleting a page is not blocked by the comparison.
-        let page = create_conversation(&s, "t", None).unwrap();
+        let page = create_conversation(&s, "t", None, None).unwrap();
         crate::commands::conversations::delete(&s, &streams, page).unwrap();
     }
 
