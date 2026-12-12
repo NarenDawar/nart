@@ -15,6 +15,7 @@ import { useUpdate } from "./features/settings/useUpdate";
 import { UnlockScreen } from "./features/unlock/UnlockScreen";
 import { commands, type AppStatus, type ConversationId } from "./ipc/bindings";
 import { errorText } from "./ipc/errors";
+import "./app/print.css";
 
 /** What the middle of the notebook shows. */
 type View = "page" | "settings" | "compare";
@@ -25,6 +26,7 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
   const updater = useUpdate();
   const [selected, setSelected] = useState<ConversationId | null>(null);
   const [view, setView] = useState<View>("page");
+  const [printId, setPrintId] = useState<ConversationId | null>(null);
   /** Where Settings opens when the page's picker sent the person there. */
   const [settingsFocus, setSettingsFocus] = useState<"models" | "presets" | "updates" | null>(null);
   const refresh = pages.refresh;
@@ -47,6 +49,25 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
     setSettingsFocus(where);
     setView("settings");
   };
+
+  const startPrint = (id: ConversationId) => {
+    setSelected(id);
+    setView("page");
+    setPrintId(id);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        if (view === "page" && selected !== null) startPrint(selected);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [view, selected]);
 
   const main = (() => {
     switch (view) {
@@ -73,6 +94,11 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
             }}
             onChanged={() => void refresh()}
             onManage={manage}
+            printRequested={printId !== null && printId === selected}
+            onPrinted={() => {
+              setPrintId(null);
+            }}
+            printTitle={title}
           />
         );
     }
@@ -114,6 +140,7 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
               setSelected(id);
               setView("page");
             }}
+            onPrint={startPrint}
             onRename={pages.rename}
             onDelete={async (id) => {
               await pages.remove(id);

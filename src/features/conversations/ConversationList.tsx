@@ -101,6 +101,7 @@ interface ConversationListProps {
   onSearch: (q: string) => void;
   selectedId: ConversationId | null;
   onSelect: (id: ConversationId) => void;
+  onPrint: (id: ConversationId) => void;
   onRename: (id: ConversationId, title: string) => Promise<void>;
   /** Rejects with the plain reason when the page cannot be deleted now. */
   onDelete: (id: ConversationId) => Promise<void>;
@@ -155,12 +156,14 @@ function PageItem({
   item,
   selected,
   onSelect,
+  onPrint,
   onRename,
   onAskDelete,
 }: {
   item: ConversationSummary;
   selected: boolean;
   onSelect: (id: ConversationId) => void;
+  onPrint: (id: ConversationId) => void;
   onRename: (id: ConversationId, title: string) => Promise<void>;
   onAskDelete: (item: ConversationSummary) => void;
 }) {
@@ -240,7 +243,7 @@ function PageItem({
                   type="button"
                   className="page-item__more icon-button icon-button--small"
                   aria-label={`More for ${item.title}`}
-                  title="Rename, export or delete"
+                  title="Rename, export, print or delete"
                 >
                   <Icon.Ellipsis size={15} />
                 </button>
@@ -268,6 +271,15 @@ function PageItem({
                   >
                     <Icon.Download size={15} />
                     Export as JSON
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    className="menu__item"
+                    onSelect={() => {
+                      onPrint(item.id);
+                    }}
+                  >
+                    <Icon.Download size={15} />
+                    Print or save as PDF
                   </DropdownMenu.Item>
                   <DropdownMenu.Item
                     className="menu__item"
@@ -308,6 +320,16 @@ function PageItem({
             >
               <Icon.Download size={15} />
               Export as JSON
+            </ContextMenu.Item>
+            <ContextMenu.Item
+              className="menu__item"
+              onSelect={() => {
+                onPrint(item.id);
+              }}
+            >
+              <Icon.Download size={15} />
+              Print or save as PDF
+              <span className="menu__key">Ctrl+P</span>
             </ContextMenu.Item>
             <ContextMenu.Item
               className="menu__item"
@@ -411,6 +433,7 @@ export function ConversationList({
   onSearch,
   selectedId,
   onSelect,
+  onPrint,
   onRename,
   onDelete,
   now,
@@ -447,6 +470,7 @@ export function ConversationList({
               item={item}
               selected={item.id === selectedId}
               onSelect={onSelect}
+              onPrint={onPrint}
               onRename={onRename}
               onAskDelete={setDeleting}
             />

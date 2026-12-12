@@ -18,6 +18,12 @@ interface ChatViewProps {
   onChanged?: () => void;
   /** Opens Settings at its Models or Presets section. */
   onManage?: (where: ManageTarget) => void;
+  /** The reader asked to print this page: print once it is ready. */
+  printRequested?: boolean;
+  /** Printing was handled (or the page could not be loaded to print). */
+  onPrinted?: () => void;
+  /** The heading to use for the printed page. */
+  printTitle?: string;
 }
 
 const STARTERS = [
@@ -95,7 +101,15 @@ const switchPageToLocal = commands.useLocalForPage;
 export const READ_ONLY_REASON =
   "This page can't reply until it has a model that is on this computer. Choose one below.";
 
-export function ChatView({ conversationId, onCreated, onChanged, onManage }: ChatViewProps) {
+export function ChatView({
+  conversationId,
+  onCreated,
+  onChanged,
+  onManage,
+  printRequested,
+  onPrinted,
+  printTitle,
+}: ChatViewProps) {
   /** The page id our own first send created; that change keeps the composer as is. */
   const createdHere = useRef<ConversationId | null>(null);
   const chat = useChatStream(conversationId, {
@@ -119,6 +133,27 @@ export function ChatView({ conversationId, onCreated, onChanged, onManage }: Cha
   const memory = thread?.memory ?? null;
   const busy = pending || streaming !== null;
   const pageNotReady = conversationId !== null && (chat.loading || chat.loadError !== null);
+
+  useEffect(() => {
+    if (!printRequested || chat.loading) return;
+    if (chat.loadError !== null) {
+      onPrinted?.();
+      return;
+    }
+    if (thread === null || streaming !== null) return;
+    const before = document.title;
+    if (printTitle) document.title = printTitle;
+    const restore = () => {
+      document.title = before;
+      window.removeEventListener("afterprint", restore);
+    };
+    window.addEventListener("afterprint", restore);
+    onPrinted?.();
+    requestAnimationFrame(() => {
+      window.print();
+    });
+  }, [printRequested, chat.loading, thread, streaming]);
+
   const files = useAttachments(
     conversationId,
     thread?.leafId ?? null,

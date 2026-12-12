@@ -1047,3 +1047,35 @@ test("unreachable engine offers switch to local, one click, with marker", async 
   // The interrupted reply is still there.
   expect(screen.getByText("May is a good")).toBeInTheDocument();
 });
+
+test("a print request prints once when the page is loaded", async () => {
+  const print = vi.spyOn(window, "print").mockImplementation(() => undefined);
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    cb(0);
+    return 0;
+  });
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  const onPrinted = vi.fn();
+  render(<ChatView conversationId={1} printRequested printTitle="Weekend" onPrinted={onPrinted} />);
+
+  await waitFor(() => {
+    expect(print).toHaveBeenCalledTimes(1);
+  });
+  expect(onPrinted).toHaveBeenCalledTimes(1);
+  print.mockRestore();
+  raf.mockRestore();
+});
+
+test("without a print request the page is not printed", async () => {
+  const print = vi.spyOn(window, "print").mockImplementation(() => undefined);
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  render(<ChatView conversationId={1} />);
+
+  await screen.findByText("Hi there.");
+  expect(print).not.toHaveBeenCalled();
+  print.mockRestore();
+});
