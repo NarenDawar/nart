@@ -206,6 +206,10 @@ export const commands = {
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<SettingsView>("get_settings", undefined, options),
 	/**  Saves the changed settings and returns all of them as saved. */
 	updateSettings: (patch: SettingsPatch, options?: InvokeOptions) => __TAURI_INVOKE<SettingsView>("update_settings", { patch }, options),
+	/**  The saved summon shortcut and whether Windows currently accepts it. */
+	summonStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SummonStatus>("summon_status", undefined, options),
+	/**  Changes the summon shortcut ("" turns it off) and returns its new status. */
+	setSummonShortcut: (shortcut: string, options?: InvokeOptions) => __TAURI_INVOKE<SummonStatus>("set_summon_shortcut", { shortcut }, options),
 	/**
 	 *  A plain Markdown report of this PC and how the engine is set up, for a beta
 	 *  tester to paste into a GitHub hardware report.
@@ -291,6 +295,7 @@ export const events = {
 	engineDownload: makeEvent<FasterEngineProgress, FasterEngineProgress>("engine://download"),
 	netActivity: makeEvent<NetActivityEvent, NetActivityEvent>("net://activity"),
 	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
+	summonShown: makeEvent<SummonShown, SummonShown>("summon://shown"),
 	updateProgress: makeEvent<UpdateProgress, UpdateProgress>("update://progress"),
 };
 
@@ -904,6 +909,16 @@ export type StreamKind =
 "warning" | 
 /**  The conversation got its title; `text` is the title. */
 "title";
+
+/**  The tauri-specta event `summon://shown`, sent after the shortcut brought the window forward. */
+export type SummonShown = null;
+
+export type SummonStatus = {
+	/**  The saved shortcut, e.g. "Alt+Shift+Space"; "" when turned off. */
+	shortcut: string,
+	/**  Windows accepted it (false when off, or when another app holds it). */
+	active: boolean,
+};
 
 /**
  *  A note in the page that the engine answering it changed. Stored as JSON in

@@ -60,6 +60,7 @@ pub async fn unlock(app: AppHandle, state: State<'_, AppState>, passphrase: Stri
             state.unlock_failures.store(0, Ordering::SeqCst);
             state.set_store(Arc::new(store))?;
             crate::commands::privacy::ensure_net_forwarder(&app, &state);
+            crate::summon::apply_saved(&app);
             // Only now does the engine start: nothing ran while locked.
             if crate::commands::first_run::status(&state).kind
                 == crate::commands::first_run::AppStatusKind::Ready

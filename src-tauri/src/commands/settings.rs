@@ -2,9 +2,10 @@
 //! context size. Each is one row in the settings table.
 //!
 //! Settings keys: `theme`, `text_size`, `reading_width`, `show_advanced`,
-//! `context_override` (a token count), and `update_checks` (owned by
-//! `first_run`, shared here). A stored value that can no longer be read is
-//! treated as unset, so a damaged row never locks the page.
+//! `context_override` (a token count), `summon_shortcut` (the summon shortcut,
+//! owned by `crate::summon`), and `update_checks` (owned by `first_run`, shared
+//! here). A stored value that can no longer be read is treated as unset, so a
+//! damaged row never locks the page.
 
 use crate::AppState;
 use crate::commands::first_run::{set_update_checks_enabled, update_checks_enabled};
@@ -12,8 +13,9 @@ use crate::engine::context::{MAX_CONTEXT_OVERRIDE, MIN_CONTEXT_OVERRIDE};
 use crate::error::{AppError, Result};
 use crate::store::conversations::ConversationId;
 use crate::store::{Store, settings};
+use crate::summon::{self, SummonStatus};
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 pub const THEME: &str = "theme";
 pub const TEXT_SIZE: &str = "text_size";
@@ -207,6 +209,24 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<SettingsView> {
 #[specta::specta]
 pub fn update_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Result<SettingsView> {
     apply_patch(&*state.store()?, &patch)
+}
+
+/// The saved summon shortcut and whether Windows currently accepts it.
+#[tauri::command]
+#[specta::specta]
+pub fn summon_status(app: AppHandle, state: State<'_, AppState>) -> Result<SummonStatus> {
+    Ok(summon::status(&app, &*state.store()?))
+}
+
+/// Changes the summon shortcut ("" turns it off) and returns its new status.
+#[tauri::command]
+#[specta::specta]
+pub fn set_summon_shortcut(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    shortcut: String,
+) -> Result<SummonStatus> {
+    summon::set(&app, &*state.store()?, &shortcut)
 }
 
 /// A plain Markdown report of this PC and how the engine is set up, for a beta
