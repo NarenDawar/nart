@@ -407,7 +407,8 @@ export type Calibration = {
  *  Payload of the `chat://stream` event. Every event of one reply carries
  *  that reply's id. A reply ends with exactly one `done`, `stopped` or
  *  `error`; `condensed` / `warning` come before the first `token` (and so do
- *  the `thinking` events), and `title` (if any) comes after `done`.
+ *  the `thinking` events), `title` (if any) comes after `done`, then `about`
+ *  (if any).
  */
 export type ChatStream = {
 	assistantMessageId: MessageId,
@@ -926,7 +927,12 @@ export type StreamKind =
  */
 "warning" | 
 /**  The conversation got its title; `text` is the title. */
-"title";
+"title" | 
+/**
+ *  A fact about the person worth remembering; `text` is the fact. Comes
+ *  after `done` (and after `title`).
+ */
+"about";
 
 /**  The tauri-specta event `summon://shown`, sent after the shortcut brought the window forward. */
 export type SummonShown = null;

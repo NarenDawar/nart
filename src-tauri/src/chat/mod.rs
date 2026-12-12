@@ -7,7 +7,9 @@
 //! - `prompt` turns a path plus condensations into the messages sent to the model.
 //! - `service` sends messages, streams replies and reads threads (no Tauri types).
 //! - `titles` names a conversation after its first exchange.
+//! - `about_suggest` offers a lasting fact when the person says something about themselves.
 
+pub mod about_suggest;
 pub mod attachments;
 pub mod export;
 pub mod memory;

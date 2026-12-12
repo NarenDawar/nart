@@ -39,8 +39,8 @@ pub struct SummonStatus {
 /// `Shortcut::from_str` (tauri_plugin_global_shortcut::Shortcut) AND has the
 /// CONTROL or ALT modifier. Otherwise Err(AppError::Invalid(MSG_NEEDS_MODIFIER.into())).
 pub fn parse(s: &str) -> Result<Shortcut> {
-    let shortcut = Shortcut::from_str(s)
-        .map_err(|_| AppError::Invalid(MSG_NEEDS_MODIFIER.into()))?;
+    let shortcut =
+        Shortcut::from_str(s).map_err(|_| AppError::Invalid(MSG_NEEDS_MODIFIER.into()))?;
     if !shortcut.mods.contains(Modifiers::CONTROL) && !shortcut.mods.contains(Modifiers::ALT) {
         return Err(AppError::Invalid(MSG_NEEDS_MODIFIER.into()));
     }

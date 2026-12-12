@@ -84,7 +84,7 @@ fn title_request(user_text: &str, reply: &str) -> ChatRequest {
     }
 }
 
-async fn ask(engine: &dyn Engine, req: ChatRequest) -> Result<String> {
+pub(crate) async fn ask(engine: &dyn Engine, req: ChatRequest) -> Result<String> {
     let (tx, mut rx) = mpsc::channel(32);
     let run = engine.stream(req, tx, CancellationToken::new());
     let collect = async {

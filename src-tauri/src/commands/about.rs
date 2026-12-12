@@ -3,8 +3,8 @@
 
 use crate::AppState;
 use crate::error::Result;
-use crate::store::about::{self, AboutFact, MAX_FACT_CHARS, MAX_FACTS};
 use crate::store::Store;
+use crate::store::about::{self, AboutFact, MAX_FACT_CHARS, MAX_FACTS};
 use serde::Serialize;
 use tauri::State;
 
