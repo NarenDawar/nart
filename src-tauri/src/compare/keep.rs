@@ -232,6 +232,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();

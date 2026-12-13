@@ -347,6 +347,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             rag::set_project_folder,
             rag::index_project,
             rag::project_index_status,
+            rag::open_project_file,
             search_model::search_model_status,
             search_model::download_search_model,
             search_model::cancel_search_model_download,

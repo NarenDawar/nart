@@ -208,6 +208,7 @@ impl Rig {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -274,7 +275,8 @@ async fn page_with_missing_model_offers_choice() {
             "more",
             &[],
             false,
-            None
+            None,
+            Vec::new()
         )
         .await
         .is_err()
@@ -392,7 +394,8 @@ async fn switch_refused_while_other_page_streams() {
             "hi",
             &[],
             false,
-            None
+            None,
+            Vec::new()
         )
         .await
         .is_err()
@@ -554,6 +557,7 @@ async fn marker_added_on_model_switch() {
         &[],
         false,
         None,
+        Vec::new(),
     )
     .await
     .unwrap();
@@ -604,9 +608,17 @@ async fn marker_added_on_model_switch() {
 
     // Edit the user message above the marker: answered by y too.
     let u = get_message(&r.store, sent.user_message_id).unwrap();
-    let p = service::edit_message(&r.store, &r.engines(), &r.streams, u.id, "edited", None)
-        .await
-        .unwrap();
+    let p = service::edit_message(
+        &r.store,
+        &r.engines(),
+        &r.streams,
+        u.id,
+        "edited",
+        None,
+        Vec::new(),
+    )
+    .await
+    .unwrap();
     r.run(p).await;
     assert_eq!(y_engine.requests().len(), n + 2);
 }
@@ -932,7 +944,8 @@ async fn a_page_never_unloads_the_model_a_comparison_is_writing_with() {
             "hi",
             &[],
             false,
-            None
+            None,
+            Vec::new()
         )
         .await
         .is_err()
@@ -1220,6 +1233,7 @@ mod remote {
                 &[],
                 false,
                 None,
+                Vec::new(),
             )
             .await
             .unwrap();
@@ -1452,6 +1466,7 @@ mod remote {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .err()

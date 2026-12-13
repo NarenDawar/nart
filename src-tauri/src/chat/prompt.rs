@@ -2,10 +2,13 @@
 
 use crate::chat::attachments::{Files, with_files};
 use crate::engine::ChatMessage;
-use crate::store::conversations::{Condensation, Message, MessageStatus, Role};
+use crate::store::conversations::{Condensation, Message, MessageId, MessageStatus, Role, Source};
 
 /// Exact lead-in for a condensation summary (spec section 6.3).
 pub const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n";
+
+/// Lead-in for the folder excerpts sent with a message.
+pub const EXCERPTS_LEAD: &str = "Excerpts from the project's folder that may help:";
 
 /// Whether a message is worth sending to the model.
 ///
@@ -44,6 +47,7 @@ pub fn assemble(
     condensations: &[Condensation],
     system_prompt: &str,
     files: &Files,
+    excerpts: Option<(MessageId, &[Source])>,
 ) -> Vec<ChatMessage> {
     let best = condensations
         .iter()
@@ -80,6 +84,10 @@ pub fn assemble(
             Some(f) => with_files(&m.content, f),
             None => m.content.clone(),
         };
+        let content = match excerpts {
+            Some((id, sources)) if id == m.id => with_excerpts(&content, sources),
+            _ => content,
+        };
         let len = out.len();
         match out.last_mut() {
             Some(last) if len > first_turn && last.role == m.role => {
@@ -88,6 +96,67 @@ pub fn assemble(
             }
             _ => out.push(ChatMessage::new(m.role, content)),
         }
+    }
+    out
+}
+
+/// `rel_path` with the characters that would break the `<excerpt>` block's
+/// attribute escaped.
+fn escape_attr(rel_path: &str) -> String {
+    rel_path
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// `text` with the excerpts before it: `EXCERPTS_LEAD`, a blank line, then one
+/// block per source `<excerpt file="{rel_path}" line="{start_line}">\n{text}\n</excerpt>`
+/// separated by blank lines, then a blank line and `text`. Empty sources:
+/// `text` unchanged.
+pub fn with_excerpts(text: &str, sources: &[Source]) -> String {
+    if sources.is_empty() {
+        return text.to_string();
+    }
+    let blocks: Vec<String> = sources
+        .iter()
+        .map(|s| {
+            format!(
+                "<excerpt file=\"{}\" line=\"{}\">\n{}\n</excerpt>",
+                escape_attr(&s.rel_path),
+                s.start_line,
+                s.text
+            )
+        })
+        .collect();
+    format!("{EXCERPTS_LEAD}\n\n{}\n\n{text}", blocks.join("\n\n"))
+}
+
+/// Keeps sources in order while their total `text` length in chars stays within
+/// `budget_chars`; a source that would pass it is cut to fit only if at least
+/// 400 chars remain (cut at a char boundary, "…" appended), then it stops.
+pub fn fit_excerpts(sources: &[Source], budget_chars: usize) -> Vec<Source> {
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    for s in sources {
+        let len = s.text.chars().count();
+        if used.saturating_add(len) <= budget_chars {
+            out.push(s.clone());
+            used += len;
+            continue;
+        }
+        let remaining = budget_chars.saturating_sub(used);
+        if remaining >= 400 {
+            let keep = remaining - 1;
+            let mut text: String = s.text.chars().take(keep).collect();
+            text.push('…');
+            out.push(Source {
+                rel_path: s.rel_path.clone(),
+                start_line: s.start_line,
+                text,
+            });
+        }
+        break;
     }
     out
 }
@@ -118,7 +187,7 @@ mod tests {
     fn a_reply_s_thinking_is_never_sent_to_the_model() {
         let mut path = five();
         path[1].reasoning = Some("secret thoughts".into());
-        let out = assemble(&path, &[], "sys", &Files::new());
+        let out = assemble(&path, &[], "sys", &Files::new(), None);
         assert!(out.iter().all(|m| !m.content.contains("secret thoughts")));
         assert_eq!(out[2], ChatMessage::new(Role::Assistant, "a1"));
     }
@@ -165,7 +234,7 @@ mod tests {
         path.insert(2, marker_row(10));
         path.insert(5, marker_row(11));
         assert!(!is_sendable(&path[2]));
-        let out = assemble(&path, &[], "sys", &Files::new());
+        let out = assemble(&path, &[], "sys", &Files::new(), None);
         assert_eq!(
             texts(&out),
             vec![
@@ -178,7 +247,7 @@ mod tests {
             ]
         );
         // With no system prompt there is still no system message from a marker.
-        let plain = assemble(&path, &[], "", &Files::new());
+        let plain = assemble(&path, &[], "", &Files::new(), None);
         assert_eq!(plain.len(), 5);
         assert!(plain.iter().all(|m| m.role != Role::System));
         // Two user turns either side of a marker stay merged as before.
@@ -188,25 +257,31 @@ mod tests {
             msg(3, Role::User, "b"),
         ];
         assert_eq!(
-            texts(&assemble(&around, &[], "", &Files::new())),
+            texts(&assemble(&around, &[], "", &Files::new(), None)),
             vec![(Role::User, "a\n\nb")]
         );
     }
 
     #[test]
     fn assemble_puts_system_prompt_first() {
-        let out = assemble(&five(), &[], "Be kind.", &Files::new());
+        let out = assemble(&five(), &[], "Be kind.", &Files::new(), None);
         assert_eq!(out[0], ChatMessage::new(Role::System, "Be kind."));
         assert_eq!(out[1].content, "u1");
         // a blank system prompt adds nothing; roles already alternate
-        let plain = assemble(&five(), &[], "  ", &Files::new());
+        let plain = assemble(&five(), &[], "  ", &Files::new(), None);
         assert_eq!(plain.len(), 5);
         assert_eq!(plain[0].role, Role::User);
     }
 
     #[test]
     fn assemble_replaces_condensed_range_with_summary() {
-        let out = assemble(&five(), &[cond(1, 2, "they said hi")], "sys", &Files::new());
+        let out = assemble(
+            &five(),
+            &[cond(1, 2, "they said hi")],
+            "sys",
+            &Files::new(),
+            None,
+        );
         assert_eq!(
             texts(&out),
             vec![
@@ -223,7 +298,7 @@ mod tests {
 
     #[test]
     fn summary_without_system_prompt_is_the_only_system_message() {
-        let out = assemble(&five(), &[cond(1, 2, "s")], "", &Files::new());
+        let out = assemble(&five(), &[cond(1, 2, "s")], "", &Files::new(), None);
         assert_eq!(
             out[0],
             ChatMessage::new(Role::System, "Summary of the earlier conversation:\ns")
@@ -233,7 +308,7 @@ mod tests {
 
     #[test]
     fn blank_summary_adds_no_prefix_message() {
-        let out = assemble(&five(), &[cond(1, 2, "  \n")], "sys", &Files::new());
+        let out = assemble(&five(), &[cond(1, 2, "  \n")], "sys", &Files::new(), None);
         assert_eq!(
             texts(&out),
             vec![
@@ -247,7 +322,7 @@ mod tests {
 
     #[test]
     fn summary_followed_by_assistant_turn_is_allowed() {
-        let out = assemble(&five(), &[cond(1, 3, "s")], "sys", &Files::new());
+        let out = assemble(&five(), &[cond(1, 3, "s")], "sys", &Files::new(), None);
         assert_eq!(
             texts(&out),
             vec![
@@ -264,7 +339,7 @@ mod tests {
     #[test]
     fn assemble_uses_latest_condensation_on_the_path() {
         let cs = [cond(1, 2, "old"), cond(2, 4, "newer")];
-        let out = assemble(&five(), &cs, "sys", &Files::new());
+        let out = assemble(&five(), &cs, "sys", &Files::new(), None);
         assert_eq!(
             texts(&out),
             vec![
@@ -277,12 +352,18 @@ mod tests {
         );
         // deepest wins regardless of list order
         let rev = [cond(2, 4, "newer"), cond(1, 2, "old")];
-        assert_eq!(assemble(&five(), &rev, "sys", &Files::new()), out);
+        assert_eq!(assemble(&five(), &rev, "sys", &Files::new(), None), out);
     }
 
     #[test]
     fn assemble_ignores_condensation_from_another_branch() {
-        let out = assemble(&five(), &[cond(1, 99, "elsewhere")], "sys", &Files::new());
+        let out = assemble(
+            &five(),
+            &[cond(1, 99, "elsewhere")],
+            "sys",
+            &Files::new(),
+            None,
+        );
         assert_eq!(out.len(), 6);
         assert!(out.iter().all(|m| !m.content.contains("Summary")));
     }
@@ -294,7 +375,7 @@ mod tests {
         p[1].content = "boom".into();
         p[3].status = MessageStatus::Interrupted;
         p[3].content = String::new();
-        let out = assemble(&p, &[], "sys", &Files::new());
+        let out = assemble(&p, &[], "sys", &Files::new(), None);
         // u1, u2, u3 are adjacent user turns once the replies are skipped
         assert_eq!(
             texts(&out),
@@ -306,7 +387,7 @@ mod tests {
     fn errored_assistant_between_users_merges_two_user_turns() {
         let mut p = five();
         p[1].status = MessageStatus::Error;
-        let out = assemble(&p[..3], &[], "", &Files::new());
+        let out = assemble(&p[..3], &[], "", &Files::new(), None);
         assert_eq!(texts(&out), vec![(Role::User, "u1\n\nu2")]);
     }
 
@@ -315,7 +396,7 @@ mod tests {
         let mut p = five();
         p[4] = msg(5, Role::Assistant, "partial so far");
         p[4].status = MessageStatus::Streaming;
-        let out = assemble(&p, &[], "", &Files::new());
+        let out = assemble(&p, &[], "", &Files::new(), None);
         assert!(out.iter().all(|m| m.content != "partial so far"));
     }
 
@@ -324,7 +405,7 @@ mod tests {
         let mut p = five();
         p[3].status = MessageStatus::Interrupted;
         p[3].content = "half an ans".into();
-        let out = assemble(&p, &[], "", &Files::new());
+        let out = assemble(&p, &[], "", &Files::new(), None);
         assert!(out.iter().any(|m| m.content == "half an ans"));
     }
 
@@ -342,7 +423,7 @@ mod tests {
     fn files_come_before_the_typed_text_in_a_block() {
         let mut files = Files::new();
         files.insert(MessageId(5), vec![file(1, 5, "a.txt", "alpha")]);
-        let out = assemble(&five(), &[], "", &files);
+        let out = assemble(&five(), &[], "", &files, None);
         assert_eq!(
             out.last().unwrap().content,
             "<file name=\"a.txt\">\nalpha\n</file>\n\nu3"
@@ -356,7 +437,7 @@ mod tests {
             MessageId(3),
             vec![file(1, 3, "a.txt", "alpha"), file(2, 3, "b.csv", "x,y")],
         );
-        let out = assemble(&five(), &[], "sys", &files);
+        let out = assemble(&five(), &[], "sys", &files, None);
         assert_eq!(
             texts(&out)[3],
             (
@@ -374,7 +455,7 @@ mod tests {
         p[1].status = MessageStatus::Error;
         let mut files = Files::new();
         files.insert(MessageId(3), vec![file(1, 3, "a.txt", "alpha")]);
-        let out = assemble(&p[..3], &[], "", &files);
+        let out = assemble(&p[..3], &[], "", &files, None);
         assert_eq!(
             texts(&out),
             vec![(
@@ -388,7 +469,84 @@ mod tests {
     fn a_condensed_message_takes_its_files_with_it() {
         let mut files = Files::new();
         files.insert(MessageId(1), vec![file(1, 1, "a.txt", "alpha")]);
-        let out = assemble(&five(), &[cond(1, 2, "s")], "sys", &files);
+        let out = assemble(&five(), &[cond(1, 2, "s")], "sys", &files, None);
         assert!(out.iter().all(|m| !m.content.contains("alpha")));
+    }
+
+    fn src(rel: &str, line: u32, text: &str) -> Source {
+        Source {
+            rel_path: rel.into(),
+            start_line: line,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn with_excerpts_puts_the_blocks_before_the_question() {
+        let sources = vec![src("a.txt", 3, "alpha"), src("dir/b <c>.txt", 7, "beta")];
+        let out = with_excerpts("question", &sources);
+        assert_eq!(
+            out,
+            "Excerpts from the project's folder that may help:\n\n\
+             <excerpt file=\"a.txt\" line=\"3\">\nalpha\n</excerpt>\n\n\
+             <excerpt file=\"dir/b &lt;c&gt;.txt\" line=\"7\">\nbeta\n</excerpt>\n\n\
+             question"
+        );
+        // & and " are escaped too, in the attribute only.
+        let quoted = with_excerpts("q", &[src("a\"&.txt", 1, "x<y")]);
+        assert!(quoted.contains("file=\"a&quot;&amp;.txt\""));
+        assert!(quoted.contains("\nx<y\n"));
+        // Empty sources leave the text alone.
+        assert_eq!(with_excerpts("just this", &[]), "just this");
+    }
+
+    #[test]
+    fn assemble_applies_excerpts_to_the_named_user_message() {
+        let mut path = five();
+        path[4].content = "u3".into();
+        let sources = vec![src("notes.md", 2, "the excerpt")];
+        let out = assemble(
+            &path,
+            &[],
+            "",
+            &Files::new(),
+            Some((MessageId(5), &sources)),
+        );
+        assert!(out.last().unwrap().content.starts_with(EXCERPTS_LEAD));
+        assert!(out.last().unwrap().content.contains("the excerpt"));
+        assert!(out.last().unwrap().content.ends_with("\n\nu3"));
+        // Other messages and other ids are untouched.
+        assert_eq!(out[0].content, "u1");
+        let plain = assemble(
+            &path,
+            &[],
+            "",
+            &Files::new(),
+            Some((MessageId(99), &sources)),
+        );
+        assert!(plain.iter().all(|m| !m.content.contains(EXCERPTS_LEAD)));
+    }
+
+    #[test]
+    fn fit_excerpts_stays_within_the_budget_and_cuts_the_last() {
+        let a = src("a", 1, &"x".repeat(500));
+        let b = src("b", 1, &"y".repeat(500));
+        // Both fit.
+        let both = fit_excerpts(&[a.clone(), b.clone()], 1000);
+        assert_eq!(both.len(), 2);
+        // The second would pass; 400 chars remain, so it is cut with "…".
+        let cut = fit_excerpts(&[a.clone(), b.clone()], 900);
+        assert_eq!(cut.len(), 2);
+        assert_eq!(cut[1].rel_path, "b");
+        assert_eq!(cut[1].text.chars().count(), 400);
+        assert!(cut[1].text.ends_with('…'));
+        assert!(cut[1].text.starts_with('y'));
+        // Fewer than 400 chars left: the source is dropped, not cut.
+        let dropped = fit_excerpts(&[a.clone(), b.clone()], 800);
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].rel_path, "a");
+        // No sources, and a zero budget, keep nothing.
+        assert!(fit_excerpts(&[], 100).is_empty());
+        assert!(fit_excerpts(&[a], 0).is_empty());
     }
 }

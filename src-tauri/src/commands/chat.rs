@@ -51,10 +51,18 @@ pub async fn send_message(
     project_id: Option<ProjectId>,
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
+    let project = match conversation_id {
+        None => project_id,
+        Some(c) => crate::store::conversations::project_of(&store, c)
+            .ok()
+            .flatten(),
+    };
+    let sources = crate::rag::retrieve::retrieve(&app, &store, project, &text).await;
     let engines = state.page_engines(store.clone());
     let p = attachments::with_taken(&state.pending, &attachment_ids, |files| {
         let (store, engines) = (&store, &engines);
         let (streams, text) = (&state.active_streams, &text);
+        let sources = sources;
         async move {
             service::send_message(
                 store,
@@ -66,6 +74,7 @@ pub async fn send_message(
                 &files,
                 think,
                 project_id,
+                sources,
             )
             .await
         }
@@ -111,6 +120,14 @@ pub async fn edit_message(
     attachment_ids: Option<Vec<i64>>,
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
+    let project = crate::store::conversations::get_message(&store, user_message_id)
+        .ok()
+        .and_then(|m| {
+            crate::store::conversations::project_of(&store, m.conversation_id)
+                .ok()
+                .flatten()
+        });
+    let sources = crate::rag::retrieve::retrieve(&app, &store, project, &text).await;
     let engines = state.page_engines(store.clone());
     let p = match attachment_ids {
         None => {
@@ -121,6 +138,7 @@ pub async fn edit_message(
                 user_message_id,
                 &text,
                 None,
+                sources,
             )
             .await?
         }
@@ -128,6 +146,7 @@ pub async fn edit_message(
             attachments::with_taken(&state.pending, &ids, |files| {
                 let (store, engines) = (&store, &engines);
                 let (streams, text) = (&state.active_streams, &text);
+                let sources = sources;
                 async move {
                     service::edit_message(
                         store,
@@ -136,6 +155,7 @@ pub async fn edit_message(
                         user_message_id,
                         text,
                         Some(&files),
+                        sources,
                     )
                     .await
                 }
@@ -299,6 +319,7 @@ mod tests {
                 &[],
                 false,
                 None,
+                Vec::new(),
             )
             .await?;
             let r = p.result;
@@ -322,6 +343,7 @@ mod tests {
                 &[],
                 true,
                 None,
+                Vec::new(),
             )
             .await?;
             let r = p.result;
@@ -447,6 +469,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -586,6 +609,7 @@ mod tests {
             first.user_message_id,
             "second question",
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -620,7 +644,8 @@ mod tests {
                 &r.streams,
                 first.assistant_message_id,
                 "x",
-                None
+                None,
+                Vec::new()
             )
             .await,
             Err(AppError::Invalid(_))
@@ -722,6 +747,7 @@ mod tests {
                 &[],
                 false,
                 None,
+                Vec::new(),
             )
             .await
             .unwrap_or_else(|e| panic!("turn {turn} refused: {e}"));
@@ -794,6 +820,7 @@ mod tests {
             first.user_message_id,
             "hi",
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -923,6 +950,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -937,6 +965,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await;
         assert!(matches!(busy, Err(AppError::Busy)));
@@ -966,6 +995,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1111,6 +1141,7 @@ mod tests {
                 files,
                 false,
                 None,
+                Vec::new(),
             )
             .await?;
             let r = p.result;
@@ -1234,6 +1265,7 @@ mod tests {
                     first.user_message_id,
                     text,
                     files.as_deref(),
+                    Vec::new(),
                 )
                 .await
                 .unwrap();
@@ -1548,6 +1580,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1659,6 +1692,7 @@ mod tests {
             second.user_message_id,
             "q2 better",
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1743,6 +1777,7 @@ mod tests {
             &[],
             true,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1872,6 +1907,7 @@ mod tests {
             thought.user_message_id,
             "q edited",
             None,
+            Vec::new(),
         )
         .await
         .unwrap();

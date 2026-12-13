@@ -238,6 +238,12 @@ export const commands = {
 	indexProject: (id: ProjectId, options?: InvokeOptions) => __TAURI_INVOKE<null>("index_project", { id }, options),
 	/**  The project's index counts, and whether a run is going on now. */
 	projectIndexStatus: (id: ProjectId, options?: InvokeOptions) => __TAURI_INVOKE<IndexStatus>("project_index_status", { id }, options),
+	/**
+	 *  Opens a file of the project's folder in its usual app. `rel_path` must stay
+	 *  inside the folder: both paths are canonicalized and the file's path must
+	 *  start with the folder's; anything else is refused.
+	 */
+	openProjectFile: (projectId: ProjectId, relPath: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_project_file", { projectId, relPath }, options),
 	/**  Whether the model is installed and whether it is downloading now. */
 	searchModelStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SearchModelStatus>("search_model_status", undefined, options),
 	/**
@@ -984,6 +990,12 @@ export type Side = "a" | "b";
 
 export type SideStatus = "pending" | "running" | "done" | "failed";
 
+/**  What the webview shows of a sent excerpt: where it came from, never its text. */
+export type SourceRef = {
+	relPath: string,
+	startLine: number,
+};
+
 /**  What a `ChatStream` event reports. */
 export type StreamKind = 
 /**  `text` is the next piece of the reply. */
@@ -1057,6 +1069,11 @@ export type ThreadMessage = {
 	siblings: SiblingInfo,
 	/**  Files sent with this message (names and sizes, never their text). */
 	attachments: AttachmentRef[],
+	/**
+	 *  Folder excerpts sent with this user message (where they came from,
+	 *  never their text). Empty for other messages.
+	 */
+	sources: SourceRef[],
 	/**
 	 *  Set when this row is a note that the model was switched here. Draw it
 	 *  as a quiet line from this data, not from `message.content`.
