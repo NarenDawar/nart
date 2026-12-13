@@ -1,0 +1,119 @@
+/* A project: name, instructions, its pages and a way to delete it. */
+
+.project {
+  height: 100%;
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: var(--space-4) var(--page-gutter) calc(var(--space-12) * 2);
+  overflow-y: auto;
+}
+
+.project__name {
+  margin: 0 0 var(--space-2);
+}
+
+.project__name input {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+}
+
+.project__name input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.project__new {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.project__block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-8);
+}
+
+.project__instructions {
+  height: auto;
+  min-height: 7rem;
+  padding: var(--space-2) var(--space-3);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.project__save-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.project__save-row .settings-note {
+  margin-top: 0;
+}
+
+.project__sub {
+  margin-top: var(--space-10);
+  margin-bottom: var(--space-2);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+}
+
+.project__pages {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+
+.project__page {
+  display: block;
+  width: 100%;
+  padding: var(--space-3) 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project__page:hover {
+  color: var(--accent);
+}
+
+.project__delete {
+  margin-top: var(--space-10);
+}
+
+.project__delete[data-danger] {
+  color: var(--danger);
+}
+
+.project__delete[data-danger]:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+/* The blank page's note that a new page starts in a project. */
+
+.blank__project {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}

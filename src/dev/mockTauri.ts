@@ -27,6 +27,8 @@ import type {
   PageModel,
   Preset,
   PresetInput,
+  Project,
+  ProjectId,
   RemoteView,
   SendResult,
   Thread,
@@ -49,12 +51,17 @@ let pages: ConversationSummary[] = [
   page(2, "Rewrite my cover letter", now - 3 * hour),
   page(3, "Sourdough starter timeline", now - 1.1 * day),
   page(4, "What does a GPU actually do?", now - 3 * day),
-  page(5, "Plant care for a north window", now - 5 * day),
+  page(5, "Plant care for a north window", now - 5 * day, 1),
   page(6, "Reading list for the winter", now - 20 * day),
   page(7, "Notes on the Lisbon trip", now - 45 * day),
 ];
 
-function page(id: number, title: string, updatedAt: number): ConversationSummary {
+function page(
+  id: number,
+  title: string,
+  updatedAt: number,
+  projectId: ProjectId | null = null,
+): ConversationSummary {
   return {
     id,
     title,
@@ -63,8 +70,24 @@ function page(id: number, title: string, updatedAt: number): ConversationSummary
     modelId: null,
     activeLeafId: null,
     pinned: false,
-    projectId: null,
+    projectId,
   };
+}
+
+let projects: Project[] = [
+  {
+    id: 1,
+    name: "Thesis",
+    instructions: "Use British spelling.",
+    folder: null,
+    createdAt: now,
+    pageCount: 0,
+  },
+];
+
+/** A project with its page count worked out from the pages right now. */
+function projectView(p: Project): Project {
+  return { ...p, pageCount: pages.filter((x) => x.projectId === p.id).length };
 }
 
 let nextId = 1000;
@@ -1750,6 +1773,53 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       const list = q ? pages.filter((p) => p.title.toLowerCase().includes(q)) : pages;
       return clone([...list].sort((a, b) => b.updatedAt - a.updatedAt)) as T;
     }
+    case "list_projects":
+      return clone(projects.map(projectView)) as T;
+    case "create_project": {
+      const name = String(args["name"]).trim();
+      if (name === "")
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
+        return Promise.reject(appError("invalid", "Give the project a name."));
+      const created: Project = {
+        id: nextId++,
+        name,
+        instructions: "",
+        folder: null,
+        createdAt: Date.now(),
+        pageCount: 0,
+      };
+      projects.push(created);
+      return clone(projectView(created)) as T;
+    }
+    case "rename_project": {
+      const project = projects.find((p) => p.id === args["id"]);
+      if (!project)
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
+        return Promise.reject(appError("invalid", "That project is no longer there."));
+      project.name = String(args["name"]).trim();
+      return clone(projectView(project)) as T;
+    }
+    case "set_project_instructions": {
+      const project = projects.find((p) => p.id === args["id"]);
+      if (!project)
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
+        return Promise.reject(appError("invalid", "That project is no longer there."));
+      project.instructions = String(args["instructions"]);
+      return clone(projectView(project)) as T;
+    }
+    case "delete_project": {
+      const id = args["id"];
+      projects = projects.filter((p) => p.id !== id);
+      for (const p of pages) {
+        if (p.projectId === id) p.projectId = null;
+      }
+      return null as T;
+    }
+    case "set_conversation_project": {
+      const pageItem = pages.find((p) => p.id === args["conversationId"]);
+      if (pageItem) pageItem.projectId = args["projectId"] as ProjectId | null;
+      return null as T;
+    }
     case "get_thread": {
       const id = args["conversationId"] as number;
       return clone(threads.get(id) ?? emptyThread(id)) as T;
@@ -1758,7 +1828,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       let id = args["conversationId"] as number | null;
       if (id === null) {
         id = nextId++;
-        pages = [page(id, "New page", Date.now()), ...pages];
+        pages = [page(id, "New page", Date.now(), args["projectId"] as ProjectId | null), ...pages];
         threads.set(id, emptyThread(id));
       }
       await wait(scene === "warn" ? 1800 : 200);
