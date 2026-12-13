@@ -239,9 +239,10 @@ export const commands = {
 	/**  The project's index counts, and whether a run is going on now. */
 	projectIndexStatus: (id: ProjectId, options?: InvokeOptions) => __TAURI_INVOKE<IndexStatus>("project_index_status", { id }, options),
 	/**
-	 *  Opens a file of the project's folder in its usual app. `rel_path` must stay
-	 *  inside the folder: both paths are canonicalized and the file's path must
-	 *  start with the folder's; anything else is refused.
+	 *  Shows a file of the project's folder, selected in File Explorer. It is
+	 *  never opened or run from here: a folder can hold scripts, and a click on a
+	 *  source must not start one. `rel_path` must stay inside the folder: both
+	 *  paths are canonicalized and the file's path must start with the folder's.
 	 */
 	openProjectFile: (projectId: ProjectId, relPath: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_project_file", { projectId, relPath }, options),
 	/**  Whether the model is installed and whether it is downloading now. */

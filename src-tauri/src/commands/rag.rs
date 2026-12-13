@@ -87,9 +87,10 @@ fn resolve_inside(folder: &Path, rel: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-/// Opens a file of the project's folder in its usual app. `rel_path` must stay
-/// inside the folder: both paths are canonicalized and the file's path must
-/// start with the folder's; anything else is refused.
+/// Shows a file of the project's folder, selected in File Explorer. It is
+/// never opened or run from here: a folder can hold scripts, and a click on a
+/// source must not start one. `rel_path` must stay inside the folder: both
+/// paths are canonicalized and the file's path must start with the folder's.
 #[tauri::command]
 #[specta::specta]
 pub fn open_project_file(
@@ -104,8 +105,11 @@ pub fn open_project_file(
     let file = resolve_inside(Path::new(&folder), &rel_path)?;
     #[cfg(target_os = "windows")]
     {
+        // `canonicalize` gives a `\\?\` path, which Explorer does not take.
+        let shown = file.to_string_lossy();
+        let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown);
         std::process::Command::new("explorer")
-            .arg(&file)
+            .arg(format!("/select,{shown}"))
             .spawn()
             .map_err(|e| AppError::Io(e.to_string()))?;
         Ok(())
@@ -114,7 +118,7 @@ pub fn open_project_file(
     {
         let _ = file;
         Err(AppError::Invalid(
-            "Opening files is only available on Windows for now.".into(),
+            "Showing files is only available on Windows for now.".into(),
         ))
     }
 }
