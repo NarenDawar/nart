@@ -94,22 +94,16 @@ fn choose_break(chars: &[char], start: usize, hard_end: usize) -> usize {
         i -= 1;
     }
 
-    // The last line break.
-    let mut i = hard_end;
-    while i > start {
-        if chars[i - 1] == '\n' {
-            return i;
+    // The last line break, then the last space, in the second half too: an
+    // early break would make a chunk shorter than the overlap.
+    for stop in ['\n', ' '] {
+        let mut i = hard_end;
+        while i > half {
+            if chars[i - 1] == stop {
+                return i;
+            }
+            i -= 1;
         }
-        i -= 1;
-    }
-
-    // The last space.
-    let mut i = hard_end;
-    while i > start {
-        if chars[i - 1] == ' ' {
-            return i;
-        }
-        i -= 1;
     }
 
     hard_end
@@ -118,6 +112,14 @@ fn choose_break(chars: &[char], start: usize, hard_end: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_early_line_break_does_not_make_tiny_chunks() {
+        let text = format!("a\n{}", "x".repeat(3000));
+        let c = chunk(&text);
+        assert!(c.len() <= 4, "{} chunks", c.len());
+        assert!(c.iter().all(|k| k.text.chars().count() <= CHUNK_CHARS));
+    }
 
     #[test]
     fn short_text_is_one_chunk() {

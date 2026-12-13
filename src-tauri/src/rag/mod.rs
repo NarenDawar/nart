@@ -2,7 +2,8 @@
 //! keeping the index current, and searching it by keyword.
 //!
 //! `Indexing` remembers which projects are being indexed right now, so a
-//! second request is a no-op and a cancel can reach the running job.
+//! cancel can reach the running job, and a request made during a run queues
+//! one more run instead of starting a second job (the folder may have changed).
 
 pub mod chunk;
 pub mod index;
@@ -18,14 +19,20 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_specta::Event;
 
-/// Cancel flags of the jobs running now.
+/// A running job: its cancel flag, and whether another run was asked for.
+struct Job {
+    cancel: Arc<AtomicBool>,
+    again: bool,
+}
+
+/// The jobs running now.
 #[derive(Default)]
 pub struct Indexing {
-    jobs: Mutex<HashMap<ProjectId, Arc<AtomicBool>>>,
+    jobs: Mutex<HashMap<ProjectId, Job>>,
 }
 
 impl Indexing {
-    fn lock(&self) -> MutexGuard<'_, HashMap<ProjectId, Arc<AtomicBool>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<ProjectId, Job>> {
         self.jobs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -35,24 +42,45 @@ impl Indexing {
 
     /// Asks the running job for `project` to stop after its current file.
     pub fn cancel(&self, project: ProjectId) {
-        if let Some(flag) = self.lock().get(&project) {
-            flag.store(true, Ordering::Relaxed);
+        if let Some(job) = self.lock().get(&project) {
+            job.cancel.store(true, Ordering::Relaxed);
         }
     }
 
-    /// Claims the slot for `project`; `None` when a job already holds it.
+    /// Claims the slot for `project`. `None` when a job already holds it:
+    /// that job then runs once more when it finishes.
     fn begin(&self, project: ProjectId) -> Option<Arc<AtomicBool>> {
         let mut jobs = self.lock();
-        if jobs.contains_key(&project) {
+        if let Some(job) = jobs.get_mut(&project) {
+            job.again = true;
             return None;
         }
-        let flag = Arc::new(AtomicBool::new(false));
-        jobs.insert(project, flag.clone());
-        Some(flag)
+        let cancel = Arc::new(AtomicBool::new(false));
+        jobs.insert(
+            project,
+            Job {
+                cancel: cancel.clone(),
+                again: false,
+            },
+        );
+        Some(cancel)
     }
 
-    fn finish(&self, project: ProjectId) {
-        self.lock().remove(&project);
+    /// Ends a run. `Some(fresh cancel flag)` when another run was asked for
+    /// meanwhile: the caller keeps the slot and runs again.
+    fn finish(&self, project: ProjectId) -> Option<Arc<AtomicBool>> {
+        let mut jobs = self.lock();
+        match jobs.get_mut(&project) {
+            Some(job) if job.again => {
+                job.again = false;
+                job.cancel = Arc::new(AtomicBool::new(false));
+                Some(job.cancel.clone())
+            }
+            _ => {
+                jobs.remove(&project);
+                None
+            }
+        }
     }
 }
 
@@ -79,37 +107,30 @@ fn failure(store: Option<&Store>, project: ProjectId, problem: String) -> index:
 /// Starts indexing `project` in the background. Does nothing when a job for
 /// it is already running, or there is no store to read.
 pub fn start(app: &AppHandle, project: ProjectId) {
-    let Some(cancel) = app.state::<AppState>().indexing.begin(project) else {
+    let Some(mut cancel) = app.state::<AppState>().indexing.begin(project) else {
         return;
     };
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let store = match state.store() {
-            Ok(store) => store,
-            Err(e) => {
-                let _ = app.emit(
-                    <index::IndexStatus as Event>::NAME,
-                    failure(None, project, e.to_string()),
-                );
-                state.indexing.finish(project);
-                return;
-            }
-        };
-
         let progress_app = app.clone();
         let progress = move |status: index::IndexStatus| {
             let _ = progress_app.emit(<index::IndexStatus as Event>::NAME, status);
         };
-
-        let result = index::update(&store, project, &progress, &cancel);
-        if let Err(e) = result {
-            let _ = app.emit(
-                <index::IndexStatus as Event>::NAME,
-                failure(Some(&store), project, e.to_string()),
-            );
+        loop {
+            match state.store() {
+                Ok(store) => {
+                    if let Err(e) = index::update(&store, project, &progress, &cancel) {
+                        progress(failure(Some(&store), project, e.to_string()));
+                    }
+                }
+                Err(e) => progress(failure(None, project, e.to_string())),
+            }
+            match state.indexing.finish(project) {
+                Some(next) => cancel = next,
+                None => break,
+            }
         }
-        state.indexing.finish(project);
     });
 }
 
@@ -126,10 +147,14 @@ mod tests {
         assert!(jobs.begin(id).is_none());
         jobs.cancel(id);
         assert!(first.load(Ordering::Relaxed));
-        jobs.finish(id);
+        // The second request queued one more run, with a fresh flag.
+        let again = jobs.finish(id).expect("runs again");
+        assert!(!again.load(Ordering::Relaxed));
+        assert!(jobs.is_running(id));
+        assert!(jobs.finish(id).is_none());
         assert!(!jobs.is_running(id));
         // Finishing twice, or cancelling nothing, is harmless.
-        jobs.finish(id);
+        assert!(jobs.finish(id).is_none());
         jobs.cancel(id);
         let second = jobs.begin(id).unwrap();
         assert!(!second.load(Ordering::Relaxed));
