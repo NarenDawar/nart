@@ -8,6 +8,8 @@ import {
   type ConversationId,
   type ConversationSummary,
   type ExportFormat,
+  type Project,
+  type ProjectId,
 } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
@@ -95,14 +97,19 @@ export function useConversations() {
 
 interface ConversationListProps {
   items: ConversationSummary[];
+  projects: Project[];
   loading: boolean;
   error: string | null;
   search: string;
   onSearch: (q: string) => void;
   selectedId: ConversationId | null;
+  selectedProjectId: ProjectId | null;
   onSelect: (id: ConversationId) => void;
+  onOpenProject: (id: ProjectId) => void;
   onPrint: (id: ConversationId) => void;
   onRename: (id: ConversationId, title: string) => Promise<void>;
+  onCreateProject: (name: string) => Promise<Project>;
+  onMove: (id: ConversationId, projectId: ProjectId | null) => Promise<void>;
   /** Rejects with the plain reason when the page cannot be deleted now. */
   onDelete: (id: ConversationId) => Promise<void>;
   now?: Date;
@@ -152,19 +159,92 @@ function RenameField({ title, onDone }: { title: string; onDone: (title: string 
   );
 }
 
+function NewProjectField({
+  onCreate,
+  onOpen,
+  onClose,
+}: {
+  onCreate: (name: string) => Promise<Project>;
+  onOpen: (id: ProjectId) => void;
+  onClose: () => void;
+}) {
+  const [value, setValue] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const finished = useRef(false);
+
+  const finish = (submit: boolean) => {
+    if (finished.current) return;
+    const name = value.trim();
+    if (!submit || name === "") {
+      finished.current = true;
+      onClose();
+      return;
+    }
+    finished.current = true;
+    onCreate(name).then(
+      (project) => {
+        onOpen(project.id);
+        onClose();
+      },
+      (e: unknown) => {
+        finished.current = false;
+        setProblem(errorText(e));
+      },
+    );
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      finish(true);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      finish(false);
+    }
+  };
+
+  return (
+    <>
+      <input
+        className="page-item__rename"
+        aria-label="Project name"
+        value={value}
+        maxLength={60}
+        autoFocus
+        onChange={(e) => {
+          setValue(e.target.value);
+        }}
+        onKeyDown={onKeyDown}
+        onBlur={() => {
+          finish(true);
+        }}
+      />
+      {problem !== null && (
+        <p className="page-item__problem" role="alert">
+          {problem}
+        </p>
+      )}
+    </>
+  );
+}
+
 function PageItem({
   item,
+  projects,
   selected,
   onSelect,
   onPrint,
   onRename,
+  onMove,
   onAskDelete,
 }: {
   item: ConversationSummary;
+  projects: Project[];
   selected: boolean;
   onSelect: (id: ConversationId) => void;
   onPrint: (id: ConversationId) => void;
   onRename: (id: ConversationId, title: string) => Promise<void>;
+  onMove: (id: ConversationId, projectId: ProjectId | null) => Promise<void>;
   onAskDelete: (item: ConversationSummary) => void;
 }) {
   const [renaming, setRenaming] = useState(false);
@@ -201,6 +281,13 @@ function PageItem({
   const startRename = () => {
     setProblem(null);
     setRenaming(true);
+  };
+
+  const move = (projectId: ProjectId | null) => {
+    setProblem(null);
+    onMove(item.id, projectId).catch((e: unknown) => {
+      setProblem(errorText(e));
+    });
   };
 
   if (renaming) {
@@ -243,7 +330,7 @@ function PageItem({
                   type="button"
                   className="page-item__more icon-button icon-button--small"
                   aria-label={`More for ${item.title}`}
-                  title="Rename, export, print or delete"
+                  title="Rename, move, export, print or delete"
                 >
                   <Icon.Ellipsis size={15} />
                 </button>
@@ -254,6 +341,46 @@ function PageItem({
                     <Icon.Pencil size={15} />
                     Rename
                   </DropdownMenu.Item>
+                  <DropdownMenu.Sub>
+                    <DropdownMenu.SubTrigger className="menu__item">
+                      <Icon.Folder size={15} />
+                      Move to project
+                    </DropdownMenu.SubTrigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.SubContent className="menu" sideOffset={4}>
+                        {projects.length === 0 ? (
+                          <DropdownMenu.Item className="menu__item" disabled>
+                            No projects yet
+                          </DropdownMenu.Item>
+                        ) : (
+                          projects.map((p) => (
+                            <DropdownMenu.Item
+                              key={p.id}
+                              className="menu__item"
+                              disabled={p.id === item.projectId}
+                              onSelect={() => {
+                                move(p.id);
+                              }}
+                            >
+                              {p.id === item.projectId && <Icon.Check size={15} />}
+                              {p.name}
+                            </DropdownMenu.Item>
+                          ))
+                        )}
+                      </DropdownMenu.SubContent>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Sub>
+                  {item.projectId !== null && (
+                    <DropdownMenu.Item
+                      className="menu__item"
+                      onSelect={() => {
+                        move(null);
+                      }}
+                    >
+                      <Icon.X size={15} />
+                      Remove from project
+                    </DropdownMenu.Item>
+                  )}
                   <DropdownMenu.Item
                     className="menu__item"
                     onSelect={() => {
@@ -303,6 +430,46 @@ function PageItem({
               Rename
               <span className="menu__key">F2</span>
             </ContextMenu.Item>
+            <ContextMenu.Sub>
+              <ContextMenu.SubTrigger className="menu__item">
+                <Icon.Folder size={15} />
+                Move to project
+              </ContextMenu.SubTrigger>
+              <ContextMenu.Portal>
+                <ContextMenu.SubContent className="menu" sideOffset={4}>
+                  {projects.length === 0 ? (
+                    <ContextMenu.Item className="menu__item" disabled>
+                      No projects yet
+                    </ContextMenu.Item>
+                  ) : (
+                    projects.map((p) => (
+                      <ContextMenu.Item
+                        key={p.id}
+                        className="menu__item"
+                        disabled={p.id === item.projectId}
+                        onSelect={() => {
+                          move(p.id);
+                        }}
+                      >
+                        {p.id === item.projectId && <Icon.Check size={15} />}
+                        {p.name}
+                      </ContextMenu.Item>
+                    ))
+                  )}
+                </ContextMenu.SubContent>
+              </ContextMenu.Portal>
+            </ContextMenu.Sub>
+            {item.projectId !== null && (
+              <ContextMenu.Item
+                className="menu__item"
+                onSelect={() => {
+                  move(null);
+                }}
+              >
+                <Icon.X size={15} />
+                Remove from project
+              </ContextMenu.Item>
+            )}
             <ContextMenu.Item
               className="menu__item"
               onSelect={() => {
@@ -427,20 +594,38 @@ function DeleteDialog({
 
 export function ConversationList({
   items,
+  projects,
   loading,
   error,
   search,
   onSearch,
   selectedId,
+  selectedProjectId,
   onSelect,
+  onOpenProject,
   onPrint,
   onRename,
+  onCreateProject,
+  onMove,
   onDelete,
   now,
 }: ConversationListProps) {
   const [deleting, setDeleting] = useState<ConversationSummary | null>(null);
-  const groups = groupByDate(items, now ?? new Date());
+  const [creatingProject, setCreatingProject] = useState(false);
+  /** Projects the person opened or closed by hand; the rest follow the selected page. */
+  const [expanded, setExpanded] = useState<Map<ProjectId, boolean>>(() => new Map());
   const searching = search.trim() !== "";
+  const selectedProject = items.find((i) => i.id === selectedId)?.projectId ?? null;
+  const groups = groupByDate(
+    searching ? items : items.filter((i) => i.projectId === null),
+    now ?? new Date(),
+  );
+
+  const isOpen = (id: ProjectId) => expanded.get(id) ?? selectedProject === id;
+
+  const toggle = (id: ProjectId) => {
+    setExpanded((current) => new Map(current).set(id, !isOpen(id)));
+  };
 
   let body;
   if (loading && items.length === 0) {
@@ -453,31 +638,124 @@ export function ConversationList({
     );
   } else if (error) {
     body = <p className="pages__hint">{error}</p>;
-  } else if (items.length === 0) {
-    body = (
-      <p className="pages__hint">
-        {searching ? `Nothing matches “${search.trim()}”.` : "Your pages will show up here."}
-      </p>
-    );
   } else {
-    body = groups.map((g) => (
-      <section key={g.label} className="pages__group" aria-label={g.label}>
-        <h2 className="pages__label">{g.label}</h2>
-        <ul className="pages__list">
-          {g.items.map((item) => (
-            <PageItem
-              key={item.id}
-              item={item}
-              selected={item.id === selectedId}
-              onSelect={onSelect}
-              onPrint={onPrint}
-              onRename={onRename}
-              onAskDelete={setDeleting}
-            />
-          ))}
-        </ul>
-      </section>
-    ));
+    body = (
+      <>
+        {!searching && (
+          <section className="pages__group pages__projects" aria-label="Projects">
+            <div className="pages__projects-head">
+              <h2 className="pages__label">Projects</h2>
+              <button
+                type="button"
+                className="icon-button icon-button--small"
+                aria-label="New project"
+                title="New project"
+                onClick={() => {
+                  setCreatingProject(true);
+                }}
+              >
+                <Icon.Plus size={14} />
+              </button>
+            </div>
+            {creatingProject && (
+              <NewProjectField
+                onCreate={onCreateProject}
+                onOpen={onOpenProject}
+                onClose={() => {
+                  setCreatingProject(false);
+                }}
+              />
+            )}
+            {projects.length > 0 && (
+              <ul className="pages__list">
+                {projects.map((project) => {
+                  const projectPages = items.filter((i) => i.projectId === project.id);
+                  const open = isOpen(project.id);
+                  return (
+                    <li key={project.id} className="project-item">
+                      <button
+                        type="button"
+                        className="project-item__toggle icon-button icon-button--small"
+                        data-open={open ? "true" : "false"}
+                        aria-label={
+                          open ? `Hide pages in ${project.name}` : `Show pages in ${project.name}`
+                        }
+                        aria-expanded={open}
+                        onClick={() => {
+                          toggle(project.id);
+                        }}
+                      >
+                        <Icon.ChevronRight size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="page-item__open"
+                        aria-current={project.id === selectedProjectId ? "page" : undefined}
+                        title={project.name}
+                        onClick={() => {
+                          onOpenProject(project.id);
+                        }}
+                      >
+                        <Icon.Folder size={15} className="project-item__folder" />
+                        {project.name}
+                      </button>
+                      {open &&
+                        (projectPages.length === 0 ? (
+                          <p className="pages__hint">No pages yet.</p>
+                        ) : (
+                          <ul className="pages__list project-item__pages">
+                            {projectPages.map((item) => (
+                              <PageItem
+                                key={item.id}
+                                item={item}
+                                projects={projects}
+                                selected={item.id === selectedId}
+                                onSelect={onSelect}
+                                onPrint={onPrint}
+                                onRename={onRename}
+                                onMove={onMove}
+                                onAskDelete={setDeleting}
+                              />
+                            ))}
+                          </ul>
+                        ))}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        )}
+        {groups.length > 0
+          ? groups.map((g) => (
+              <section key={g.label} className="pages__group" aria-label={g.label}>
+                <h2 className="pages__label">{g.label}</h2>
+                <ul className="pages__list">
+                  {g.items.map((item) => (
+                    <PageItem
+                      key={item.id}
+                      item={item}
+                      projects={projects}
+                      selected={item.id === selectedId}
+                      onSelect={onSelect}
+                      onPrint={onPrint}
+                      onRename={onRename}
+                      onMove={onMove}
+                      onAskDelete={setDeleting}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))
+          : (searching || items.length === 0) && (
+              <p className="pages__hint">
+                {searching
+                  ? `Nothing matches “${search.trim()}”.`
+                  : "Your pages will show up here."}
+              </p>
+            )}
+      </>
+    );
   }
 
   return (

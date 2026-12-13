@@ -1128,3 +1128,25 @@ test("Remember on a user message shows the chip prefilled", async () => {
 
   expect(screen.getByRole("textbox", { name: "Fact" })).toHaveValue("I am vegetarian");
 });
+
+test("a first send on a blank project page goes into the project and says so", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.sendMessage).mockResolvedValue({
+    conversationId: 5,
+    userMessageId: 1,
+    assistantMessageId: 2,
+  });
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)], {
+      conversationId: 5,
+    }),
+  );
+
+  render(<ChatView conversationId={null} projectId={3} projectName="Thesis" />);
+
+  expect(screen.getByText(/New page in Thesis/)).toBeInTheDocument();
+
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Hello{Enter}");
+
+  expect(commands.sendMessage).toHaveBeenCalledWith(null, null, "Hello", [], false, 3);
+});

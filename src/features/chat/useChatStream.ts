@@ -15,6 +15,7 @@ import {
   type ConversationId,
   type Message,
   type MessageId,
+  type ProjectId,
   type SendResult,
   type SiblingInfo,
   type SwitchMarker,
@@ -241,6 +242,8 @@ interface Options {
   onCreated?: (id: ConversationId) => void;
   /** The page's title or order in the list may have changed. */
   onChanged?: () => void;
+  /** The project a page created by the first send goes in. */
+  projectId?: ProjectId | null;
 }
 
 const TEMP_USER = -1;
@@ -321,7 +324,7 @@ function withRealIds(t: Thread, r: SendResult): Thread {
  */
 export function useChatStream(
   conversationId: ConversationId | null,
-  { onCreated, onChanged }: Options = {},
+  { onCreated, onChanged, projectId }: Options = {},
 ): ChatStreamApi {
   const [thread, setThread] = useState<Thread | null>(null);
   const [loading, setLoading] = useState(conversationId !== null);
@@ -365,11 +368,14 @@ export function useChatStream(
   const genRef = useRef(0);
   const loadSeq = useRef(0);
   const callbacks = useRef({ onCreated, onChanged });
+  /** The project the next new page goes in (only the first send reads it). */
+  const projectRef = useRef<ProjectId | null>(projectId ?? null);
   useLayoutEffect(() => {
     threadRef.current = thread;
     streamingRef.current = streaming;
     busyRef.current = pending || streaming !== null;
     callbacks.current = { onCreated, onChanged };
+    projectRef.current = projectId ?? null;
   });
 
   const refresh = useCallback(async () => {
@@ -559,7 +565,7 @@ export function useChatStream(
           text,
           files.map((f) => f.id),
           think,
-          null,
+          c === null ? (projectRef.current ?? null) : null,
         ),
       );
     },

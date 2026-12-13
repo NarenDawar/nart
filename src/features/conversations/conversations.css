@@ -100,6 +100,68 @@
   width: 84%;
 }
 
+/* Projects, above the date groups */
+
+.pages__projects-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2rem;
+  padding-right: var(--space-1);
+}
+
+.pages__projects-head .pages__label {
+  flex: 1;
+}
+
+.project-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 2rem;
+  border-radius: var(--radius-control);
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.project-item:hover {
+  background: var(--panel-hi);
+}
+
+.project-item .page-item__open {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.project-item__folder {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.project-item__toggle svg {
+  transition: transform 120ms var(--ease-out);
+}
+
+.project-item__toggle[data-open="true"] svg {
+  transform: rotate(90deg);
+}
+
+.project-item__pages {
+  flex-basis: 100%;
+  padding-left: var(--space-3);
+}
+
+.project-item .pages__hint {
+  flex-basis: 100%;
+  padding-left: calc(2rem + var(--space-3));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-item__toggle svg {
+    transition: none;
+  }
+}
+
 /* One page in the list */
 
 .page-item__row {

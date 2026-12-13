@@ -15,6 +15,7 @@ vi.mock("./ipc/bindings", () => ({
     ),
     appStatus: vi.fn(),
     listConversations: vi.fn(),
+    listProjects: vi.fn(),
     getThread: vi.fn(),
     pageRoom: vi.fn(),
     engineStatus: vi.fn(),
@@ -61,6 +62,7 @@ beforeEach(() => {
   for (const f of Object.values(commands)) vi.mocked(f).mockReset();
   vi.mocked(commands.appStatus).mockResolvedValue({ kind: "ready", message: null });
   vi.mocked(commands.listConversations).mockResolvedValue([]);
+  vi.mocked(commands.listProjects).mockResolvedValue([]);
   vi.mocked(commands.pageRoom).mockResolvedValue({ room: 3000, limit: 3000 });
   vi.mocked(commands.engineStatus).mockResolvedValue({
     phase: "ready",

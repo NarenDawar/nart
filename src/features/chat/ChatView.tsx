@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { commands, events, type ConversationId } from "../../ipc/bindings";
+import { commands, events, type ConversationId, type ProjectId } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
 import { AboutChip } from "./AboutChip";
@@ -25,6 +25,10 @@ interface ChatViewProps {
   onPrinted?: () => void;
   /** The heading to use for the printed page. */
   printTitle?: string;
+  /** The project a page created by the first send goes in. */
+  projectId?: ProjectId | null;
+  /** The project's name, said on the blank page. */
+  projectName?: string;
 }
 
 const STARTERS = [
@@ -45,7 +49,13 @@ const STARTERS = [
 /** How close to the bottom still counts as "following" the reply. */
 const STICK_PX = 96;
 
-function BlankPage({ onPick }: { onPick: (text: string) => void }) {
+function BlankPage({
+  onPick,
+  projectName,
+}: {
+  onPick: (text: string) => void;
+  projectName?: string;
+}) {
   return (
     <section className="blank" aria-labelledby="blank-title">
       <h2 id="blank-title" className="blank__title">
@@ -55,6 +65,11 @@ function BlankPage({ onPick }: { onPick: (text: string) => void }) {
         Write anything below. It stays on this computer. The line on the left fills like ink as the
         model&rsquo;s memory of this page fills up.
       </p>
+      {projectName !== undefined && (
+        <p className="blank__project">
+          <Icon.Folder size={14} /> New page in {projectName}
+        </p>
+      )}
       <ul className="blank__starters">
         {STARTERS.map((s) => (
           <li key={s.label}>
@@ -110,10 +125,13 @@ export function ChatView({
   printRequested,
   onPrinted,
   printTitle,
+  projectId,
+  projectName,
 }: ChatViewProps) {
   /** The page id our own first send created; that change keeps the composer as is. */
   const createdHere = useRef<ConversationId | null>(null);
   const chat = useChatStream(conversationId, {
+    projectId,
     onCreated: (id) => {
       createdHere.current = id;
       onCreated?.(id);
@@ -333,7 +351,7 @@ export function ChatView({
         </button>
       </div>
     );
-  else if (messages.length === 0) body = <BlankPage onPick={pick} />;
+  else if (messages.length === 0) body = <BlankPage onPick={pick} projectName={projectName} />;
   else
     body = (
       <MessageList

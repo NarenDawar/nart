@@ -10,22 +10,27 @@ import { Compare } from "./features/compare/Compare";
 import { ConversationList, useConversations } from "./features/conversations/ConversationList";
 import { FirstRun, SetupFrame } from "./features/first-run/FirstRun";
 import { KeyMissingScreen } from "./features/first-run/KeyMissingScreen";
+import { ProjectView } from "./features/projects/ProjectView";
+import { useProjects } from "./features/projects/useProjects";
 import { Settings } from "./features/settings/Settings";
 import { useUpdate } from "./features/settings/useUpdate";
 import { UnlockScreen } from "./features/unlock/UnlockScreen";
-import { commands, type AppStatus, type ConversationId } from "./ipc/bindings";
+import { commands, type AppStatus, type ConversationId, type ProjectId } from "./ipc/bindings";
 import { errorText } from "./ipc/errors";
 import "./app/print.css";
 
 /** What the middle of the notebook shows. */
-type View = "page" | "settings" | "compare";
+type View = "page" | "settings" | "compare" | "project";
 
 /** The notebook itself: page list on the left, the page (or Settings, or Compare) in the middle. */
 function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void }) {
   const pages = useConversations();
+  const projects = useProjects();
   const updater = useUpdate();
   const [selected, setSelected] = useState<ConversationId | null>(null);
   const [view, setView] = useState<View>("page");
+  const [openProject, setOpenProject] = useState<ProjectId | null>(null);
+  const [newPageProject, setNewPageProject] = useState<ProjectId | null>(null);
   const [printId, setPrintId] = useState<ConversationId | null>(null);
   /** Where Settings opens when the page's picker sent the person there. */
   const [settingsFocus, setSettingsFocus] = useState<"models" | "presets" | "updates" | null>(null);
@@ -36,14 +41,22 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
     commands.getSettings().then(setAppearance, () => undefined);
   }, []);
 
+  const openProjectItem =
+    openProject === null ? null : (projects.items.find((p) => p.id === openProject) ?? null);
+  // A project that went away (deleted elsewhere) leaves the view on a blank page.
+  const projectMissing = view === "project" && openProjectItem === null;
+  const shownView: View = projectMissing ? "page" : view;
+
   const title =
-    view === "settings"
+    shownView === "settings"
       ? "Settings"
-      : view === "compare"
+      : shownView === "compare"
         ? "Compare"
-        : selected === null
-          ? "New page"
-          : (pages.items.find((p) => p.id === selected)?.title ?? "");
+        : shownView === "project"
+          ? (openProjectItem?.name ?? "")
+          : selected === null
+            ? "New page"
+            : (pages.items.find((p) => p.id === selected)?.title ?? "");
 
   const manage = (where: "models" | "presets") => {
     setSettingsFocus(where);
@@ -70,7 +83,7 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
   }, [view, selected]);
 
   const main = (() => {
-    switch (view) {
+    switch (shownView) {
       case "settings":
         return <Settings onDeleted={onDeleted} focus={settingsFocus} update={updater} />;
       case "compare":
@@ -88,9 +101,16 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
         return (
           <ChatView
             conversationId={selected}
+            projectId={selected === null ? newPageProject : null}
+            projectName={
+              selected === null && newPageProject !== null
+                ? projects.items.find((p) => p.id === newPageProject)?.name
+                : undefined
+            }
             onCreated={(id) => {
               setSelected(id);
               void refresh();
+              void projects.refresh();
             }}
             onChanged={() => void refresh()}
             onManage={manage}
@@ -101,6 +121,32 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
             printTitle={title}
           />
         );
+      case "project":
+        return openProjectItem === null ? null : (
+          <ProjectView
+            project={openProjectItem}
+            pages={pages.items.filter((p) => p.projectId === openProjectItem.id)}
+            onNewPage={() => {
+              setSelected(null);
+              setNewPageProject(openProjectItem.id);
+              setView("page");
+            }}
+            onOpenPage={(id) => {
+              setSelected(id);
+              setNewPageProject(null);
+              setView("page");
+            }}
+            onRename={(name) => projects.rename(openProjectItem.id, name)}
+            onSetInstructions={(text) => projects.setInstructions(openProjectItem.id, text)}
+            onDelete={async () => {
+              await projects.remove(openProjectItem.id);
+              await pages.refresh();
+              setOpenProject(null);
+              setView("page");
+              setSelected(null);
+            }}
+          />
+        );
     }
   })();
 
@@ -108,9 +154,10 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
     <AppShell
       sidebar={
         <Sidebar
-          current={view === "page" ? null : view}
+          current={shownView === "page" || shownView === "project" ? null : shownView}
           onNewPage={() => {
             setSelected(null);
+            setNewPageProject(null);
             setView("page");
           }}
           onOpenCompare={() => {
@@ -131,19 +178,34 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
         >
           <ConversationList
             items={pages.items}
+            projects={projects.items}
             loading={pages.loading}
             error={pages.error}
             search={pages.search}
             onSearch={pages.setSearch}
-            selectedId={view === "page" ? selected : null}
+            selectedId={shownView === "page" ? selected : null}
+            selectedProjectId={shownView === "project" ? openProject : null}
             onSelect={(id) => {
               setSelected(id);
+              setNewPageProject(null);
               setView("page");
+            }}
+            onOpenProject={(id) => {
+              setSelected(null);
+              setNewPageProject(null);
+              setOpenProject(id);
+              setView("project");
             }}
             onPrint={startPrint}
             onRename={pages.rename}
+            onCreateProject={projects.create}
+            onMove={async (c, p) => {
+              await projects.moveTo(c, p);
+              await pages.refresh();
+            }}
             onDelete={async (id) => {
               await pages.remove(id);
+              void projects.refresh();
               if (id === selected) setSelected(null);
             }}
           />
