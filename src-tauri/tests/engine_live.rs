@@ -53,6 +53,7 @@ async fn streams_a_reply() {
         top_k: None,
         min_p: None,
         repeat_penalty: None,
+        thinking_budget: None,
     };
     let t = Instant::now();
     let r = sup.engine().stream(req, tx, CancellationToken::new()).await;
@@ -168,6 +169,9 @@ async fn chat_service_sends_and_titles() {
         None,
         "Name three colors.",
         &[],
+        false,
+        None,
+        Vec::new(),
     )
     .await
     .unwrap();
