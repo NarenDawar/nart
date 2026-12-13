@@ -45,8 +45,8 @@ pub fn from_blob(b: &[u8]) -> Option<Vec<f32>> {
         return None;
     }
     let mut out = Vec::with_capacity(DIMS);
-    for bytes in b.chunks_exact(4) {
-        out.push(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+    for bytes in b.as_chunks::<4>().0 {
+        out.push(f32::from_le_bytes(*bytes));
     }
     Some(out)
 }

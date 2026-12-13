@@ -144,8 +144,8 @@ mod tests {
             assert!(
                 pair[1].text.contains(&tail),
                 "chunks do not overlap: {:?} / {:?}",
-                &pair[0].text,
-                &pair[1].text
+                pair[0].text,
+                pair[1].text
             );
         }
     }
