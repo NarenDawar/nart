@@ -238,6 +238,16 @@ export const commands = {
 	indexProject: (id: ProjectId, options?: InvokeOptions) => __TAURI_INVOKE<null>("index_project", { id }, options),
 	/**  The project's index counts, and whether a run is going on now. */
 	projectIndexStatus: (id: ProjectId, options?: InvokeOptions) => __TAURI_INVOKE<IndexStatus>("project_index_status", { id }, options),
+	/**  Whether the model is installed and whether it is downloading now. */
+	searchModelStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SearchModelStatus>("search_model_status", undefined, options),
+	/**
+	 *  Downloads the search model beside the chat models. Progress and the
+	 *  outcome arrive as `rag://search-model-download` events; listen before
+	 *  calling. Does nothing when it is installed or already downloading.
+	 */
+	downloadSearchModel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_search_model", undefined, options),
+	/**  Pauses the download. Starting it again resumes from where it stopped. */
+	cancelSearchModelDownload: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_search_model_download", undefined, options),
 	fasterEngineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<FasterEngineView>("faster_engine_status", undefined, options),
 	/**
 	 *  Downloads and unpacks the faster engine, then switches to it from the
@@ -318,6 +328,7 @@ export const events = {
 	engineDownload: makeEvent<FasterEngineProgress, FasterEngineProgress>("engine://download"),
 	netActivity: makeEvent<NetActivityEvent, NetActivityEvent>("net://activity"),
 	ragProgress: makeEvent<IndexStatus, IndexStatus>("rag://progress"),
+	ragSearchModelDownload: makeEvent<SearchModelDownload, SearchModelDownload>("rag://search-model-download"),
 	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
 	summonShown: makeEvent<SummonShown, SummonShown>("summon://shown"),
 	updateProgress: makeEvent<UpdateProgress, UpdateProgress>("update://progress"),
@@ -637,6 +648,8 @@ export type IndexStatus = {
 	skippedFiles: number,
 	leftOut: number,
 	chunks: number,
+	/**  Chunks that have a meaning vector. */
+	vectors: number,
 	indexedAt: number | null,
 	problem: string | null,
 };
@@ -896,6 +909,23 @@ export type Reveal = {
 };
 
 export type Role = "system" | "user" | "assistant";
+
+/**  The `rag://search-model-download` event, while the search model downloads. */
+export type SearchModelDownload = {
+	downloaded: number,
+	total: number | null,
+	bytesPerSec: number | null,
+	state: DownloadState,
+	/**  For `error`: what happened and what to do, in plain words. */
+	message: string | null,
+};
+
+/**  What the Settings row shows. */
+export type SearchModelStatus = {
+	installed: boolean,
+	sizeBytes: number,
+	downloading: boolean,
+};
 
 /**  Ids of the messages a send created (or, for `regenerate`, reused). */
 export type SendResult = {

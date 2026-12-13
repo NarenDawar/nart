@@ -6,8 +6,11 @@
 //! one more run instead of starting a second job (the folder may have changed).
 
 pub mod chunk;
+pub mod hybrid;
 pub mod index;
 pub mod search;
+pub mod search_model;
+pub mod vectors;
 pub mod walk;
 
 use crate::AppState;
@@ -96,6 +99,7 @@ fn failure(store: Option<&Store>, project: ProjectId, problem: String) -> index:
             skipped_files: 0,
             left_out: 0,
             chunks: 0,
+            vectors: 0,
             indexed_at: None,
             problem: None,
         });

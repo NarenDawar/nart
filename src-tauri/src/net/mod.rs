@@ -28,6 +28,8 @@ pub enum Purpose {
     UpdateDownload,
     /// Downloading the optional faster engine, after the person asked for it.
     EngineDownload,
+    /// Downloading the small embedding model used for meaning search.
+    SearchModelDownload,
     /// Every request to a remote engine (props, tokenize, chat).
     RemoteEngine,
 }
@@ -41,6 +43,7 @@ impl Purpose {
             Purpose::UpdateCheck => "update check",
             Purpose::UpdateDownload => "update download",
             Purpose::EngineDownload => "Downloading the faster engine",
+            Purpose::SearchModelDownload => "Downloading the search model",
             Purpose::RemoteEngine => "Remote engine",
         }
     }
