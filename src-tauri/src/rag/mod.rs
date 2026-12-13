@@ -9,6 +9,7 @@ pub mod chunk;
 pub mod embedder;
 pub mod hybrid;
 pub mod index;
+pub mod retrieve;
 pub mod search;
 pub mod search_model;
 pub mod vectors;

@@ -726,6 +726,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -994,6 +995,7 @@ mod tests {
                 &[],
                 false,
                 None,
+                Vec::new(),
             )
             .await;
             assert!(
@@ -1014,6 +1016,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1037,6 +1040,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1058,6 +1062,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();

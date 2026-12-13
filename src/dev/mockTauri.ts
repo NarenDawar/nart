@@ -205,6 +205,7 @@ function tm(message: Message, siblings?: ThreadMessage["siblings"]): ThreadMessa
     message,
     siblings: siblings ?? { index: 0, count: 1, ids: [message.id] },
     attachments: [],
+    sources: [],
     marker: null,
   };
 }
@@ -544,6 +545,7 @@ function addMarker(id: number, to: string, where: "local" | "remote") {
     },
     siblings: { index: 0, count: 1, ids: [markerId] },
     attachments: [],
+    sources: [],
     marker: { switch: "model", to, where },
   });
   t.leafId = markerId;
@@ -1685,6 +1687,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
           },
           siblings: { index: 0, count: 1, ids: [markerId] },
           attachments: [],
+          sources: [],
           marker: { switch: "preset", to: next.name, where: "local" },
         });
         t.leafId = markerId;
@@ -1725,6 +1728,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
           },
           siblings: { index: 0, count: 1, ids: [markerId] },
           attachments: [],
+          sources: [],
           marker: { switch: "model", to: target.name, where: "local" },
         });
         t.leafId = markerId;

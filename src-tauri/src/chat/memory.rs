@@ -321,7 +321,7 @@ pub async fn condense_detailed(
     // Smallest range whose projected use reaches the target (else the most we can take).
     let before = measure(
         engine,
-        &prompt::assemble(&path, &conds, system_prompt, &files),
+        &prompt::assemble(&path, &conds, system_prompt, &files, None),
     )
     .await?;
     let reaches_target = |k: usize| {
@@ -335,7 +335,7 @@ pub async fn condense_detailed(
             token_count: 0,
             created_at: 0,
         });
-        let msgs = prompt::assemble(&path, &with, system_prompt, &files);
+        let msgs = prompt::assemble(&path, &with, system_prompt, &files, None);
         async move {
             let after = engine.count_chat_tokens(&msgs).await?;
             let removed = before.used.saturating_sub(after);
@@ -460,7 +460,7 @@ mod tests {
     fn assembled(s: &Store, c: ConversationId, leaf: MessageId, sys: &str) -> Vec<ChatMessage> {
         let path = tree::path_to(s, leaf).unwrap();
         let conds = conversations::condensations_for(s, c).unwrap();
-        prompt::assemble(&path, &conds, sys, &Files::new())
+        prompt::assemble(&path, &conds, sys, &Files::new(), None)
     }
 
     fn user_text(r: &ChatRequest) -> String {

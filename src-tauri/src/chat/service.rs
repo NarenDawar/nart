@@ -25,7 +25,7 @@ use crate::store::Store;
 use crate::store::about;
 use crate::store::conversations::{
     self, AttachmentRef, ConversationId, Message, MessageId, MessageStatus, NewAttachment,
-    NewMessage, SwitchMarker,
+    NewMessage, Source, SourceRef, SwitchMarker,
 };
 use crate::store::presets::{self, Preset};
 use crate::store::projects::{self, ProjectId};
@@ -140,6 +140,12 @@ pub fn thinking_budget(max_tokens: u32) -> u32 {
     max_tokens * 6 / 10
 }
 
+/// How many characters of folder excerpts may be sent with one message: a
+/// quarter of the context (at most 1500) times 3.5.
+pub fn excerpt_budget_chars(context_size: u32) -> usize {
+    ((context_size / 4).min(1500) as f64 * 3.5) as usize
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadMessage {
@@ -147,6 +153,9 @@ pub struct ThreadMessage {
     pub siblings: tree::SiblingInfo,
     /// Files sent with this message (names and sizes, never their text).
     pub attachments: Vec<AttachmentRef>,
+    /// Folder excerpts sent with this user message (where they came from,
+    /// never their text). Empty for other messages.
+    pub sources: Vec<SourceRef>,
     /// Set when this row is a note that the model was switched here. Draw it
     /// as a quiet line from this data, not from `message.content`.
     pub marker: Option<SwitchMarker>,
@@ -500,7 +509,11 @@ async fn measure_branch(
         Some(c) => conversations::condensations_for(store, c)?,
         None => Vec::new(),
     };
-    memory::measure(engine, &prompt::assemble(&path, &conds, system, &files)).await
+    memory::measure(
+        engine,
+        &prompt::assemble(&path, &conds, system, &files, None),
+    )
+    .await
 }
 
 /// Room on the branch ending at `base`: tokens free now, and the most one
@@ -544,6 +557,8 @@ enum Ask {
         text: String,
         attachments: Vec<NewAttachment>,
         think: bool,
+        /// The folder excerpts found for this message, sent with it and saved.
+        sources: Vec<Source>,
         /// The project a page created by this send goes in (ignored when
         /// `conversation` is set: the page keeps its own).
         project: Option<ProjectId>,
@@ -559,29 +574,15 @@ async fn prepare(
     streams: &Arc<ActiveStreams>,
     ask: Ask,
 ) -> Result<PreparedReply> {
-    let (conversation, base, new_text, think, new_project) = match &ask {
+    let (conversation, base, think, new_project) = match &ask {
         Ask::New {
             conversation,
             parent,
-            text,
-            attachments,
             think,
             project,
-        } => (
-            *conversation,
-            *parent,
-            // The message as the model will read it: its files, then the text.
-            Some(attachments::with_new_files(text, attachments)),
-            *think,
-            *project,
-        ),
-        Ask::Again { user, think } => (
-            Some(user.conversation_id),
-            Some(user.id),
-            None,
-            *think,
-            None,
-        ),
+            ..
+        } => (*conversation, *parent, *think, *project),
+        Ask::Again { user, think } => (Some(user.conversation_id), Some(user.id), *think, None),
     };
     let project = match conversation {
         Some(_) => page_project(store, conversation),
@@ -599,6 +600,26 @@ async fn prepare(
     // The page's own model, taken with its slot held (a new page: the default).
     let first = engines.engine_for(conversation).await?;
     let engine: &dyn Engine = &*first;
+
+    // The excerpts sent with this message: fitted for a new one, reused as
+    // saved (already fitted) when writing another reply.
+    let sources = match &ask {
+        Ask::New { sources, .. } => {
+            prompt::fit_excerpts(sources, excerpt_budget_chars(engine.context_size()))
+        }
+        Ask::Again { user, .. } => conversations::sources_of(store, user.id)?,
+    };
+    // The message as the model will read it: its files, then its excerpts,
+    // then the text. Used only to count the new message on its own (R4).
+    let new_text = match &ask {
+        Ask::New {
+            text, attachments, ..
+        } => Some(prompt::with_excerpts(
+            &attachments::with_new_files(text, attachments),
+            &sources,
+        )),
+        Ask::Again { .. } => None,
+    };
 
     // The page's preset gives its system prompt and sampling. A page not
     // created yet uses Balanced.
@@ -698,7 +719,11 @@ async fn prepare(
                 attachments,
                 reply_slot,
             )?;
-            (u.ok_or(AppError::NotFound)?, a)
+            let user_id = u.ok_or(AppError::NotFound)?;
+            // The excerpts are saved with the message, before the reply
+            // request is built, so a regenerate can reuse them.
+            conversations::save_sources(store, user_id, &sources)?;
+            (user_id, a)
         }
         Ask::Again { user, .. } => {
             let (_, a) = conversations::insert_exchange(store, None, reply_slot)?;
@@ -711,7 +736,7 @@ async fn prepare(
         let path = tree::path_to(store, user_id)?;
         let conds = conversations::condensations_for(store, c)?;
         let files = attachments::files_for(store, &path)?;
-        let messages = prompt::assemble(&path, &conds, &system, &files);
+        let messages = prompt::assemble(&path, &conds, &system, &files, Some((user_id, &sources)));
         let prompt_tokens = match engine.count_chat_tokens(&messages).await {
             Ok(n) => n,
             Err(_) => usage.used.saturating_add(new_tokens),
@@ -791,6 +816,7 @@ pub async fn send_message(
     attachments: &[NewAttachment],
     think: bool,
     project: Option<ProjectId>,
+    sources: Vec<Source>,
 ) -> Result<PreparedReply> {
     if text.trim().is_empty() {
         return Err(AppError::Invalid(MSG_EMPTY.into()));
@@ -831,6 +857,7 @@ pub async fn send_message(
             text: text.to_string(),
             attachments: attachments.to_vec(),
             think,
+            sources,
             project,
         },
     )
@@ -889,6 +916,7 @@ pub async fn edit_message(
     user_message_id: MessageId,
     text: &str,
     attachments: Option<&[NewAttachment]>,
+    sources: Vec<Source>,
 ) -> Result<PreparedReply> {
     let original = conversations::get_message(store, user_message_id)?;
     if original.role != Role::User {
@@ -922,6 +950,7 @@ pub async fn edit_message(
             text: text.to_string(),
             attachments: files,
             think: false,
+            sources,
             project: None,
         },
     )
@@ -1177,6 +1206,7 @@ pub async fn get_thread(
                 &conds,
                 &system_for(store, &preset, page_project(store, Some(conversation_id))),
                 &files,
+                None,
             ),
         )
         .await
@@ -1201,10 +1231,19 @@ pub async fn get_thread(
             // show its fixed text as if someone had said it.
             continue;
         }
+        let sources = if m.role == Role::User {
+            conversations::sources_of(store, m.id)?
+                .iter()
+                .map(SourceRef::from)
+                .collect()
+        } else {
+            Vec::new()
+        };
         messages.push(ThreadMessage {
             message: m,
             siblings,
             attachments,
+            sources,
             marker,
         });
     }
@@ -1253,6 +1292,90 @@ mod tests {
         assert_eq!(thinking_budget(16), 9);
     }
 
+    #[test]
+    fn excerpt_budget_grows_with_the_context_then_stops() {
+        assert_eq!(excerpt_budget_chars(4096), 3584);
+        assert_eq!(excerpt_budget_chars(32768), 5250);
+        assert_eq!(excerpt_budget_chars(512), 448);
+    }
+
+    #[tokio::test]
+    async fn sources_are_sent_saved_and_reused_on_regenerate() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let streams = Arc::new(ActiveStreams::default());
+        let sources = vec![
+            Source {
+                rel_path: "notes/a.md".into(),
+                start_line: 1,
+                text: "the first excerpt".into(),
+            },
+            Source {
+                rel_path: "notes/b.md".into(),
+                start_line: 5,
+                text: "the second excerpt".into(),
+            },
+        ];
+        engine.push_reply("answer").push_reply("A title");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "what?",
+            &[],
+            false,
+            None,
+            sources.clone(),
+        )
+        .await
+        .unwrap();
+        let res = prepared.result;
+        run_reply(&store, prepared, &|_| {}).await;
+
+        // The reply request carries both excerpts before the question.
+        let last = engine.requests()[0].messages.last().unwrap().clone();
+        assert!(last.content.starts_with(prompt::EXCERPTS_LEAD));
+        assert!(last.content.contains("the first excerpt"));
+        assert!(last.content.contains("the second excerpt"));
+
+        // They are saved with the message.
+        let saved = conversations::sources_of(&store, res.user_message_id).unwrap();
+        assert_eq!(saved, sources);
+
+        // Writing the reply again reuses the same excerpts.
+        engine.push_reply("another answer");
+        let p = regenerate(&store, &engine, &streams, res.assistant_message_id)
+            .await
+            .unwrap();
+        run_reply(&store, p, &|_| {}).await;
+        let last = engine
+            .requests()
+            .last()
+            .unwrap()
+            .messages
+            .last()
+            .unwrap()
+            .clone();
+        assert!(last.content.starts_with(prompt::EXCERPTS_LEAD));
+        assert!(last.content.contains("the first excerpt"));
+        assert!(last.content.contains("the second excerpt"));
+
+        // The thread reports them for the interface.
+        let thread = get_thread(&store, Some(&engine), res.conversation_id, None)
+            .await
+            .unwrap();
+        let user = thread
+            .messages
+            .iter()
+            .find(|m| m.message.id == res.user_message_id)
+            .unwrap();
+        assert_eq!(user.sources.len(), 2);
+        assert_eq!(user.sources[0].rel_path, "notes/a.md");
+        assert_eq!(user.sources[1].start_line, 5);
+    }
+
     #[tokio::test]
     async fn about_fact_is_emitted_after_done() {
         let (_d, _k, store) = fresh();
@@ -1276,6 +1399,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1295,6 +1419,7 @@ mod tests {
             &[],
             false,
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1334,6 +1459,7 @@ mod tests {
             &[],
             false,
             Some(p.id),
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1369,6 +1495,7 @@ mod tests {
             &[],
             false,
             Some(ProjectId(999)),
+            Vec::new(),
         )
         .await
         .err()

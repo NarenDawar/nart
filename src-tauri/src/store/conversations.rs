@@ -183,6 +183,34 @@ impl From<&Attachment> for AttachmentRef {
     }
 }
 
+/// An excerpt from the project's folder, sent with a user message. It is a
+/// copy, kept with the message so a regenerate sends the same text even after
+/// the folder changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    pub rel_path: String,
+    pub start_line: u32,
+    pub text: String,
+}
+
+/// What the webview shows of a sent excerpt: where it came from, never its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRef {
+    pub rel_path: String,
+    pub start_line: u32,
+}
+
+impl From<&Source> for SourceRef {
+    fn from(s: &Source) -> Self {
+        SourceRef {
+            rel_path: s.rel_path.clone(),
+            start_line: s.start_line,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Condensation {
     pub id: i64,
@@ -559,6 +587,49 @@ pub fn attachments_for(store: &Store, id: MessageId) -> Result<Vec<Attachment>> 
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Replaces every excerpt saved for `message` with `sources`, in `ord` order,
+/// in one transaction so a regenerate never sees a half-written set.
+pub fn save_sources(store: &Store, message: MessageId, sources: &[Source]) -> Result<()> {
+    let conn = store.conn();
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM message_sources WHERE message_id = ?1",
+        params![message.0],
+    )?;
+    for (ord, s) in sources.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO message_sources (message_id, ord, rel_path, start_line, text)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                message.0,
+                ord as i64,
+                s.rel_path,
+                s.start_line as i64,
+                s.text
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// The excerpts sent with `message`, in `ord` order.
+pub fn sources_of(store: &Store, message: MessageId) -> Result<Vec<Source>> {
+    let conn = store.conn();
+    let mut stmt = conn.prepare(
+        "SELECT rel_path, start_line, text FROM message_sources
+          WHERE message_id = ?1 ORDER BY ord",
+    )?;
+    let rows = stmt.query_map(params![message.0], |r| {
+        Ok(Source {
+            rel_path: r.get(0)?,
+            start_line: r.get::<_, i64>(1)?.max(0) as u32,
+            text: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn get_message(store: &Store, id: MessageId) -> Result<Message> {
@@ -959,6 +1030,43 @@ mod tests {
         let r2 = insert_message(&s, NewMessage::user(c, None, "q edited")).unwrap();
         let ids: Vec<_> = root_messages(&s, c).unwrap().iter().map(|m| m.id).collect();
         assert_eq!(ids, vec![r1, r2]);
+    }
+
+    #[test]
+    fn sources_round_trip_replace_and_cascade() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None, None).unwrap();
+        let m = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
+        assert!(sources_of(&s, m).unwrap().is_empty());
+        let first = vec![
+            Source {
+                rel_path: "a.txt".into(),
+                start_line: 3,
+                text: "alpha".into(),
+            },
+            Source {
+                rel_path: "b.txt".into(),
+                start_line: 9,
+                text: "beta".into(),
+            },
+        ];
+        save_sources(&s, m, &first).unwrap();
+        assert_eq!(sources_of(&s, m).unwrap(), first);
+        // Replacing removes the earlier rows.
+        let second = vec![Source {
+            rel_path: "c.txt".into(),
+            start_line: 1,
+            text: "gamma".into(),
+        }];
+        save_sources(&s, m, &second).unwrap();
+        assert_eq!(sources_of(&s, m).unwrap(), second);
+        // Deleting the page takes its excerpts with it.
+        delete_conversation(&s, c).unwrap();
+        let n: i64 = s
+            .conn()
+            .query_row("SELECT count(*) FROM message_sources", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]
