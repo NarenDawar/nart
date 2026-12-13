@@ -82,6 +82,7 @@ let projects: Project[] = [
     folder: null,
     createdAt: now,
     pageCount: 0,
+    indexedAt: null,
   },
 ];
 
@@ -1787,6 +1788,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         folder: null,
         createdAt: Date.now(),
         pageCount: 0,
+        indexedAt: null,
       };
       projects.push(created);
       return clone(projectView(created)) as T;

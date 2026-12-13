@@ -30,6 +30,7 @@ function project(overrides: Partial<Project> = {}): Project {
     folder: null,
     createdAt: 1,
     pageCount: 0,
+    indexedAt: null,
     ...overrides,
   };
 }
