@@ -4,9 +4,9 @@
 //! nothing in the folder is written. A file is read again only when its size
 //! or modification time changed, so a run with no changes touches no rows.
 
-use super::{chunk, walk};
+use super::{chunk, search_model, vectors, walk};
 use crate::chat::attachments;
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::store::Store;
 use crate::store::projects::{self, ProjectId};
 use rusqlite::params;
@@ -34,6 +34,8 @@ pub struct IndexStatus {
     pub skipped_files: u32,
     pub left_out: u32,
     pub chunks: u32,
+    /// Chunks that have a meaning vector.
+    pub vectors: u32,
     pub indexed_at: Option<i64>,
     pub problem: Option<String>,
 }
@@ -49,22 +51,26 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn counts(store: &Store, project: ProjectId) -> Result<(u32, u32, u32)> {
-    let conn = store.conn();
-    let (indexed, skipped, chunks): (i64, i64, i64) = conn.query_row(
-        "SELECT
-            (SELECT count(*) FROM project_files WHERE project_id = ?1 AND status = 'ok'),
-            (SELECT count(*) FROM project_files WHERE project_id = ?1 AND status = 'skipped'),
-            (SELECT count(*) FROM chunks c
-               JOIN project_files f ON f.id = c.file_id
-              WHERE f.project_id = ?1)",
-        params![project.0],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+fn counts(store: &Store, project: ProjectId) -> Result<(u32, u32, u32, u32)> {
+    let (indexed, skipped, chunks): (i64, i64, i64) = {
+        let conn = store.conn();
+        conn.query_row(
+            "SELECT
+                (SELECT count(*) FROM project_files WHERE project_id = ?1 AND status = 'ok'),
+                (SELECT count(*) FROM project_files WHERE project_id = ?1 AND status = 'skipped'),
+                (SELECT count(*) FROM chunks c
+                   JOIN project_files f ON f.id = c.file_id
+                  WHERE f.project_id = ?1)",
+            params![project.0],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
+    };
+    let vectors = vectors::count(store, project)?;
     Ok((
         indexed.max(0) as u32,
         skipped.max(0) as u32,
         chunks.max(0) as u32,
+        vectors,
     ))
 }
 
@@ -79,7 +85,8 @@ fn report(
     indexed_at: Option<i64>,
     problem: Option<String>,
 ) -> IndexStatus {
-    let (indexed_files, skipped_files, chunks) = counts(store, project).unwrap_or((0, 0, 0));
+    let (indexed_files, skipped_files, chunks, vectors) =
+        counts(store, project).unwrap_or((0, 0, 0, 0));
     IndexStatus {
         project_id: project,
         running,
@@ -89,6 +96,7 @@ fn report(
         skipped_files,
         left_out,
         chunks,
+        vectors,
         indexed_at,
         problem,
     }
@@ -97,7 +105,7 @@ fn report(
 /// Counts for the project view, from the tables.
 pub fn status(store: &Store, project: ProjectId) -> Result<IndexStatus> {
     let p = projects::get(store, project)?;
-    let (indexed_files, skipped_files, chunks) = counts(store, project)?;
+    let (indexed_files, skipped_files, chunks, vectors) = counts(store, project)?;
     Ok(IndexStatus {
         project_id: project,
         running: false,
@@ -107,6 +115,7 @@ pub fn status(store: &Store, project: ProjectId) -> Result<IndexStatus> {
         skipped_files,
         left_out: 0,
         chunks,
+        vectors,
         indexed_at: p.indexed_at,
         problem: None,
     })
@@ -340,6 +349,49 @@ pub fn update(
     Ok(st)
 }
 
+const MSG_BAD_VECTOR: &str = "The search model sent a vector this app could not use. Try again.";
+
+/// Gives every chunk of the project without a vector one, [`BATCH`] at a
+/// time, oldest first. `embed` turns texts into raw vectors (prepared here
+/// with [`vectors::prepare`]; a vector that cannot be prepared is an error).
+/// Checks `cancel` before each batch; calls `progress(done, total)` after each
+/// batch, with `total` the number of chunks without a vector at the start.
+/// Returns how many were added.
+#[allow(clippy::type_complexity)]
+pub fn embed_missing(
+    store: &Store,
+    project: ProjectId,
+    embed: &dyn Fn(&[String]) -> Result<Vec<Vec<f32>>>,
+    progress: &dyn Fn(u32, u32),
+    cancel: &AtomicBool,
+) -> Result<u32> {
+    let (_, _, chunks, with_vector) = counts(store, project)?;
+    let total = chunks.saturating_sub(with_vector);
+    let mut done: u32 = 0;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let batch = vectors::missing(store, project, search_model::BATCH)?;
+        if batch.is_empty() {
+            break;
+        }
+        let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
+        let raw = embed(&texts)?;
+        if raw.len() != batch.len() {
+            return Err(AppError::Failed(MSG_BAD_VECTOR.into()));
+        }
+        for ((chunk_id, _), raw_vec) in batch.iter().zip(raw.iter()) {
+            let prepared =
+                vectors::prepare(raw_vec).ok_or_else(|| AppError::Failed(MSG_BAD_VECTOR.into()))?;
+            vectors::store(store, *chunk_id, &prepared)?;
+        }
+        done = done.saturating_add(batch.len() as u32);
+        progress(done, total);
+    }
+    Ok(done)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +578,97 @@ mod tests {
         assert_eq!(st.indexed_files, 0);
         assert_eq!(st.chunks, 0);
         assert!(st.indexed_at.is_none());
+    }
+
+    fn project_with_chunks(store: &Store, n: usize) -> ProjectId {
+        let p = projects::create(store, "P").unwrap();
+        let conn = store.conn();
+        conn.execute(
+            "INSERT INTO project_files (project_id, rel_path, size, mtime, status)
+             VALUES (?1, 'a.txt', 0, 0, 'ok')",
+            params![p.id.0],
+        )
+        .unwrap();
+        let file_id = conn.last_insert_rowid();
+        for i in 0..n {
+            conn.execute(
+                "INSERT INTO chunks (file_id, ord, start_line, text) VALUES (?1, ?2, 1, ?3)",
+                params![file_id, i as i64, format!("chunk {i}")],
+            )
+            .unwrap();
+        }
+        p.id
+    }
+
+    fn unit_vector() -> Vec<f32> {
+        vec![1.0f32; crate::rag::vectors::DIMS]
+    }
+
+    #[test]
+    fn embed_missing_works_in_batches_and_reruns_add_nothing() {
+        let (_d, _k, store) = fresh();
+        let id = project_with_chunks(&store, 20);
+        let calls = std::cell::Cell::new(0u32);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let embed = |texts: &[String]| {
+            calls.set(calls.get() + 1);
+            Ok::<_, AppError>(texts.iter().map(|_| unit_vector()).collect())
+        };
+        let progress = |done: u32, total: u32| seen.borrow_mut().push((done, total));
+
+        let added = embed_missing(&store, id, &embed, &progress, &AtomicBool::new(false)).unwrap();
+        assert_eq!(added, 20);
+        assert_eq!(calls.get(), 2, "20 chunks are 16 + 4");
+        assert_eq!(*seen.borrow(), vec![(16, 20), (20, 20)]);
+        assert_eq!(crate::rag::vectors::count(&store, id).unwrap(), 20);
+        assert_eq!(status(&store, id).unwrap().vectors, 20);
+
+        // Everything has a vector now: a rerun adds nothing.
+        let added = embed_missing(&store, id, &embed, &progress, &AtomicBool::new(false)).unwrap();
+        assert_eq!(added, 0);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn cancel_stops_between_batches() {
+        let (_d, _k, store) = fresh();
+        let id = project_with_chunks(&store, 20);
+        let cancel = AtomicBool::new(false);
+        let calls = std::cell::Cell::new(0u32);
+        let embed = |texts: &[String]| {
+            calls.set(calls.get() + 1);
+            Ok::<_, AppError>(texts.iter().map(|_| unit_vector()).collect())
+        };
+        let progress = |done: u32, _total: u32| {
+            if done >= 16 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        };
+        let added = embed_missing(&store, id, &embed, &progress, &cancel).unwrap();
+        assert_eq!(added, 16);
+        assert_eq!(calls.get(), 1, "the second batch is not embedded");
+        assert_eq!(crate::rag::vectors::count(&store, id).unwrap(), 16);
+    }
+
+    fn chunk_vectors(store: &Store) -> i64 {
+        store
+            .conn()
+            .query_row("SELECT count(*) FROM chunk_vectors", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn clearing_the_index_removes_chunk_vectors_too() {
+        let (_d, _k, store) = fresh();
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "a.txt", "alpha beta");
+        let id = project_with_folder(&store, root.path());
+        run(&store, id);
+        for chunk_id in chunk_ids(&store) {
+            crate::rag::vectors::store(&store, chunk_id, &unit_vector()).unwrap();
+        }
+        assert!(chunk_vectors(&store) > 0);
+        clear(&store, id).unwrap();
+        assert_eq!(chunk_vectors(&store), 0);
     }
 }

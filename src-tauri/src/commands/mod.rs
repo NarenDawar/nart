@@ -14,5 +14,6 @@ pub mod privacy;
 pub mod projects;
 pub mod rag;
 pub mod remote;
+pub mod search_model;
 pub mod settings;
 pub mod updates;

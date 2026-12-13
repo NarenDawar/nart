@@ -114,12 +114,15 @@ pub const API_KEY_ENV: &str = "LLAMA_API_KEY";
 /// Command-line arguments. The API key is not among them; see `server_command`.
 /// `small_batches`: the PC has no usable graphics chip (see
 /// `small_batches_for`); the processor-only path (`-ngl 0`) always gets them.
+/// `embedding`: start as an embedding server (`--embeddings --pooling last`),
+/// with one prompt batch the size of the context.
 pub fn server_args(
     model: &Path,
     ctx: u32,
     gpu_layers: i32,
     port: u16,
     small_batches: bool,
+    embedding: bool,
 ) -> Vec<String> {
     let mut args = vec![
         "-m".into(),
@@ -141,7 +144,20 @@ pub fn server_args(
         "--jinja".into(),
         "--no-webui".into(),
     ];
-    if small_batches || gpu_layers == CPU_ONLY_LAYERS {
+    if embedding {
+        // Embedding server: mean-free "last" pooling, and one prompt batch
+        // the size of the context, instead of the small progress batches.
+        let ctx = ctx.to_string();
+        args.extend([
+            "-b".to_string(),
+            ctx.clone(),
+            "-ub".to_string(),
+            ctx,
+            "--embeddings".to_string(),
+            "--pooling".to_string(),
+            "last".to_string(),
+        ]);
+    } else if small_batches || gpu_layers == CPU_ONLY_LAYERS {
         // The server reports prompt progress once per batch. With the
         // default `-b 2048` one batch can take minutes on a processor; small
         // batches keep the events coming (see `engine::stall`). A working
@@ -256,6 +272,7 @@ where
 }
 
 /// The full server command: arguments, the key in `LLAMA_API_KEY`, no window.
+#[allow(clippy::too_many_arguments)]
 pub fn server_command(
     binary: &Path,
     model: &Path,
@@ -264,14 +281,22 @@ pub fn server_command(
     port: u16,
     key: &str,
     small_batches: bool,
+    embedding: bool,
 ) -> Command {
     let mut cmd = Command::new(binary);
-    cmd.args(server_args(model, ctx, gpu_layers, port, small_batches))
-        .env(API_KEY_ENV, key)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args(server_args(
+        model,
+        ctx,
+        gpu_layers,
+        port,
+        small_batches,
+        embedding,
+    ))
+    .env(API_KEY_ENV, key)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
     if let Some(dir) = binary.parent().filter(|d| !d.as_os_str().is_empty()) {
         // The server's DLLs sit next to it.
         cmd.current_dir(dir);
@@ -370,6 +395,7 @@ struct ServerLauncher {
     gpu_layers: i32,
     key: String,
     small_batches: bool,
+    embedding: bool,
     /// Set by the output readers; see `Launcher::saw_no_usable_gpu`.
     no_usable_gpu: Arc<std::sync::atomic::AtomicBool>,
     /// Set by the output readers; see `Launcher::saw_gpu_offload`.
@@ -387,6 +413,7 @@ impl Launcher for ServerLauncher {
             port,
             &self.key,
             self.small_batches,
+            self.embedding,
         )
         .spawn()
         .map_err(|e| {
@@ -681,6 +708,28 @@ impl Supervisor {
         gpu_layers: i32,
         small_batches: bool,
     ) -> Result<Supervisor> {
+        Self::start_with_binary_opts(binary, model_path, ctx, gpu_layers, small_batches, false)
+            .await
+    }
+
+    /// Starts llama-server as an embedding server: a context of 8192, the
+    /// small progress batches off, and `--embeddings --pooling last`.
+    pub async fn start_embedding(
+        binary: &Path,
+        model_path: &Path,
+        gpu_layers: i32,
+    ) -> Result<Supervisor> {
+        Self::start_with_binary_opts(binary, model_path, 8192, gpu_layers, false, true).await
+    }
+
+    async fn start_with_binary_opts(
+        binary: &Path,
+        model_path: &Path,
+        ctx: u32,
+        gpu_layers: i32,
+        small_batches: bool,
+        embedding: bool,
+    ) -> Result<Supervisor> {
         if !binary.is_file() {
             return Err(AppError::EngineBlocked(msg_engine_blocked()));
         }
@@ -693,6 +742,7 @@ impl Supervisor {
             gpu_layers,
             key: key.clone(),
             small_batches,
+            embedding,
             no_usable_gpu: Arc::default(),
             gpu_offload: Arc::default(),
         });
@@ -904,7 +954,7 @@ pub(crate) mod tests {
 
     #[test]
     fn server_args_bind_localhost_and_keep_key_out_of_argv() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false);
+        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false, false);
         assert!(a.windows(2).any(|w| w == ["--host", "127.0.0.1"]));
         assert!(a.contains(&"--jinja".to_string()));
         assert!(!a.iter().any(|s| s.contains("api-key")));
@@ -916,6 +966,7 @@ pub(crate) mod tests {
             99,
             51234,
             "sekrit",
+            false,
             false,
         );
         let std = cmd.as_std();
@@ -931,7 +982,7 @@ pub(crate) mod tests {
 
     #[test]
     fn server_args_carry_model_ctx_layers_port() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false);
+        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false, false);
         for pair in [
             ["-m", "m.gguf"],
             ["-c", "8192"],
@@ -945,6 +996,20 @@ pub(crate) mod tests {
 
     fn small_batch_flags(a: &[String]) -> bool {
         a.windows(2).any(|w| w == ["-b", "256"]) && a.windows(2).any(|w| w == ["-ub", "256"])
+    }
+
+    #[test]
+    fn embedding_args_carry_pooling_and_ctx_batches() {
+        let a = server_args(Path::new("m.gguf"), 8192, 0, 51234, true, true);
+        assert!(
+            a.windows(2).any(|w| w == ["--embeddings", "--pooling"]),
+            "{a:?}"
+        );
+        assert!(a.windows(2).any(|w| w == ["--pooling", "last"]), "{a:?}");
+        // One batch the size of the context, replacing the small batches.
+        assert!(a.windows(2).any(|w| w == ["-b", "8192"]), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["-ub", "8192"]), "{a:?}");
+        assert!(!a.iter().any(|s| s == "256"), "{a:?}");
     }
 
     fn hw_with(gpus: Vec<crate::hardware::GpuInfo>) -> HardwareInfo {
@@ -996,7 +1061,14 @@ pub(crate) mod tests {
     fn no_gpu_adapter_uses_small_batches_first_launch() {
         let small = small_batches_for(&hw_with(vec![]), false);
         assert!(small);
-        let a = server_args(Path::new("m.gguf"), 8192, DEFAULT_GPU_LAYERS, 51234, small);
+        let a = server_args(
+            Path::new("m.gguf"),
+            8192,
+            DEFAULT_GPU_LAYERS,
+            51234,
+            small,
+            false,
+        );
         assert!(a.windows(2).any(|w| w == ["-ngl", "99"]));
         assert!(small_batch_flags(&a), "{a:?}");
     }
@@ -1032,7 +1104,14 @@ pub(crate) mod tests {
         assert!(engine_cpu_only(&store));
         // Later launches: small batches even though an adapter is listed.
         let small = small_batches_for(&hw_with(vec![igpu()]), engine_cpu_only(&store));
-        let a = server_args(Path::new("m.gguf"), 8192, DEFAULT_GPU_LAYERS, 51234, small);
+        let a = server_args(
+            Path::new("m.gguf"),
+            8192,
+            DEFAULT_GPU_LAYERS,
+            51234,
+            small,
+            false,
+        );
         assert!(small_batch_flags(&a), "{a:?}");
     }
 
@@ -1057,20 +1136,41 @@ pub(crate) mod tests {
 
         let small = small_batches_for(&hw_with(vec![igpu()]), false);
         assert!(!small);
-        let a = server_args(Path::new("m.gguf"), 8192, DEFAULT_GPU_LAYERS, 51234, small);
+        let a = server_args(
+            Path::new("m.gguf"),
+            8192,
+            DEFAULT_GPU_LAYERS,
+            51234,
+            small,
+            false,
+        );
         assert!(!a.iter().any(|s| s == "-b" || s == "-ub"), "{a:?}");
     }
 
     /// On the processor, small batches make prompt progress arrive often.
     #[test]
     fn cpu_path_uses_small_batches() {
-        let a = server_args(Path::new("m.gguf"), 8192, CPU_ONLY_LAYERS, 51234, false);
+        let a = server_args(
+            Path::new("m.gguf"),
+            8192,
+            CPU_ONLY_LAYERS,
+            51234,
+            false,
+            false,
+        );
         assert!(a.windows(2).any(|w| w == ["-ngl", "0"]));
         assert!(a.windows(2).any(|w| w == ["-b", "256"]), "{a:?}");
         assert!(a.windows(2).any(|w| w == ["-ub", "256"]), "{a:?}");
 
         // The graphics-card path keeps the server's own batch sizes.
-        let g = server_args(Path::new("m.gguf"), 8192, DEFAULT_GPU_LAYERS, 51234, false);
+        let g = server_args(
+            Path::new("m.gguf"),
+            8192,
+            DEFAULT_GPU_LAYERS,
+            51234,
+            false,
+            false,
+        );
         assert!(!g.iter().any(|s| s == "-b" || s == "-ub"), "{g:?}");
     }
 
@@ -1467,7 +1567,7 @@ pub(crate) mod tests {
 
     #[test]
     fn server_args_ask_for_one_slot() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false);
+        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false, false);
         assert!(a.windows(2).any(|w| w == ["-np", "1"]), "{a:?}");
     }
 

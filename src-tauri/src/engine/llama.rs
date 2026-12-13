@@ -236,6 +236,58 @@ impl LlamaEngine {
                 .boxed(),
         ))
     }
+
+    /// Raw meaning vectors for `inputs`, ordered as the inputs were. POSTs
+    /// `/v1/embeddings`; a count mismatch or unreadable body is `MSG_UNREADABLE`
+    /// with a line in the diagnostics log.
+    pub async fn embed(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.ready().await?;
+        let body = serde_json::json!({ "input": inputs });
+        let resp = self
+            .client
+            .post(self.url("/v1/embeddings"))
+            .bearer_auth(&self.api_key)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .timeout(Duration::from_secs(180))
+            .send()
+            .await
+            .map_err(|_| AppError::Engine(MSG_NOT_RESPONDING.into()))?;
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .map_err(|_| AppError::Engine(MSG_NOT_RESPONDING.into()))?;
+        if !status.is_success() {
+            return Err(self.status_error("/v1/embeddings", status.as_u16(), &text));
+        }
+        let value: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                push_log(
+                    &self.log,
+                    format!(
+                        "engine /v1/embeddings sent unreadable JSON ({e}): {}",
+                        snippet(&text)
+                    ),
+                );
+                return Err(AppError::Engine(MSG_UNREADABLE.into()));
+            }
+        };
+        match parse_embeddings(&value, inputs.len()) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                push_log(
+                    &self.log,
+                    format!(
+                        "engine /v1/embeddings sent an unreadable answer: {}",
+                        snippet(&text)
+                    ),
+                );
+                Err(e)
+            }
+        }
+    }
 }
 
 /// The sidecar's reply body, read with a silence limit per read.
@@ -305,6 +357,32 @@ impl Wire for LlamaEngine {
     fn report_hang(&self) {
         LlamaEngine::report_hang(self);
     }
+}
+
+/// Reads `data[*].embedding` from an embeddings answer, ordered by
+/// `data[*].index`. Every index in `0..n` must be present exactly once; any
+/// other shape is `MSG_UNREADABLE`.
+fn parse_embeddings(v: &Value, n: usize) -> Result<Vec<Vec<f32>>> {
+    let unreadable = || AppError::Engine(MSG_UNREADABLE.into());
+    let data = v["data"].as_array().ok_or_else(unreadable)?;
+    if data.len() != n {
+        return Err(unreadable());
+    }
+    let mut out: Vec<Option<Vec<f32>>> = vec![None; n];
+    for item in data {
+        let index = usize::try_from(item["index"].as_u64().ok_or_else(unreadable)?)
+            .map_err(|_| unreadable())?;
+        if index >= n || out[index].is_some() {
+            return Err(unreadable());
+        }
+        let numbers = item["embedding"].as_array().ok_or_else(unreadable)?;
+        let mut vec = Vec::with_capacity(numbers.len());
+        for x in numbers {
+            vec.push(x.as_f64().ok_or_else(unreadable)? as f32);
+        }
+        out[index] = Some(vec);
+    }
+    out.into_iter().map(|o| o.ok_or_else(unreadable)).collect()
 }
 
 /// A plain message for an error status from the server. The raw body is
@@ -422,6 +500,38 @@ mod tests {
         let raw = r#"{"error":{"message":"the request exceeds the available context size"}}"#;
         assert!(status_message(400, raw).contains("longer than the model can read"));
         assert!(!status_message(500, r#"{"error":{"message":"secret"}}"#).contains("secret"));
+    }
+
+    #[test]
+    fn embeddings_follow_the_index_whatever_the_order() {
+        let v = json!({
+            "data": [
+                {"index": 1, "embedding": [0.5, 0.25]},
+                {"index": 0, "embedding": [1.0, 2.0]}
+            ]
+        });
+        assert_eq!(
+            parse_embeddings(&v, 2).unwrap(),
+            vec![vec![1.0, 2.0], vec![0.5, 0.25]]
+        );
+    }
+
+    #[test]
+    fn a_count_mismatch_or_missing_index_is_unreadable() {
+        let short = json!({"data": [{"index": 0, "embedding": [1.0]}]});
+        assert!(matches!(
+            parse_embeddings(&short, 2),
+            Err(AppError::Engine(m)) if m == MSG_UNREADABLE
+        ));
+        let repeated = json!({
+            "data": [
+                {"index": 0, "embedding": [1.0]},
+                {"index": 0, "embedding": [2.0]}
+            ]
+        });
+        assert!(parse_embeddings(&repeated, 2).is_err());
+        let no_data = json!({"error": "nope"});
+        assert!(parse_embeddings(&no_data, 0).is_err());
     }
 
     #[test]
