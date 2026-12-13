@@ -228,6 +228,16 @@ export const commands = {
 	deleteProject: (id: ProjectId, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_project", { id }, options),
 	/**  Put a page in a project, or take it out with `null`. */
 	setConversationProject: (conversationId: ConversationId, projectId: ProjectId | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_conversation_project", { conversationId, projectId }, options),
+	/**
+	 *  Chooses (or clears, with `None`) the folder whose files the project
+	 *  indexes. A new folder starts indexing at once; the same folder only
+	 *  refreshes.
+	 */
+	setProjectFolder: (id: ProjectId, folder: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Project>("set_project_folder", { id, folder }, options),
+	/**  Indexes the project's folder again. Does nothing when it has no folder. */
+	indexProject: (id: ProjectId, options?: InvokeOptions) => __TAURI_INVOKE<null>("index_project", { id }, options),
+	/**  The project's index counts, and whether a run is going on now. */
+	projectIndexStatus: (id: ProjectId, options?: InvokeOptions) => __TAURI_INVOKE<IndexStatus>("project_index_status", { id }, options),
 	fasterEngineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<FasterEngineView>("faster_engine_status", undefined, options),
 	/**
 	 *  Downloads and unpacks the faster engine, then switches to it from the
@@ -307,6 +317,7 @@ export const events = {
 	compareStream: makeEvent<CompareStream, CompareStream>("compare://stream"),
 	engineDownload: makeEvent<FasterEngineProgress, FasterEngineProgress>("engine://download"),
 	netActivity: makeEvent<NetActivityEvent, NetActivityEvent>("net://activity"),
+	ragProgress: makeEvent<IndexStatus, IndexStatus>("rag://progress"),
 	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
 	summonShown: makeEvent<SummonShown, SummonShown>("summon://shown"),
 	updateProgress: makeEvent<UpdateProgress, UpdateProgress>("update://progress"),
@@ -616,6 +627,20 @@ export type HfRepo = {
 	licenseNote: string | null,
 };
 
+/**  What the project view and the progress event show. */
+export type IndexStatus = {
+	projectId: ProjectId,
+	running: boolean,
+	filesDone: number,
+	filesTotal: number,
+	indexedFiles: number,
+	skippedFiles: number,
+	leftOut: number,
+	chunks: number,
+	indexedAt: number | null,
+	problem: string | null,
+};
+
 export type InstalledView = {
 	id: number,
 	name: string,
@@ -821,6 +846,8 @@ export type Project = {
 	folder: string | null,
 	createdAt: number,
 	pageCount: number,
+	/**  When the folder index was last brought up to date, in seconds. */
+	indexedAt: number | null,
 };
 
 export type ProjectId = number;
