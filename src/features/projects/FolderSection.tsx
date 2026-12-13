@@ -120,7 +120,9 @@ export function FolderSection({
 
   const check = useCallback(() => {
     setProblem(null);
-    void commands.indexProject(project.id);
+    commands.indexProject(project.id).catch((e: unknown) => {
+      setProblem(errorText(e));
+    });
   }, [project.id]);
 
   const running = status?.running ?? false;
