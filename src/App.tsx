@@ -205,6 +205,7 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
             }}
             onDelete={async (id) => {
               await pages.remove(id);
+              void projects.refresh();
               if (id === selected) setSelected(null);
             }}
           />

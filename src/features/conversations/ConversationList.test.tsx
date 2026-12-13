@@ -137,3 +137,15 @@ test("Remove from project takes the page out", async () => {
 
   expect(onMove).toHaveBeenCalledWith(7, null);
 });
+
+test("the project holding the open page starts open and can still be closed", async () => {
+  const { user } = renderList({
+    items: [summary({ projectId: 1 })],
+    projects: [project()],
+    selectedId: 7,
+  });
+
+  expect(screen.getByRole("button", { name: "Tides" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Hide pages in Thesis" }));
+  expect(screen.queryByRole("button", { name: "Tides" })).not.toBeInTheDocument();
+});

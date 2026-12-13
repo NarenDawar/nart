@@ -612,7 +612,8 @@ export function ConversationList({
 }: ConversationListProps) {
   const [deleting, setDeleting] = useState<ConversationSummary | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
-  const [expanded, setExpanded] = useState<Set<ProjectId>>(() => new Set());
+  /** Projects the person opened or closed by hand; the rest follow the selected page. */
+  const [expanded, setExpanded] = useState<Map<ProjectId, boolean>>(() => new Map());
   const searching = search.trim() !== "";
   const selectedProject = items.find((i) => i.id === selectedId)?.projectId ?? null;
   const groups = groupByDate(
@@ -620,13 +621,10 @@ export function ConversationList({
     now ?? new Date(),
   );
 
+  const isOpen = (id: ProjectId) => expanded.get(id) ?? selectedProject === id;
+
   const toggle = (id: ProjectId) => {
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setExpanded((current) => new Map(current).set(id, !isOpen(id)));
   };
 
   let body;
@@ -672,7 +670,7 @@ export function ConversationList({
               <ul className="pages__list">
                 {projects.map((project) => {
                   const projectPages = items.filter((i) => i.projectId === project.id);
-                  const open = expanded.has(project.id) || selectedProject === project.id;
+                  const open = isOpen(project.id);
                   return (
                     <li key={project.id} className="project-item">
                       <button
