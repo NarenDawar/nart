@@ -11,7 +11,7 @@
   <a href="LICENSE">MIT license</a>
 </p>
 
-Nart is a notebook for writing with an AI model that runs on your own Windows PC. You write on a page, the model answers on the same page, and nothing leaves the computer unless you ask for it: no account, no cloud, no telemetry. It is free and open source under the MIT license.
+Nart is a private AI chat app for Windows: a notebook for writing with a local AI model (LLM) that runs on your own PC. You write on a page, the model answers on the same page, and nothing leaves the computer unless you ask for it: no account, no cloud, no telemetry. It runs offline on [llama.cpp](https://github.com/ggml-org/llama.cpp) with GGUF models from Hugging Face, and it is free and open source under the MIT license.
 
 ![A page in Nart, with the ink line in the margin showing how much of the model's memory the page uses](docs/images/chat-light.png)
 
@@ -102,6 +102,20 @@ cd src-tauri; cargo test; cargo clippy --all-targets -- -D warnings
 - The test model (SmolLM2-135M-Instruct Q8_0, Apache-2.0). Set `MOSS_E2E_MODEL` to the file, or leave it in `%LOCALAPPDATA%\localchat-dev\` or `~/localchat-test-models/`.
 
 The run uses a temporary data folder and a key kept in a file beside it, so it never touches your real notebook or the Windows Credential Manager. First run downloads the test model from a web server the test starts on `127.0.0.1`.
+
+## Questions
+
+**Does Nart work offline?** Yes. Once a model is downloaded, chatting needs no internet connection.
+
+**Is it free?** Yes, with no paid tier. The code is MIT licensed.
+
+**Which models can it run?** Any GGUF chat model that fits your PC: Nart suggests a few that suit your hardware, and you can search Hugging Face for others.
+
+**Do I need a graphics card?** No. Nart runs on the processor too; a graphics card makes replies faster.
+
+**Does it work on macOS or Linux?** Not yet. Windows 10 and 11 (64-bit) only for now.
+
+**Where are my conversations kept?** In an encrypted database on your PC (`%LOCALAPPDATA%\localchat`), never on a server.
 
 ## More
 

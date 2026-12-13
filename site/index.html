@@ -7,21 +7,62 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"
     />
-    <title>Nart: write with an AI model that stays on your PC</title>
+    <title>Nart: a free, private AI chat app that runs offline on your Windows PC</title>
     <meta
       name="description"
-      content="Nart is a free, open source notebook for writing with an AI model that runs on your own Windows PC. No account, no cloud, and it only goes online when you ask."
+      content="Nart is a free, open source app for chatting and writing with a local AI model (LLM) on your own Windows PC. It runs offline on llama.cpp with GGUF models: no account, no cloud, no telemetry."
     />
+    <link rel="canonical" href="https://narendawar.github.io/nart/" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="author" content="Naren Dawar" />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f3f4ee" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#191c18" media="(prefers-color-scheme: dark)" />
-    <meta property="og:title" content="Nart" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Nart" />
+    <meta property="og:url" content="https://narendawar.github.io/nart/" />
+    <meta property="og:title" content="Nart: private AI chat that runs on your own PC" />
     <meta
       property="og:description"
-      content="A notebook for writing with an AI model that runs on your own PC."
+      content="A free, open source notebook for writing with a local AI model. Offline, no account, nothing leaves your computer."
     />
     <meta property="og:image" content="https://narendawar.github.io/nart/img/og.png" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="640" />
+    <meta property="og:image:alt" content="The Nart logo and wordmark" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Nart: private AI chat that runs on your own PC" />
+    <meta
+      name="twitter:description"
+      content="A free, open source notebook for writing with a local AI model. Offline, no account, nothing leaves your computer."
+    />
+    <meta name="twitter:image" content="https://narendawar.github.io/nart/img/og.png" />
+    <link rel="alternate" type="text/plain" title="Nart for language models" href="llms.txt" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Nart",
+        "description": "A free, open source desktop app for chatting and writing with a local AI language model on your own Windows PC. Runs offline on llama.cpp with GGUF models; pages are stored in an encrypted database; no account, no cloud, no telemetry.",
+        "applicationCategory": "ProductivityApplication",
+        "applicationSubCategory": "Local AI chat",
+        "operatingSystem": "Windows 10, Windows 11 (64-bit)",
+        "license": "https://opensource.org/licenses/MIT",
+        "isAccessibleForFree": true,
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "url": "https://narendawar.github.io/nart/",
+        "downloadUrl": "https://github.com/NarenDawar/nart/releases/latest",
+        "codeRepository": "https://github.com/NarenDawar/nart",
+        "image": "https://narendawar.github.io/nart/img/og.png",
+        "screenshot": "https://narendawar.github.io/nart/img/chat-light.png",
+        "author": {
+          "@type": "Person",
+          "name": "Naren Dawar",
+          "url": "https://github.com/NarenDawar"
+        },
+        "keywords": "local LLM, offline AI chat, private AI, llama.cpp, GGUF, desktop app, Windows, open source, ChatGPT alternative"
+      }
+    </script>
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
     <link rel="preload" href="fonts/Literata-400.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="style.css" />

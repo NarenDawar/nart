@@ -1,0 +1,27 @@
+# Nart
+
+> Nart is a free, open source (MIT) desktop app for chatting and writing with an AI language model that runs locally on your own Windows PC. It works offline, needs no account, sends no telemetry, and only goes online when you start something that needs it.
+
+Nart bundles the llama.cpp engine (`llama-server`) and runs GGUF models on the CPU or graphics card. Conversations ("pages") are kept in an encrypted SQLCipher database on the computer; the key is held by Windows Credential Manager or by a passphrase. It is built with Tauri 2, Rust and React/TypeScript.
+
+Key facts:
+
+- Platform: Windows 10 and 11, 64-bit. About 4 GB of free disk space for the first model. A graphics card helps but is not required.
+- Price: free. License: MIT.
+- Install: download the installer from the latest GitHub release. The installer is not code signed yet, so Windows SmartScreen may warn on first run.
+- First run: Nart checks the PC, downloads one model that fits, and times a short reply to report real speed.
+- Memory meter: a line in the margin shows how much of the model's context the page uses; when it fills, Nart condenses older messages and says so.
+- Model library: a curated list of models for ordinary PCs with a fit estimate for the user's hardware, plus Hugging Face search for GGUF models.
+- Blind compare: ask two models the same question without knowing which is which, pick the better answer, keep chatting with the winner.
+- Remote engine: optionally connect to an engine on another computer, including a free Kaggle notebook shipped in the repository.
+- "About you": short facts the user approves are added to every page; one switch turns them off.
+- Global shortcut (Alt+Shift+Space by default) to show or hide the window; export pages as Markdown or JSON, or print and save as PDF.
+- Network: every request is listed in Settings > Privacy > Network log. Nart goes online only to download or search models (Hugging Face), check for or install updates (GitHub, off by default), or reach a remote engine the user set up.
+
+## Links
+
+- [Website](https://narendawar.github.io/nart/): landing page with screenshots
+- [Source code](https://github.com/NarenDawar/nart): README, build steps and tests
+- [Latest release](https://github.com/NarenDawar/nart/releases/latest): Windows installer
+- [User guide](https://github.com/NarenDawar/nart/blob/main/docs/guide/getting-started.md)
+- [Architecture](https://github.com/NarenDawar/nart/blob/main/docs/ARCHITECTURE.md)
