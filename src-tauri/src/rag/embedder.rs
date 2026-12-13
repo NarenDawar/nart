@@ -26,7 +26,7 @@ const WATCH_EVERY: Duration = Duration::from_secs(15);
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
 pub const MSG_NOT_INSTALLED: &str =
-    "Download the search model first. It is in Settings, under Projects.";
+    "Download the search model first, from the project's page.";
 
 struct Running {
     sup: Supervisor,
