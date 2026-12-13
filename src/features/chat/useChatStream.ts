@@ -18,6 +18,7 @@ import {
   type ProjectId,
   type SendResult,
   type SiblingInfo,
+  type SourceRef,
   type SwitchMarker,
   type Thread,
 } from "../../ipc/bindings";
@@ -186,6 +187,8 @@ export interface ChatMessage {
   siblings: SiblingInfo;
   /** Files sent with this (user) message. */
   attachments: AttachmentRef[];
+  /** Folder excerpts sent with this (user) message, where they came from. */
+  sources: SourceRef[];
   /** Set when this row is a note that the model was switched here. */
   marker: SwitchMarker | null;
   /** The plain error a failed reply came with, when the app heard it. */
@@ -672,9 +675,9 @@ export function useChatStream(
       leafId: thread.leafId,
       condensations: thread.condensations,
       memory: thread.memory,
-      messages: thread.messages.map(({ message, siblings, attachments, marker }) => {
+      messages: thread.messages.map(({ message, siblings, attachments, sources, marker }) => {
         const l = message.role === "assistant" ? live.get(message.id) : undefined;
-        if (!l) return { message, siblings, attachments, marker, errorText: null };
+        if (!l) return { message, siblings, attachments, sources, marker, errorText: null };
         if (l.end === null) {
           // The live text holds every token since the send; the saved text is a prefix.
           const content = l.text.length >= message.content.length ? l.text : message.content;
@@ -688,6 +691,7 @@ export function useChatStream(
             message: { ...message, content, status: "streaming", reasoning, thoughtMs },
             siblings,
             attachments,
+            sources,
             marker,
             errorText: null,
           };
@@ -696,6 +700,7 @@ export function useChatStream(
           message,
           siblings,
           attachments,
+          sources,
           marker,
           errorText: l.error,
           lengthLimited: l.lengthLimited,

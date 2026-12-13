@@ -19,6 +19,7 @@ import type {
   ConversationSummary,
   HfFiles,
   HfRepo,
+  IndexStatus,
   InstalledView,
   LibraryEntry,
   LibraryView,
@@ -30,6 +31,8 @@ import type {
   Project,
   ProjectId,
   RemoteView,
+  SearchModelDownload,
+  SearchModelStatus,
   SendResult,
   Thread,
   ThreadMessage,
@@ -79,10 +82,10 @@ let projects: Project[] = [
     id: 1,
     name: "Thesis",
     instructions: "Use British spelling.",
-    folder: null,
+    folder: "C:\\Users\\me\\Documents\\Thesis",
     createdAt: now,
     pageCount: 0,
-    indexedAt: null,
+    indexedAt: Math.floor(now / 1000),
   },
 ];
 
@@ -200,18 +203,52 @@ function chatThread(): Thread {
   };
 }
 
-function tm(message: Message, siblings?: ThreadMessage["siblings"]): ThreadMessage {
+function tm(
+  message: Message,
+  siblings?: ThreadMessage["siblings"],
+  sources: ThreadMessage["sources"] = [],
+): ThreadMessage {
   return {
     message,
     siblings: siblings ?? { index: 0, count: 1, ids: [message.id] },
     attachments: [],
-    sources: [],
+    sources,
     marker: null,
   };
 }
 
 const threads = new Map<number, Thread>();
 threads.set(1, chatThread());
+
+// Project 1's own page: one reply made with folder excerpts, so the sources
+// line can be seen in mock mode.
+threads.set(5, {
+  ...emptyThread(5),
+  title: "Plant care for a north window",
+  leafId: 52,
+  messages: [
+    tm(
+      {
+        ...m(51, "user", "Which plants will do well in a north-facing window?", null),
+        conversationId: 5,
+      },
+      undefined,
+      [
+        { relPath: "notes/chapter-2.md", startLine: 14 },
+        { relPath: "sources.bib", startLine: 1 },
+      ],
+    ),
+    tm({
+      ...m(
+        52,
+        "assistant",
+        "Ferns, snake plants and pothos all cope with indirect light. Keep them near the glass but out of the midday sun, and let the soil dry a little between waterings.",
+        51,
+      ),
+      conversationId: 5,
+    }),
+  ],
+});
 
 if (scene === "thought-reply") {
   threads.set(1, {
@@ -1198,6 +1235,127 @@ function fasterEngine() {
   };
 }
 
+// ---- project folder index and the search model ----
+
+const searchModelSize = 639_150_592;
+let searchModelInstalled = false;
+let searchModelDownloading = false;
+let searchModelDownloaded = 0;
+let searchModelTimer: ReturnType<typeof setTimeout> | undefined;
+const indexStates = new Map<number, IndexStatus>();
+
+function emitRagProgress(status: IndexStatus) {
+  indexStates.set(status.projectId, status);
+  for (const h of handlers.get("rag://progress") ?? [])
+    h({ event: "rag://progress", id: 0, payload: status });
+}
+
+function emptyStatus(projectId: ProjectId): IndexStatus {
+  return {
+    projectId,
+    running: false,
+    filesDone: 0,
+    filesTotal: 0,
+    indexedFiles: 0,
+    skippedFiles: 0,
+    leftOut: 0,
+    chunks: 0,
+    vectors: 0,
+    indexedAt: null,
+    problem: null,
+  };
+}
+
+function projectIndexStatus(id: ProjectId): IndexStatus {
+  const project = projects.find((p) => p.id === id);
+  if (!project?.folder) return emptyStatus(id);
+  return (
+    indexStates.get(id) ?? {
+      projectId: id,
+      running: false,
+      filesDone: 12,
+      filesTotal: 12,
+      indexedFiles: 12,
+      skippedFiles: 1,
+      leftOut: 0,
+      chunks: 80,
+      vectors: 80,
+      indexedAt: Math.floor(now / 1000),
+      problem: null,
+    }
+  );
+}
+
+function runIndex(id: ProjectId) {
+  const project = projects.find((p) => p.id === id);
+  if (!project?.folder) return;
+  const base = emptyStatus(id);
+  emitRagProgress({ ...base, running: true, filesDone: 6, filesTotal: 12 });
+  setTimeout(() => {
+    emitRagProgress({
+      ...base,
+      running: true,
+      filesDone: 12,
+      filesTotal: 12,
+      chunks: 40,
+      vectors: 40,
+    });
+  }, 250);
+  setTimeout(() => {
+    const indexedAt = Math.floor(Date.now() / 1000);
+    project.indexedAt = indexedAt;
+    emitRagProgress({
+      ...base,
+      running: false,
+      filesDone: 12,
+      filesTotal: 12,
+      indexedFiles: 12,
+      skippedFiles: 1,
+      chunks: 80,
+      vectors: 80,
+      indexedAt,
+    });
+  }, 550);
+}
+
+function emitSearchModelDownload(payload: SearchModelDownload) {
+  for (const h of handlers.get("rag://search-model-download") ?? [])
+    h({ event: "rag://search-model-download", id: 0, payload });
+}
+
+function startSearchModelDownload() {
+  clearTimeout(searchModelTimer);
+  searchModelDownloading = true;
+  searchModelDownloaded = 0;
+  const total = searchModelSize;
+  let step = 0;
+  const tick = () => {
+    step++;
+    searchModelDownloaded = Math.min(total, Math.round((total * step) / 6));
+    if (step < 6) {
+      emitSearchModelDownload({
+        downloaded: searchModelDownloaded,
+        total,
+        bytesPerSec: 11_000_000,
+        state: "running",
+        message: null,
+      });
+      searchModelTimer = setTimeout(tick, 250);
+      return;
+    }
+    searchModelInstalled = true;
+    searchModelDownloading = false;
+    emitSearchModelDownload({
+      downloaded: total,
+      total,
+      bytesPerSec: 0,
+      state: "done",
+      message: null,
+    });
+  };
+  tick();
+}
+
 const MOCK_UPDATE = {
   version: "0.2.0",
   notes:
@@ -1813,6 +1971,45 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       project.instructions = String(args["instructions"]);
       return clone(projectView(project)) as T;
     }
+    case "set_project_folder": {
+      const project = projects.find((p) => p.id === args["id"]);
+      if (!project)
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Tauri rejects with the AppError object
+        return Promise.reject(appError("invalid", "That project is no longer there."));
+      const folder = args["folder"] as string | null;
+      project.folder = folder;
+      project.indexedAt = null;
+      if (folder === null) indexStates.delete(project.id);
+      else runIndex(project.id);
+      return clone(projectView(project)) as T;
+    }
+    case "index_project":
+      runIndex(args["id"] as ProjectId);
+      return null as T;
+    case "project_index_status":
+      return clone(projectIndexStatus(args["id"] as ProjectId)) as T;
+    case "open_project_file":
+      return null as T;
+    case "search_model_status":
+      return clone({
+        installed: searchModelInstalled,
+        sizeBytes: searchModelSize,
+        downloading: searchModelDownloading,
+      } satisfies SearchModelStatus) as T;
+    case "download_search_model":
+      startSearchModelDownload();
+      return null as T;
+    case "cancel_search_model_download":
+      clearTimeout(searchModelTimer);
+      searchModelDownloading = false;
+      emitSearchModelDownload({
+        downloaded: searchModelDownloaded,
+        total: searchModelSize,
+        bytesPerSec: null,
+        state: "paused",
+        message: null,
+      });
+      return undefined as T;
     case "delete_project": {
       const id = args["id"];
       projects = projects.filter((p) => p.id !== id);

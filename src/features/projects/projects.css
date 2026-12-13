@@ -117,3 +117,61 @@
   color: var(--ink-3);
   font-size: var(--text-xs);
 }
+
+/* A project's folder: chosen path, index progress and the search model. */
+
+.project__folder-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.project__folder-row .setting__help {
+  margin: 0;
+}
+
+.project__folder {
+  display: block;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--field);
+  color: var(--ink);
+  font-family: var(--font-code);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.project__folder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.project__progress {
+  width: 100%;
+  height: 0.375rem;
+  margin-top: var(--space-2);
+  accent-color: var(--accent);
+}
+
+.project__search-model {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+}
+
+.project__search-model .settings-problem {
+  margin-top: 0;
+}

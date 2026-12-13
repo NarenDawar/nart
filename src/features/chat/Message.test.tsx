@@ -21,6 +21,7 @@ function item(role: Role, content: string, status: MessageStatus = "complete"): 
     },
     siblings: { index: 0, count: 1, ids: [7] },
     attachments: [],
+    sources: [],
     marker: null,
     errorText: null,
   };

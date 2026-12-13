@@ -27,6 +27,8 @@ interface ChatViewProps {
   printTitle?: string;
   /** The project a page created by the first send goes in. */
   projectId?: ProjectId | null;
+  /** The project this page belongs to, for the folder excerpts under a reply. */
+  pageProjectId?: ProjectId | null;
   /** The project's name, said on the blank page. */
   projectName?: string;
 }
@@ -126,6 +128,7 @@ export function ChatView({
   onPrinted,
   printTitle,
   projectId,
+  pageProjectId,
   projectName,
 }: ChatViewProps) {
   /** The page id our own first send created; that change keeps the composer as is. */
@@ -360,6 +363,7 @@ export function ChatView({
         busy={busy}
         readOnly={readOnly}
         condensing={condensing}
+        projectId={pageProjectId ?? null}
         onRegenerate={(id) => {
           stick.current = true;
           void chat.regenerate(id);
