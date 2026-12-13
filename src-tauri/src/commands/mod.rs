@@ -12,6 +12,7 @@ pub mod passphrase;
 pub mod presets;
 pub mod privacy;
 pub mod projects;
+pub mod rag;
 pub mod remote;
 pub mod settings;
 pub mod updates;

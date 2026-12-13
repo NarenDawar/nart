@@ -11,6 +11,7 @@ pub mod hardware;
 pub mod library;
 pub mod logging;
 pub mod net;
+pub mod rag;
 pub mod store;
 pub mod summon;
 pub mod updater;
@@ -95,6 +96,8 @@ pub struct AppState {
     pub engine_on_cuda: std::sync::atomic::AtomicBool,
     /// The faster engine download in progress, if any (cancel = pause).
     pub engine_download: Mutex<Option<CancellationToken>>,
+    /// The folder index jobs running now, with their cancel flags.
+    pub indexing: rag::Indexing,
 }
 
 impl Default for AppState {
@@ -120,6 +123,7 @@ impl Default for AppState {
             update_installing: Default::default(),
             engine_on_cuda: Default::default(),
             engine_download: Mutex::default(),
+            indexing: rag::Indexing::default(),
         }
     }
 }
@@ -260,7 +264,7 @@ impl AppState {
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use commands::{
         about, chat, compare, conversations, faster_engine, first_run, library, passphrase,
-        presets, privacy, projects, remote, settings, updates,
+        presets, privacy, projects, rag, remote, settings, updates,
     };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
@@ -334,6 +338,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             projects::set_project_instructions,
             projects::delete_project,
             projects::set_conversation_project,
+            rag::set_project_folder,
+            rag::index_project,
+            rag::project_index_status,
             faster_engine::faster_engine_status,
             faster_engine::download_faster_engine,
             faster_engine::cancel_faster_engine_download,
@@ -360,7 +367,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             privacy::NetActivityEvent,
             updates::UpdateProgress,
             faster_engine::FasterEngineProgress,
-            crate::summon::SummonShown
+            crate::summon::SummonShown,
+            crate::rag::index::IndexStatus
         ])
         .dangerously_cast_bigints_to_number()
         // Every exported type is only ever sent from Rust, so one shape each.
