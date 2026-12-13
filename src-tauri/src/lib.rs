@@ -100,6 +100,8 @@ pub struct AppState {
     pub search_model_download: Mutex<Option<CancellationToken>>,
     /// The folder index jobs running now, with their cancel flags.
     pub indexing: rag::Indexing,
+    /// The search engine (search model in embedding mode), started on demand.
+    pub embedder: rag::embedder::Embedder,
 }
 
 impl Default for AppState {
@@ -127,6 +129,7 @@ impl Default for AppState {
             engine_download: Mutex::default(),
             search_model_download: Mutex::default(),
             indexing: rag::Indexing::default(),
+            embedder: rag::embedder::Embedder::default(),
         }
     }
 }
@@ -419,6 +422,8 @@ fn open_store(app: &tauri::App, state: &AppState) {
 /// app closes: `tauri::App::run` ends the process without dropping the app
 /// state, so nothing else would stop it. Returns whether there was one.
 pub fn shutdown_engine(state: &AppState) -> bool {
+    state.indexing.cancel_all();
+    state.embedder.stop_now_blocking();
     state.router.shutdown(engine::router::ENGINE_EXIT_WAIT)
 }
 

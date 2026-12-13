@@ -407,6 +407,10 @@ pub async fn delete_all_data(
         return Err(AppError::Invalid(MSG_DELETE_DOWNLOAD.into()));
     }
 
+    // The search engine holds the search model open, and indexing writes to
+    // the notebook: both stop before anything is removed.
+    state.indexing.cancel_all();
+    state.embedder.stop_now().await;
     let catalog = catalog::load();
     let result = delete_all(
         EraseTarget {

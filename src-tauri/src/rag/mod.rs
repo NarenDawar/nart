@@ -6,6 +6,7 @@
 //! one more run instead of starting a second job (the folder may have changed).
 
 pub mod chunk;
+pub mod embedder;
 pub mod hybrid;
 pub mod index;
 pub mod search;
@@ -71,6 +72,13 @@ impl Indexing {
 
     /// Ends a run. `Some(fresh cancel flag)` when another run was asked for
     /// meanwhile: the caller keeps the slot and runs again.
+    /// Asks every running job to stop (delete all data).
+    pub fn cancel_all(&self) {
+        for job in self.lock().values() {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn finish(&self, project: ProjectId) -> Option<Arc<AtomicBool>> {
         let mut jobs = self.lock();
         match jobs.get_mut(&project) {
@@ -124,7 +132,9 @@ pub fn start(app: &AppHandle, project: ProjectId) {
         loop {
             match state.store() {
                 Ok(store) => {
-                    if let Err(e) = index::update(&store, project, &progress, &cancel) {
+                    let result = index::update(&store, project, &progress, &cancel)
+                        .and_then(|_| add_meaning(&app, &store, project, &progress, &cancel));
+                    if let Err(e) = result {
                         progress(failure(Some(&store), project, e.to_string()));
                     }
                 }
@@ -136,6 +146,34 @@ pub fn start(app: &AppHandle, project: ProjectId) {
             }
         }
     });
+}
+
+/// After the keyword pass: meaning vectors for chunks that lack one, when
+/// the search model is installed. Runs on the indexing thread, so it waits
+/// on the search engine with `block_on`.
+fn add_meaning(
+    app: &AppHandle,
+    store: &Store,
+    project: ProjectId,
+    progress: &dyn Fn(index::IndexStatus),
+    cancel: &AtomicBool,
+) -> crate::error::Result<()> {
+    let state = app.state::<AppState>();
+    if !search_model::installed(&state.models_dir()?) {
+        return Ok(());
+    }
+    let embed = |texts: &[String]| tauri::async_runtime::block_on(state.embedder.embed(app, texts));
+    let report = |_done: u32, _total: u32| {
+        if let Ok(mut st) = index::status(store, project) {
+            st.running = true;
+            progress(st);
+        }
+    };
+    index::embed_missing(store, project, &embed, &report, cancel)?;
+    if let Ok(st) = index::status(store, project) {
+        progress(st);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
