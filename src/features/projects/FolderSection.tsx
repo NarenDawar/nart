@@ -142,7 +142,7 @@ export function FolderSection({
         ? `, ${String(status.leftOut)} left out (the folder is over the limit)`
         : "";
       line = `${String(status.indexedFiles)} files ready to search${skipped}${left}.`;
-    } else if (status.problem === null) {
+    } else if (status.problem === null && folder !== null) {
       line = "No readable files found yet.";
     }
   }

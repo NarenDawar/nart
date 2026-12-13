@@ -148,6 +148,8 @@
 
 .project-item__pages {
   flex-basis: 100%;
+  /* A long page title must truncate, not widen the list past the sidebar. */
+  min-width: 0;
   padding-left: var(--space-3);
 }
 
