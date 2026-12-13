@@ -28,9 +28,11 @@ pub struct Project {
     pub folder: Option<String>,
     pub created_at: i64,
     pub page_count: u32,
+    /// When the folder index was last brought up to date, in seconds.
+    pub indexed_at: Option<i64>,
 }
 
-const SELECT: &str = "SELECT p.id, p.name, p.instructions, p.folder, p.created_at,
+const SELECT: &str = "SELECT p.id, p.name, p.instructions, p.folder, p.created_at, p.indexed_at,
         (SELECT count(*) FROM conversations c WHERE c.project_id = p.id)
      FROM projects p";
 
@@ -41,7 +43,8 @@ fn from_row(r: &Row) -> rusqlite::Result<Project> {
         instructions: r.get(2)?,
         folder: r.get(3)?,
         created_at: r.get(4)?,
-        page_count: r.get::<_, i64>(5)?.max(0) as u32,
+        indexed_at: r.get(5)?,
+        page_count: r.get::<_, i64>(6)?.max(0) as u32,
     })
 }
 
@@ -143,6 +146,17 @@ pub fn delete(store: &Store, id: ProjectId) -> Result<()> {
         "UPDATE conversations SET project_id = NULL WHERE project_id = ?1",
         params![id.0],
     )?;
+    // Remove the index rows explicitly, chunks first so the FTS trigger fires
+    // even on a connection where foreign keys are off.
+    tx.execute(
+        "DELETE FROM chunks WHERE file_id IN
+            (SELECT id FROM project_files WHERE project_id = ?1)",
+        params![id.0],
+    )?;
+    tx.execute(
+        "DELETE FROM project_files WHERE project_id = ?1",
+        params![id.0],
+    )?;
     tx.execute("DELETE FROM projects WHERE id = ?1", params![id.0])?;
     tx.commit()?;
     Ok(())
@@ -181,6 +195,7 @@ mod tests {
         assert_eq!(p.name, "Thesis");
         assert_eq!(p.instructions, "");
         assert_eq!(p.folder, None);
+        assert_eq!(p.indexed_at, None);
         assert_eq!(p.page_count, 0);
         assert_eq!(invalid(create(&s, "   ")), MSG_NAME_EMPTY);
         assert_eq!(invalid(create(&s, &"x".repeat(61))), msg_name_long());
@@ -247,6 +262,42 @@ mod tests {
         assert_eq!(list_conversations(&s, None).unwrap().len(), 1);
         assert!(list(&s).unwrap().is_empty());
         delete(&s, ProjectId(999)).unwrap();
+    }
+
+    #[test]
+    fn delete_also_removes_the_project_index() {
+        let (_d, _k, s) = fresh();
+        let p = create(&s, "P").unwrap();
+        s.conn()
+            .execute(
+                "INSERT INTO project_files (project_id, rel_path, size, mtime, status)
+                 VALUES (?1, 'a.txt', 3, 1, 'ok')",
+                params![p.id.0],
+            )
+            .unwrap();
+        let file_id = s.conn().last_insert_rowid();
+        s.conn()
+            .execute(
+                "INSERT INTO chunks (file_id, ord, start_line, text) VALUES (?1, 0, 1, 'alpha')",
+                params![file_id],
+            )
+            .unwrap();
+        assert_eq!(
+            s.conn()
+                .query_row("SELECT count(*) FROM chunks_fts", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+
+        delete(&s, p.id).unwrap();
+        for table in ["project_files", "chunks", "chunks_fts"] {
+            let n: i64 = s
+                .conn()
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table} still has rows");
+        }
     }
 
     #[test]

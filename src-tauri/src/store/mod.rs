@@ -28,6 +28,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/005_reasoning.sql")),
         M::up(include_str!("migrations/006_about_facts.sql")),
         M::up(include_str!("migrations/007_projects.sql")),
+        M::up(include_str!("migrations/008_project_index.sql")),
     ])
 }
 
@@ -618,7 +619,7 @@ mod tests {
             ]
         );
         // The migration is complete: the latest version, no leftover table.
-        assert_eq!(count(&s, "PRAGMA user_version"), 7);
+        assert_eq!(count(&s, "PRAGMA user_version"), 8);
         assert_eq!(
             count(
                 &s,
