@@ -3,6 +3,38 @@ import userEvent from "@testing-library/user-event";
 import type { ConversationSummary, Project } from "../../ipc/bindings";
 import { ProjectView } from "./ProjectView";
 
+vi.mock("../../ipc/bindings", () => ({
+  commands: {
+    projectIndexStatus: vi.fn(() =>
+      Promise.resolve({
+        projectId: 1,
+        running: false,
+        filesDone: 0,
+        filesTotal: 0,
+        indexedFiles: 0,
+        skippedFiles: 0,
+        leftOut: 0,
+        chunks: 0,
+        vectors: 0,
+        indexedAt: null,
+        problem: null,
+      }),
+    ),
+    searchModelStatus: vi.fn(() =>
+      Promise.resolve({ installed: true, sizeBytes: 0, downloading: false }),
+    ),
+    indexProject: vi.fn(() => Promise.resolve(null)),
+    setProjectFolder: vi.fn(),
+    downloadSearchModel: vi.fn(() => Promise.resolve(null)),
+    cancelSearchModelDownload: vi.fn(() => Promise.resolve()),
+    openProjectFile: vi.fn(() => Promise.resolve(null)),
+  },
+  events: {
+    ragProgress: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    ragSearchModelDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+  },
+}));
+
 function project(overrides: Partial<Project> = {}): Project {
   return {
     id: 1,
@@ -38,6 +70,7 @@ function setup(overrides: Partial<Parameters<typeof ProjectView>[0]> = {}) {
     onOpenPage: vi.fn(),
     onRename: vi.fn(() => Promise.resolve()),
     onSetInstructions: vi.fn((text: string) => Promise.resolve(project({ instructions: text }))),
+    onFolderChanged: vi.fn(),
     onDelete: vi.fn(() => Promise.resolve()),
     ...overrides,
   };

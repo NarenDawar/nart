@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import type { CondensationMark, MessageId } from "../../ipc/bindings";
+import type { CondensationMark, MessageId, ProjectId } from "../../ipc/bindings";
 import { CondensedMark } from "./CondensedMark";
 import { Message } from "./Message";
+import { Sources } from "./Sources";
 import { SwitchMarker } from "./SwitchMarker";
 import type { ChatMessage } from "./useChatStream";
 
@@ -13,6 +14,8 @@ interface MessageListProps {
   readOnly?: boolean;
   /** The reply that is waiting for its send may be condensing first. */
   condensing: boolean;
+  /** The project this page belongs to, for opening folder excerpts. */
+  projectId: ProjectId | null;
   onRegenerate: (id: MessageId) => void;
   onEdit: (id: MessageId, text: string) => void;
   onSwitch: (id: MessageId) => void;
@@ -65,6 +68,7 @@ export function MessageList({
   busy,
   readOnly = false,
   condensing,
+  projectId,
   onRegenerate,
   onEdit,
   onSwitch,
@@ -83,6 +87,14 @@ export function MessageList({
         {messages.map((item, i) => {
           const summary = marksAfter.get(item.message.id);
           const last = i === messages.length - 1;
+          const parent =
+            item.message.role === "assistant" && item.message.parentId !== null
+              ? messages.find((m) => m.message.id === item.message.parentId)
+              : undefined;
+          const showSources =
+            parent !== undefined &&
+            parent.sources.length > 0 &&
+            item.message.status !== "streaming";
           // A switch of model or preset: a quiet line, never a reply.
           const row =
             item.marker !== null ? (
@@ -101,6 +113,7 @@ export function MessageList({
                   onSwitch={onSwitch}
                   onRemember={onRemember}
                 />
+                {showSources && <Sources sources={parent.sources} projectId={projectId} />}
               </li>
             );
           return (

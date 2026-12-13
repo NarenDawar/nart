@@ -3,6 +3,7 @@ import { useId, useState, type KeyboardEvent } from "react";
 import type { ConversationId, ConversationSummary, Project } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
+import { FolderSection } from "./FolderSection";
 import "./projects.css";
 
 /**
@@ -16,6 +17,7 @@ export function ProjectView({
   onOpenPage,
   onRename,
   onSetInstructions,
+  onFolderChanged,
   onDelete,
 }: {
   project: Project;
@@ -24,6 +26,7 @@ export function ProjectView({
   onOpenPage: (id: ConversationId) => void;
   onRename: (name: string) => Promise<void>;
   onSetInstructions: (text: string) => Promise<Project>;
+  onFolderChanged: (p: Project) => void;
   onDelete: () => Promise<void>;
 }) {
   const instructionsId = useId();
@@ -190,6 +193,8 @@ export function ProjectView({
           </p>
         )}
       </div>
+
+      <FolderSection project={project} onChanged={onFolderChanged} />
 
       <h3 className="project__sub">Pages</h3>
       {pages.length === 0 ? (

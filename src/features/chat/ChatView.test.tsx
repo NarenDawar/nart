@@ -37,6 +37,7 @@ vi.mock("../../ipc/bindings", () => ({
     remoteStatus: vi.fn(),
     useLocalForPage: vi.fn(),
     netActivityNow: vi.fn(() => Promise.resolve(0)),
+    openProjectFile: vi.fn(() => Promise.resolve(null)),
   },
   events: {
     netActivity: {
@@ -1130,6 +1131,22 @@ test("Remember on a user message shows the chip prefilled", async () => {
   await user.click(screen.getByRole("button", { name: "Remember this about you" }));
 
   expect(screen.getByRole("textbox", { name: "Fact" })).toHaveValue("I am vegetarian");
+});
+
+test("a reply that used folder excerpts shows them under the reply", async () => {
+  const withSources = thread([
+    msg(1, "user", "What did I write about tides?", null),
+    msg(2, "assistant", "You wrote that the moon pulls the sea.", 1),
+  ]);
+  withSources.messages = withSources.messages.map((m, i) =>
+    i === 0 ? { ...m, sources: [{ relPath: "notes/chapter-2.md", startLine: 14 }] } : m,
+  );
+  vi.mocked(commands.getThread).mockResolvedValue(withSources);
+
+  render(<ChatView conversationId={1} pageProjectId={3} />);
+
+  expect(await screen.findByText("From your folder:")).toBeInTheDocument();
+  expect(screen.getByText("chapter-2.md")).toBeInTheDocument();
 });
 
 test("a first send on a blank project page goes into the project and says so", async () => {

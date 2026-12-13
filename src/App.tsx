@@ -102,6 +102,11 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
           <ChatView
             conversationId={selected}
             projectId={selected === null ? newPageProject : null}
+            pageProjectId={
+              selected === null
+                ? newPageProject
+                : (pages.items.find((p) => p.id === selected)?.projectId ?? null)
+            }
             projectName={
               selected === null && newPageProject !== null
                 ? projects.items.find((p) => p.id === newPageProject)?.name
@@ -138,6 +143,9 @@ function Notebook({ onDeleted }: { onDeleted: (notice: string | null) => void })
             }}
             onRename={(name) => projects.rename(openProjectItem.id, name)}
             onSetInstructions={(text) => projects.setInstructions(openProjectItem.id, text)}
+            onFolderChanged={() => {
+              void projects.refresh();
+            }}
             onDelete={async () => {
               await projects.remove(openProjectItem.id);
               await pages.refresh();
