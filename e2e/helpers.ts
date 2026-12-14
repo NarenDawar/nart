@@ -35,7 +35,8 @@ export async function waitForNotebook(): Promise<void> {
 }
 
 export async function newPage(): Promise<void> {
-  await $("button=New page").click();
+  // The sidebar action, not a listed page that is still titled "New page".
+  await $("button.sidebar__action=New page").click();
   await expect($("h1.page-title")).toHaveText("New page");
 }
 
