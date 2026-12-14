@@ -26,6 +26,24 @@ use tauri::{AppHandle, Manager};
 
 const DEFAULT_DEV_CTX: u32 = 4096;
 
+/// Hands msedgedriver's browser arguments to the app's webviews. The driver
+/// puts them, the remote debugging port among them, in
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, but WebView2 does not always read
+/// that variable when the app passes arguments of its own, as wry always
+/// does (it does not on the GitHub Windows runners). Without the port the
+/// driver never finds the webview and no end-to-end session starts.
+pub fn pass_driver_browser_args(config: &mut tauri::Config) {
+    let Ok(args) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") else {
+        return;
+    };
+    if args.trim().is_empty() {
+        return;
+    }
+    for window in &mut config.app.windows {
+        window.additional_browser_args = Some(args.clone());
+    }
+}
+
 /// Why a debug launch must not go on, or `None` when it is safe. A test seam
 /// that swaps the key or the catalog without a dev data folder, or a dev data
 /// folder that is the real one, would open the real notebook.
