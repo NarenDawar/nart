@@ -81,13 +81,21 @@ describe("compare", () => {
     await $(".compare-question__label").click();
     await browser.keys("a");
 
-    // After the vote, both model names are shown.
-    await browser.waitUntil(async () => (await $$(".answer__name")).length === 2, {
-      timeout: 30 * SECOND,
-      timeoutMsg: "The model names did not appear after the vote",
-    });
-    const names = await $$(".answer__name");
-    const namesText = `${(await names[0]?.getText()) ?? ""} ${(await names[1]?.getText()) ?? ""}`;
+    // After the vote, both model names are shown. Wait for their text too: a
+    // name can be in the page a moment before it reads as visible text.
+    const shownNames = async (): Promise<string[]> => {
+      const texts: string[] = [];
+      for (const n of await $$(".answer__name")) texts.push((await n.getText()).trim());
+      return texts;
+    };
+    await browser.waitUntil(
+      async () => {
+        const names = await shownNames();
+        return names.length === 2 && names.every((n) => n !== "");
+      },
+      { timeout: 30 * SECOND, timeoutMsg: "The model names did not appear after the vote" },
+    );
+    const namesText = (await shownNames()).join(" ");
     expect(namesText).toContain(SECOND_MODEL_NAME);
     expect(namesText).toContain("SmolLM2");
 
