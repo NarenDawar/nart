@@ -1,7 +1,24 @@
-import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import type { MemoryView } from "../../ipc/bindings";
+import {
+  useLayoutEffect,
+  useRef,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import type { MemoryView, PictureStatus } from "../../ipc/bindings";
 import { Icon } from "../../icons";
+import { formatBytes } from "../first-run/format";
 import { formatCount, tooBigText, type Chip } from "./useAttachments";
+
+/** What the composer shows about pictures for this message. */
+export interface ComposerPictures {
+  status: PictureStatus | null;
+  progress: { downloaded: number; total: number | null } | null;
+  problem: string | null;
+  onDownload: () => void;
+  onCancel: () => void;
+}
 
 interface ComposerProps {
   value: string;
@@ -35,8 +52,11 @@ interface ComposerProps {
   /** A file is being dragged over the composer. */
   dropping?: boolean;
   onAttach?: () => void;
+  onPastePictures?: (files: File[]) => void;
   onRemoveFile?: (id: number) => void;
   onDismissFileProblem?: () => void;
+  /** Picture readiness for this page's model, when a picture chip is present. */
+  pictures?: ComposerPictures | null;
   /** The composer's outer element, where dropped files are accepted. */
   zoneRef?: RefObject<HTMLDivElement | null>;
   /** Think before answering, for the next message only. */
@@ -78,8 +98,10 @@ export function Composer({
   willCondense = false,
   dropping = false,
   onAttach,
+  onPastePictures,
   onRemoveFile,
   onDismissFileProblem,
+  pictures = null,
   zoneRef,
   think,
   onThinkChange,
@@ -88,12 +110,15 @@ export function Composer({
   const own = useRef<HTMLTextAreaElement | null>(null);
   const box = inputRef ?? own;
   const blocked = notReady || readOnlyReason !== null;
+  const hasPicture = files.some((f) => f.picture !== null);
+  const picturesBlocked = hasPicture && pictures?.status?.state !== "ready";
   const canSend =
-    value.trim() !== "" &&
+    (value.trim() !== "" || hasPicture) &&
     !streaming &&
     !pending &&
     !blocked &&
     !filesBlocked &&
+    !picturesBlocked &&
     reading.length === 0;
 
   // Grow with the text up to a limit, then scroll.
@@ -119,6 +144,68 @@ export function Composer({
       onStop();
     }
   };
+
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (e.clipboardData.getData("text/plain") !== "") return;
+    const images = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
+    if (images.length === 0) return;
+    e.preventDefault();
+    onPastePictures?.(images);
+  };
+
+  const pictureBlock = (() => {
+    if (!hasPicture || pictures === null || pictures.status?.state === "ready") return null;
+    const { status, progress, problem } = pictures;
+    if (problem !== null) {
+      return (
+        <>
+          <p>{problem}</p>
+          <button
+            type="button"
+            className="text-button text-button--primary"
+            onClick={pictures.onDownload}
+          >
+            Try again
+          </button>
+        </>
+      );
+    }
+    if (progress !== null) {
+      const pct =
+        progress.total !== null && progress.total > 0
+          ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
+          : 0;
+      return (
+        <>
+          <p>Downloading the picture add-on� {pct}%</p>
+          <button type="button" className="text-button" onClick={pictures.onCancel}>
+            Pause
+          </button>
+        </>
+      );
+    }
+    if (status?.state === "needsAddon") {
+      return (
+        <>
+          <p>
+            To see pictures, {status.modelName} needs a {formatBytes(status.addonBytes ?? 0)}{" "}
+            add-on.
+          </p>
+          <button
+            type="button"
+            className="text-button text-button--primary"
+            onClick={pictures.onDownload}
+          >
+            Download add-on
+          </button>
+        </>
+      );
+    }
+    if (status?.state === "unable") {
+      return <p>{status.message ?? ""}</p>;
+    }
+    return null;
+  })();
 
   const full = memoryIsFull(memory);
 
@@ -154,7 +241,11 @@ export function Composer({
           ))}
           {files.map((f) => (
             <li key={f.id} className="chip" data-state={f.tooBig ? "toobig" : "ok"}>
-              <Icon.Paperclip size={14} className="chip__icon" />
+              {f.picture !== null ? (
+                <img className="chip__thumb" src={f.picture.thumb} alt="" width={32} height={32} />
+              ) : (
+                <Icon.Paperclip size={14} className="chip__icon" />
+              )}
               <span className="chip__name" title={f.filename}>
                 {f.filename}
               </span>
@@ -175,6 +266,11 @@ export function Composer({
             </li>
           ))}
         </ul>
+      )}
+      {pictureBlock !== null && (
+        <div className="composer__pictures" aria-live="polite">
+          {pictureBlock}
+        </div>
       )}
       {readOnlyReason !== null && <p className="composer__hint">{readOnlyReason}</p>}
       {filesBlocked && <p className="composer__hint">Try a smaller file, or start a new page.</p>}
@@ -207,6 +303,7 @@ export function Composer({
             onChange(e.target.value);
           }}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
         />
         {memory && (
           <span className="composer__meta" data-state={full ? "warn" : "ok"}>

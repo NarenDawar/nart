@@ -1407,6 +1407,13 @@ function netLog() {
   ];
 }
 
+const PICTURE_1X1 =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+function attachmentPicture(): string {
+  return PICTURE_1X1;
+}
+
 const clone = <T>(v: T): T => structuredClone(v);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -2075,8 +2082,37 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         tokens: filename.includes("big") ? 9400 : 1240,
         byteSize: 5200,
         room: 3100,
+        limit: 3100,
+        picture: null,
       } as T;
     }
+    case "attach_picture": {
+      const name = args["name"];
+      const filename = typeof name === "string" && name !== "" ? name : "Pasted picture.png";
+      return {
+        id: nextId++,
+        filename,
+        tokens: 120,
+        byteSize: 4096,
+        room: 3100,
+        limit: 3100,
+        picture: { thumb: attachmentPicture(), width: 1, height: 1 },
+      } as T;
+    }
+    case "picture_status":
+      return {
+        state: "ready",
+        modelId: 1,
+        modelName: "Qwen3.5 4B",
+        addonBytes: null,
+        message: null,
+      } as T;
+    case "attachment_picture":
+      return attachmentPicture() as T;
+    case "download_picture_addon":
+      return null as T;
+    case "cancel_picture_addon_download":
+      return undefined as T;
     case "drop_attachment":
       return undefined as T;
     case "plugin:dialog|open":

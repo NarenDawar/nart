@@ -9,6 +9,7 @@ import { MessageList, markPositions } from "./MessageList";
 import { ModelPicker, usePageSetup, type ManageTarget } from "./ModelPicker";
 import { useAttachments } from "./useAttachments";
 import { useChatStream } from "./useChatStream";
+import { usePictureStatus } from "./usePictureStatus";
 import { setRemoteReply } from "../remote/remoteActivity";
 import "./chat.css";
 
@@ -194,6 +195,9 @@ export function ChatView({
     !busy && !pageNotReady && setup.model?.available !== false,
     composerZone,
   );
+  const hasPicture = files.chips.some((c) => c.picture !== null);
+  const modelKey = `${setup.model?.place ?? "none"}:${String(setup.model?.modelId ?? "")}:${setup.model?.name ?? ""}`;
+  const pictureStatus = usePictureStatus(conversationId, modelKey, hasPicture);
 
   // The system-wide shortcut brought the window forward: the cursor belongs in the composer.
   useEffect(() => {
@@ -529,8 +533,18 @@ export function ChatView({
           onAttach={() => {
             void files.pick();
           }}
+          onPastePictures={(pasted) => {
+            void files.addPictures(pasted);
+          }}
           onRemoveFile={files.remove}
           onDismissFileProblem={files.dismissProblem}
+          pictures={{
+            status: pictureStatus.status,
+            progress: pictureStatus.progress,
+            problem: pictureStatus.problem,
+            onDownload: pictureStatus.download,
+            onCancel: pictureStatus.cancel,
+          }}
           zoneRef={composerZone}
           think={think}
           onThinkChange={setThink}

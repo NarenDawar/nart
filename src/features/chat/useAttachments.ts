@@ -16,6 +16,8 @@ export interface Chip {
   filename: string;
   tokens: number;
   byteSize: number;
+  /** Present for a picture attachment. */
+  picture: { thumb: string; width: number; height: number } | null;
   /** Set when the message could not hold this file even after older messages are condensed. */
   tooBig: { needs: number; room: number } | null;
 }
@@ -57,6 +59,19 @@ export function formatCount(n: number): string {
 /** The words a chip shows for a file that does not fit. */
 export function tooBigText(t: { needs: number; room: number }): string {
   return `Too big: needs ${formatCount(t.needs)}, room for ${formatCount(t.room)}`;
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve(typeof reader.result === "string" ? reader.result : "");
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error("Could not read the picture."));
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 /** Whether a drop position (physical pixels) lands inside `rect` (CSS pixels). */
@@ -117,6 +132,7 @@ export interface AttachmentsApi {
   dragging: boolean;
   pick: () => Promise<void>;
   add: (paths: string[]) => Promise<void>;
+  addPictures: (files: File[]) => Promise<void>;
   remove: (id: number) => void;
   dismissProblem: () => void;
   /** Hands the chips to a send and empties the row. */
@@ -188,33 +204,40 @@ export function useAttachments(
       .catch(() => undefined);
   }, [conversationId, leafId]);
 
-  const readOne = useCallback(async (path: string, myGen: number) => {
-    const name = baseName(path);
-    try {
-      const w = where.current;
-      const info: AttachmentInfo = await commands.attachFile(path, w.conversationId, w.leafId);
-      if (myGen !== gen.current) {
-        void commands.dropAttachment(info.id).catch(() => undefined);
-        return;
+  const readOne = useCallback(
+    async (name: string, attach: () => Promise<AttachmentInfo>, myGen: number) => {
+      try {
+        const info: AttachmentInfo = await attach();
+        if (myGen !== gen.current) {
+          void commands.dropAttachment(info.id).catch(() => undefined);
+          return;
+        }
+        roomSeq.current++;
+        setSpace({ room: info.room, limit: info.limit });
+        pickedRef.current = [
+          ...pickedRef.current,
+          {
+            id: info.id,
+            filename: info.filename,
+            tokens: info.tokens,
+            byteSize: info.byteSize,
+            picture: info.picture ?? null,
+          },
+        ];
+        setPicked(pickedRef.current);
+      } catch (e) {
+        if (myGen === gen.current) setProblem(errorText(e));
+      } finally {
+        if (myGen === gen.current) {
+          setReading((cur) => {
+            const i = cur.indexOf(name);
+            return i < 0 ? cur : [...cur.slice(0, i), ...cur.slice(i + 1)];
+          });
+        }
       }
-      roomSeq.current++;
-      setSpace({ room: info.room, limit: info.limit });
-      pickedRef.current = [
-        ...pickedRef.current,
-        { id: info.id, filename: info.filename, tokens: info.tokens, byteSize: info.byteSize },
-      ];
-      setPicked(pickedRef.current);
-    } catch (e) {
-      if (myGen === gen.current) setProblem(errorText(e));
-    } finally {
-      if (myGen === gen.current) {
-        setReading((cur) => {
-          const i = cur.indexOf(name);
-          return i < 0 ? cur : [...cur.slice(0, i), ...cur.slice(i + 1)];
-        });
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   const add = useCallback(
     (paths: string[]) => {
@@ -223,7 +246,45 @@ export function useAttachments(
       const myGen = gen.current;
       setReading((cur) => [...cur, ...paths.map(baseName)]);
       const run = queue.current.then(async () => {
-        for (const p of paths) await readOne(p, myGen);
+        for (const p of paths) {
+          await readOne(
+            baseName(p),
+            () => {
+              const w = where.current;
+              return commands.attachFile(p, w.conversationId, w.leafId);
+            },
+            myGen,
+          );
+        }
+      });
+      queue.current = run.catch(() => undefined);
+      return run;
+    },
+    [readOne],
+  );
+
+  const addPictures = useCallback(
+    (files: File[]) => {
+      if (!where.current.enabled || files.length === 0) return Promise.resolve();
+      setProblem(null);
+      const myGen = gen.current;
+      const names = files.map((f) => f.name || "Pasted picture.png");
+      setReading((cur) => [...cur, ...names]);
+      const run = queue.current.then(async () => {
+        for (const [i, file] of files.entries()) {
+          const name = names[i] ?? "Pasted picture.png";
+          await readOne(
+            name,
+            async () => {
+              const dataUrl = await readFileAsDataUrl(file);
+              const comma = dataUrl.indexOf(",");
+              const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+              const w = where.current;
+              return commands.attachPicture(base64, name, w.conversationId, w.leafId);
+            },
+            myGen,
+          );
+        }
       });
       queue.current = run.catch(() => undefined);
       return run;
@@ -239,7 +300,12 @@ export function useAttachments(
         multiple: true,
         directory: false,
         title: "Attach files",
-        filters: [{ name: "Text, code and PDF", extensions: EXTENSIONS }],
+        filters: [
+          {
+            name: "Files and pictures",
+            extensions: [...EXTENSIONS, "png", "jpg", "jpeg", "webp", "gif", "bmp"],
+          },
+        ],
       });
     } catch {
       setProblem("The file picker could not be opened. Try dragging the file onto the page.");
@@ -300,6 +366,7 @@ export function useAttachments(
       filename: c.filename,
       tokens: c.tokens,
       byteSize: c.byteSize,
+      picture: c.picture,
     }));
     pickedRef.current = [...plain, ...pickedRef.current];
     setPicked(pickedRef.current);
@@ -314,6 +381,7 @@ export function useAttachments(
     dragging,
     pick,
     add,
+    addPictures,
     remove,
     dismissProblem: useCallback(() => {
       setProblem(null);
