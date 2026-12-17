@@ -6,12 +6,13 @@
 //! or edit consumes it, which saves it with the message in one transaction.
 //! File contents are never logged.
 
+use crate::chat::images;
 use crate::chat::service;
 use crate::engine::Engine;
 use crate::error::{AppError, Result};
 use crate::store::Store;
 use crate::store::conversations::{
-    Attachment, ConversationId, Message, MessageId, NewAttachment, attachments_for,
+    Attachment, ConversationId, Message, MessageId, NewAttachment, Picture, attachments_for,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -36,53 +37,59 @@ fn unsupported(name: &str, why: &str) -> AppError {
     AppError::UnsupportedFile(format!("{name} could not be attached. {why}"))
 }
 
-/// Reads `path` as text (any UTF-8 file: notes, Markdown, CSV, JSON, code) or,
-/// for `.pdf`, as the text of its pages. Binary files, files over 20 MB and
-/// PDFs without readable text are refused with a message naming the file.
-/// The size is checked before the file is read.
-pub fn extract(path: &Path) -> Result<Extracted> {
-    let filename = path
-        .file_name()
+fn file_name_of(path: &Path) -> Result<String> {
+    path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .ok_or_else(|| AppError::UnsupportedFile("That is not a file.".into()))?;
+        .ok_or_else(|| AppError::UnsupportedFile("That is not a file.".into()))
+}
+
+fn read_problem(filename: &str, e: &std::io::Error) -> AppError {
+    let why = match e.kind() {
+        std::io::ErrorKind::NotFound => "It no longer exists. Pick the file again.",
+        std::io::ErrorKind::PermissionDenied => {
+            "This app is not allowed to read it. Check its permissions."
+        }
+        _ => "It could not be read. Check that it is not open elsewhere and try again.",
+    };
+    unsupported(filename, why)
+}
+
+fn too_large(filename: &str) -> AppError {
+    unsupported(
+        filename,
+        "Files over 20 MB are too large. Attach a smaller file, or a part of it.",
+    )
+}
+
+/// Reads the whole file, with the 20 MiB limit checked before and during the read.
+fn read_file(path: &Path) -> Result<(String, Vec<u8>)> {
+    let filename = file_name_of(path)?;
     // One handle for the check and the read, and the read stops one byte past
     // the limit, so a file that grows meanwhile cannot slip through.
-    let read_problem = |e: &std::io::Error| {
-        let why = match e.kind() {
-            std::io::ErrorKind::NotFound => "It no longer exists. Pick the file again.",
-            std::io::ErrorKind::PermissionDenied => {
-                "This app is not allowed to read it. Check its permissions."
-            }
-            _ => "It could not be read. Check that it is not open elsewhere and try again.",
-        };
-        unsupported(&filename, why)
-    };
-    let mut file = std::fs::File::open(path).map_err(|e| read_problem(&e))?;
-    let meta = file.metadata().map_err(|e| read_problem(&e))?;
+    let mut file = std::fs::File::open(path).map_err(|e| read_problem(&filename, &e))?;
+    let meta = file.metadata().map_err(|e| read_problem(&filename, &e))?;
     if !meta.is_file() {
         return Err(unsupported(
             &filename,
             "Only files can be attached, not folders.",
         ));
     }
-    let too_large = || {
-        unsupported(
-            &filename,
-            "Files over 20 MB are too large. Attach a smaller file, or a part of it.",
-        )
-    };
     if meta.len() > MAX_FILE_BYTES {
-        return Err(too_large());
+        return Err(too_large(&filename));
     }
     let mut bytes = Vec::new();
     std::io::Read::take(&mut file, MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| read_problem(&e))?;
+        .map_err(|e| read_problem(&filename, &e))?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(too_large());
+        return Err(too_large(&filename));
     }
+    Ok((filename, bytes))
+}
+
+fn extract_bytes(filename: String, bytes: Vec<u8>) -> Result<Extracted> {
     let bytes_len = bytes.len() as u64;
-    let is_pdf = path
+    let is_pdf = Path::new(&filename)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
     let text = if is_pdf {
@@ -98,6 +105,15 @@ pub fn extract(path: &Path) -> Result<Extracted> {
         text,
         byte_size: bytes_len,
     })
+}
+
+/// Reads `path` as text (any UTF-8 file: notes, Markdown, CSV, JSON, code) or,
+/// for `.pdf`, as the text of its pages. Binary files, files over 20 MB and
+/// PDFs without readable text are refused with a message naming the file.
+/// The size is checked before the file is read.
+pub fn extract(path: &Path) -> Result<Extracted> {
+    let (filename, bytes) = read_file(path)?;
+    extract_bytes(filename, bytes)
 }
 
 fn plain_text(bytes: Vec<u8>, name: &str) -> Result<String> {
@@ -182,7 +198,7 @@ pub fn with_files(text: &str, files: &[Attachment]) -> String {
         return text.to_string();
     }
     let mut out = String::new();
-    for f in files {
+    for f in files.iter().filter(|f| f.picture.is_none()) {
         out.push_str(&file_block(&f.filename, &f.extracted_text));
         out.push_str("\n\n");
     }
@@ -225,6 +241,7 @@ pub struct Pending {
     pub text: String,
     pub byte_size: u32,
     pub tokens: u32,
+    pub picture: Option<Picture>,
 }
 
 impl From<&Pending> for NewAttachment {
@@ -233,9 +250,19 @@ impl From<&Pending> for NewAttachment {
             filename: p.filename.clone(),
             extracted_text: p.text.clone(),
             byte_size: p.byte_size,
-            picture: None,
+            picture: p.picture.clone(),
         }
     }
+}
+
+/// What the webview shows of a picture attachment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureInfo {
+    /// Thumbnail as a data URL.
+    pub thumb: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// What the webview learns when a file is picked.
@@ -252,6 +279,8 @@ pub struct AttachmentInfo {
     /// The most one message can hold on that page, even after older messages
     /// are condensed. A file (with the others picked) above this is too big.
     pub limit: u32,
+    /// Present for a picture attachment.
+    pub picture: Option<PictureInfo>,
 }
 
 /// Room on a page for the next message (see `AttachmentInfo`).
@@ -366,6 +395,75 @@ where
     }
 }
 
+async fn hold_picture(
+    store: &Store,
+    engine: &dyn Engine,
+    pending: &PendingAttachments,
+    bytes: Vec<u8>,
+    name: String,
+    conversation: Option<ConversationId>,
+    leaf: Option<MessageId>,
+) -> Result<AttachmentInfo> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(too_large(&name));
+    }
+    let bytes_len = bytes.len() as u64;
+    let task_name = name.clone();
+    let (picture, thumb) = tokio::task::spawn_blocking(move || {
+        let picture = images::process(&bytes)?;
+        let thumb = images::thumbnail(&picture.jpeg)?;
+        Ok::<_, AppError>((picture, thumb))
+    })
+    .await
+    .map_err(|_| {
+        unsupported(
+            &task_name,
+            "It could not be read. Check that it is not open elsewhere and try again.",
+        )
+    })??;
+    let tokens = picture.tokens;
+    let info = PictureInfo {
+        thumb: images::data_url(&thumb),
+        width: picture.width,
+        height: picture.height,
+    };
+    let PageRoom { room, limit } = service::page_room(store, engine, conversation, leaf).await?;
+    let byte_size = bytes_len.min(u32::MAX as u64) as u32;
+    let id = pending.add(Pending {
+        filename: name.clone(),
+        text: String::new(),
+        byte_size,
+        tokens,
+        picture: Some(picture),
+    });
+    Ok(AttachmentInfo {
+        id,
+        filename: name,
+        tokens,
+        byte_size,
+        room,
+        limit,
+        picture: Some(info),
+    })
+}
+
+/// Holds clipboard picture `bytes` for the next send, refusing anything that
+/// is not a picture or is over 20 MB.
+pub async fn attach_picture_bytes(
+    store: &Store,
+    engine: &dyn Engine,
+    pending: &PendingAttachments,
+    bytes: Vec<u8>,
+    name: String,
+    conversation: Option<ConversationId>,
+    leaf: Option<MessageId>,
+) -> Result<AttachmentInfo> {
+    if !images::is_picture(&bytes) {
+        return Err(AppError::UnsupportedFile(images::MSG_NOT_PICTURE.into()));
+    }
+    hold_picture(store, engine, pending, bytes, name, conversation, leaf).await
+}
+
 /// Reads `path`, counts its tokens and holds it for the next send.
 ///
 /// `conversation` / `leaf` say which page and branch the file is for, so the
@@ -382,14 +480,22 @@ pub async fn attach(
     if is_remote_or_device_path(path) {
         return Err(AppError::UnsupportedFile(MSG_NETWORK_PATH.into()));
     }
+    let join_failed = || {
+        AppError::UnsupportedFile(
+            "That file could not be read. Try another file or a text version.".into(),
+        )
+    };
     let owned = path.to_path_buf();
-    let extracted = tokio::task::spawn_blocking(move || extract(&owned))
+    let (filename, bytes) = tokio::task::spawn_blocking(move || read_file(&owned))
         .await
-        .map_err(|_| {
-            AppError::UnsupportedFile(
-                "That file could not be read. Try another file or a text version.".into(),
-            )
-        })??;
+        .map_err(|_| join_failed())??;
+    let head = &bytes[..bytes.len().min(16)];
+    if images::is_picture(head) || images::has_picture_extension(&filename) {
+        return hold_picture(store, engine, pending, bytes, filename, conversation, leaf).await;
+    }
+    let extracted = tokio::task::spawn_blocking(move || extract_bytes(filename, bytes))
+        .await
+        .map_err(|_| join_failed())??;
     let tokens = engine
         .count_tokens(&file_block(&extracted.filename, &extracted.text))
         .await?;
@@ -400,6 +506,7 @@ pub async fn attach(
         text: extracted.text,
         byte_size,
         tokens,
+        picture: None,
     });
     Ok(AttachmentInfo {
         id,
@@ -408,6 +515,7 @@ pub async fn attach(
         byte_size,
         room,
         limit,
+        picture: None,
     })
 }
 
@@ -534,6 +642,7 @@ mod tests {
             text: "body".into(),
             byte_size: 4,
             tokens,
+            picture: None,
         }
     }
 
@@ -621,11 +730,71 @@ mod tests {
         let (_d, _k, store) = fresh();
         let engine = FakeEngine::new(4096);
         let held = PendingAttachments::default();
-        let err = attach(&store, &engine, &held, &fixture("image.png"), None, None)
+        let dir = tempfile::tempdir().unwrap();
+        let junk = dir.path().join("junk.bin");
+        std::fs::write(&junk, b"not text or a picture\0").unwrap();
+        let err = attach(&store, &engine, &held, &junk, None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::UnsupportedFile(_)));
         assert!(held.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_held_with_its_tokens_and_thumbnail() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let held = PendingAttachments::default();
+        let bytes = std::fs::read(fixture("image.png")).unwrap();
+        let want = images::process(&bytes).unwrap();
+        let info = attach(&store, &engine, &held, &fixture("image.png"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(info.filename, "image.png");
+        assert_eq!(info.tokens, want.tokens);
+        assert_eq!(info.byte_size as usize, bytes.len());
+        let pic = info.picture.unwrap();
+        assert_eq!((pic.width, pic.height), (want.width, want.height));
+        assert!(pic.thumb.starts_with("data:image/jpeg;base64,"));
+        let taken = held.take(&[info.id]).unwrap();
+        assert_eq!(taken[0].1.text, "");
+        assert_eq!(taken[0].1.tokens, want.tokens);
+        assert!(taken[0].1.picture.is_some());
+    }
+
+    #[tokio::test]
+    async fn clipboard_bytes_must_be_a_picture() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let held = PendingAttachments::default();
+        let err = attach_picture_bytes(
+            &store,
+            &engine,
+            &held,
+            b"not a picture".to_vec(),
+            "Pasted picture.png".into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::UnsupportedFile(ref m) if m == images::MSG_NOT_PICTURE));
+        assert!(held.is_empty());
+
+        let bytes = std::fs::read(fixture("image.png")).unwrap();
+        let info = attach_picture_bytes(
+            &store,
+            &engine,
+            &held,
+            bytes,
+            "Pasted picture.png".into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(info.picture.is_some());
+        assert_eq!(held.len(), 1);
     }
 
     #[test]

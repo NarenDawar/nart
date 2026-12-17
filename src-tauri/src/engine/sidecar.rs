@@ -783,7 +783,11 @@ impl Supervisor {
             no_usable_gpu: Arc::default(),
             gpu_offload: Arc::default(),
         });
-        Self::start_with_launcher(launcher, LlamaEngine::new(0, key, ctx)).await
+        Self::start_with_launcher(
+            launcher,
+            LlamaEngine::new(0, key, ctx).with_vision(projector.is_some()),
+        )
+        .await
     }
 
     /// Initial start: one retry on a fresh port if the child exits before it

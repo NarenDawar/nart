@@ -255,7 +255,8 @@ impl Engine for RemoteEngine {
     }
 
     async fn count_chat_tokens(&self, msgs: &[ChatMessage]) -> Result<u32> {
-        wire::count_chat_tokens(self, msgs).await
+        let mapped: Vec<ChatMessage> = msgs.iter().map(ChatMessage::pictures_as_text).collect();
+        wire::count_chat_tokens(self, &mapped).await
     }
 
     async fn stream(
@@ -264,6 +265,12 @@ impl Engine for RemoteEngine {
         tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<()> {
+        let messages = req
+            .messages
+            .iter()
+            .map(ChatMessage::pictures_as_text)
+            .collect();
+        let req = ChatRequest { messages, ..req };
         wire::stream_reply(
             self,
             &self.generation,

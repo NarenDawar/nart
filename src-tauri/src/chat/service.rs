@@ -52,6 +52,9 @@ pub const MSG_FILES_TRIMMED: &str =
 pub const MSG_NOTHING_TO_REGENERATE: &str =
     "There is no reply to write again yet. Send a message first.";
 pub const MSG_EMPTY: &str = "Write a message first.";
+/// Said when a picture is sent to a model that cannot see pictures.
+pub const MSG_CANT_SEE: &str =
+    "This page's model can't see pictures. Remove the picture, or switch to a model that can.";
 /// A first message sent to a page that already has one (the view was out of date).
 pub const MSG_STALE_PAGE: &str =
     "This page changed since it was opened. Open it again, then send your message.";
@@ -600,6 +603,12 @@ async fn prepare(
     // The page's own model, taken with its slot held (a new page: the default).
     let first = engines.engine_for(conversation).await?;
     let engine: &dyn Engine = &*first;
+    if let Ask::New { attachments, .. } = &ask
+        && attachments.iter().any(|a| a.picture.is_some())
+        && !engine.sees_pictures()
+    {
+        return Err(AppError::Invalid(MSG_CANT_SEE.into()));
+    }
 
     // The excerpts sent with this message: fitted for a new one, reused as
     // saved (already fitted) when writing another reply.
@@ -628,8 +637,18 @@ async fn prepare(
     // R4: measure what is already there, count the new message (text and
     // files, as written into the prompt) on its own.
     let usage = measure_branch(store, engine, conversation, base, &system).await?;
+    let new_picture_tokens = match &ask {
+        Ask::New { attachments, .. } => attachments
+            .iter()
+            .filter_map(|a| a.picture.as_ref())
+            .fold(0u32, |sum, p| sum.saturating_add(p.tokens)),
+        Ask::Again { .. } => 0,
+    };
     let new_tokens = match &new_text {
-        Some(t) => engine.count_tokens(t).await?,
+        Some(t) => engine
+            .count_tokens(t)
+            .await?
+            .saturating_add(new_picture_tokens),
         None => 0,
     };
     let mut notices = Vec::new();
@@ -755,6 +774,11 @@ async fn prepare(
             .map_or(max_tokens, |m| m.min(max_tokens).max(16));
         let title = conversations::get_conversation(store, c)?.title;
         let user_text = path.last().map(|m| m.content.clone()).unwrap_or_default();
+        let title_text = if user_text.trim().is_empty() {
+            "Picture".to_string()
+        } else {
+            user_text
+        };
         Ok::<_, AppError>((
             ChatRequest {
                 messages,
@@ -770,7 +794,7 @@ async fn prepare(
                     None
                 },
             },
-            (title == DEFAULT_TITLE).then_some(user_text),
+            (title == DEFAULT_TITLE).then_some(title_text),
         ))
     };
     match finish.await {
@@ -818,7 +842,7 @@ pub async fn send_message(
     project: Option<ProjectId>,
     sources: Vec<Source>,
 ) -> Result<PreparedReply> {
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && !attachments.iter().any(|a| a.picture.is_some()) {
         return Err(AppError::Invalid(MSG_EMPTY.into()));
     }
     match conversation_id {
@@ -924,9 +948,6 @@ pub async fn edit_message(
             "Only your own messages can be edited.".into(),
         ));
     }
-    if text.trim().is_empty() {
-        return Err(AppError::Invalid(MSG_EMPTY.into()));
-    }
     let files: Vec<NewAttachment> = match attachments {
         Some(f) => f.to_vec(),
         None => conversations::attachments_for(store, original.id)?
@@ -939,6 +960,9 @@ pub async fn edit_message(
             })
             .collect(),
     };
+    if text.trim().is_empty() && !files.iter().any(|a| a.picture.is_some()) {
+        return Err(AppError::Invalid(MSG_EMPTY.into()));
+    }
     // Editing the first message makes a new first message on purpose, so it
     // skips `send_message`'s one-root check.
     prepare(
@@ -1507,5 +1531,92 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    fn picture_file(name: &str, tokens: u32) -> NewAttachment {
+        NewAttachment {
+            filename: name.into(),
+            extracted_text: String::new(),
+            byte_size: 4,
+            picture: Some(conversations::Picture {
+                jpeg: vec![0xFF, 0xD8, 0xFF, 0xE0],
+                tokens,
+                width: 4,
+                height: 3,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picture_with_no_text_sends_and_titles_the_page_picture() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_vision(true);
+        let streams = Arc::new(ActiveStreams::default());
+        engine
+            .push_reply("It is a cat.")
+            .push_script(vec![StreamEvent::Error("gone".into())]);
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "",
+            &[picture_file("cat.png", 12)],
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let res = prepared.result;
+        run_reply(&store, prepared, &|_| {}).await;
+
+        let u = conversations::get_message(&store, res.user_message_id).unwrap();
+        assert_eq!(u.content, "");
+        let atts = conversations::attachments_for(&store, res.user_message_id).unwrap();
+        assert_eq!(atts.len(), 1);
+        assert!(atts[0].picture.is_some());
+        let req = &engine.requests()[0];
+        let user = req.messages.iter().find(|m| m.role == Role::User).unwrap();
+        assert_eq!(user.images.len(), 1);
+        assert_eq!(user.images[0].name, "cat.png");
+        assert_eq!(
+            conversations::get_conversation(&store, res.conversation_id)
+                .unwrap()
+                .title,
+            "Picture"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_refused_when_the_model_cannot_see_and_saves_nothing() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let streams = Arc::new(ActiveStreams::default());
+        let err = send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "look",
+            &[picture_file("cat.png", 12)],
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(err, AppError::Invalid(ref m) if m == MSG_CANT_SEE));
+        for table in ["conversations", "messages", "attachments"] {
+            let n: i64 = store
+                .conn()
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+        assert!(engine.requests().is_empty());
     }
 }

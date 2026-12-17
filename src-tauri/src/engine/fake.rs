@@ -30,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone)]
 pub struct FakeEngine {
     context_size: u32,
+    vision: bool,
     scripts: Arc<Mutex<VecDeque<Vec<StreamEvent>>>>,
     fail: Arc<Mutex<Option<String>>>,
     fail_counts: Arc<Mutex<bool>>,
@@ -45,12 +46,18 @@ impl FakeEngine {
     pub fn new(context_size: u32) -> Self {
         Self {
             context_size,
+            vision: false,
             scripts: Arc::default(),
             fail: Arc::default(),
             fail_counts: Arc::default(),
             requests: Arc::default(),
             delay: Arc::default(),
         }
+    }
+
+    pub fn with_vision(mut self, on: bool) -> Self {
+        self.vision = on;
+        self
     }
 
     /// Queues the events the next `stream` call sends.
@@ -115,6 +122,10 @@ impl FakeEngine {
 impl Engine for FakeEngine {
     fn context_size(&self) -> u32 {
         self.context_size
+    }
+
+    fn sees_pictures(&self) -> bool {
+        self.vision
     }
 
     async fn count_tokens(&self, text: &str) -> Result<u32> {

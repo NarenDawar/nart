@@ -116,7 +116,7 @@ fn transcript(
     }
     let lines: Vec<String> = msgs
         .iter()
-        .filter(|m| prompt::is_sendable(m))
+        .filter(|m| prompt::is_sendable_with(m, files))
         .filter_map(|m| match m.role {
             Role::User => {
                 let attached = files.get(&m.id).map(Vec::as_slice).unwrap_or_default();
@@ -126,10 +126,14 @@ fn transcript(
                     attached
                         .iter()
                         .map(|a| {
-                            format!(
-                                "\n{}",
-                                attachments::file_block(&a.filename, &a.extracted_text)
-                            )
+                            if a.picture.is_some() {
+                                format!("\n[picture: {}]", a.filename)
+                            } else {
+                                format!(
+                                    "\n{}",
+                                    attachments::file_block(&a.filename, &a.extracted_text)
+                                )
+                            }
                         })
                         .collect::<String>()
                 } else {
@@ -259,7 +263,7 @@ pub async fn condense_detailed(
         .iter()
         .enumerate()
         .rev()
-        .filter(|(_, m)| prompt::is_sendable(m))
+        .filter(|(_, m)| prompt::is_sendable_with(m, &files))
         .nth(KEEP_RECENT - 1)
         .map_or(0, |(i, _)| i);
     if end <= start {
@@ -272,7 +276,7 @@ pub async fn condense_detailed(
             .rev()
             .find(|&k2| {
                 let m = &path[start + k2];
-                m.role == Role::User && prompt::is_sendable(m)
+                m.role == Role::User && prompt::is_sendable_with(m, &files)
             })
             .unwrap_or(k)
     };
@@ -384,12 +388,12 @@ pub async fn condense_detailed(
     // transcript above was non-empty, so both ends exist.
     let first = range
         .iter()
-        .find(|m| prompt::is_sendable(m))
+        .find(|m| prompt::is_sendable_with(m, &files))
         .ok_or(AppError::CannotCondense(CondenseReason::NotEnough))?;
     let last = range
         .iter()
         .rev()
-        .find(|m| prompt::is_sendable(m))
+        .find(|m| prompt::is_sendable_with(m, &files))
         .ok_or(AppError::CannotCondense(CondenseReason::NotEnough))?;
 
     // Only now, with a complete summary in hand, write it.
@@ -855,6 +859,18 @@ mod tests {
             .unwrap();
     }
 
+    fn attach_picture_row(s: &Store, m: MessageId, name: &str, jpeg: &[u8]) {
+        s.conn()
+            .execute(
+                "INSERT INTO attachments
+                     (message_id, filename, extracted_text, byte_size,
+                      image, image_tokens, image_width, image_height)
+                 VALUES (?1, ?2, '', ?3, ?4, 5, 10, 10)",
+                rusqlite::params![m.0, name, jpeg.len() as i64, jpeg],
+            )
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn the_summary_sees_file_text_when_the_request_fits() {
         let (_d, _k, s) = fresh();
@@ -888,6 +904,26 @@ mod tests {
         let asked = user_text(&e.requests()[0]);
         assert!(asked.contains("(Attached files: a.txt)"), "{asked}");
         assert!(!asked.contains("filew100"));
+    }
+
+    #[tokio::test]
+    async fn a_picture_in_a_condensed_range_is_noted_without_its_bytes() {
+        use base64::Engine as _;
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None, None).unwrap();
+        let ids = chat(&s, c, 12, 60);
+        let jpeg = b"\xFF\xD8\xFFpicture-bytes";
+        attach_picture_row(&s, ids[0], "shot.png", jpeg);
+        let e = FakeEngine::new(1000);
+        e.push_reply("notes");
+        condense(&s, &e, c, ids[11], "sys", 0).await.unwrap();
+        let asked = user_text(&e.requests()[0]);
+        assert!(asked.contains("[picture: shot.png]"), "{asked}");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(jpeg);
+        assert!(
+            !asked.contains(&encoded),
+            "summary must not carry picture bytes"
+        );
     }
 
     #[tokio::test]
