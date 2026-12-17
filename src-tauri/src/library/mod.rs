@@ -69,6 +69,12 @@ pub struct InstalledView {
     pub is_default: bool,
     /// False when the file was deleted or moved outside the app.
     pub file_present: bool,
+    /// The model's catalog entry has a picture add-on it can download.
+    pub sees_pictures: bool,
+    /// The picture add-on is on this computer.
+    pub addon_ready: bool,
+    /// The picture add-on's download size, when the model has one.
+    pub addon_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
@@ -118,6 +124,22 @@ pub(crate) fn catalog_entry_of<'a>(
         .models
         .iter()
         .find(|c| c.file == m.file && c.repo == m.repo)
+}
+
+/// The picture add-on saved beside model file `model_path`:
+/// "<model file stem>.mmproj-F16.gguf" in the same folder.
+pub fn addon_path(model_path: &Path) -> PathBuf {
+    let stem = model_path.file_stem().unwrap_or_default();
+    model_path.with_file_name(format!("{}.mmproj-F16.gguf", stem.to_string_lossy()))
+}
+
+/// `addon_path` when the model's catalog entry has a projector and that file
+/// exists; else None. This is what "the model can see now" means.
+pub fn ready_addon(catalog: &Catalog, m: &InstalledModel) -> Option<PathBuf> {
+    let cm = catalog_entry_of(catalog, m)?;
+    cm.projector.as_ref()?;
+    let path = addon_path(Path::new(&m.path));
+    path.is_file().then_some(path)
 }
 
 /// How an installed model is named on screen: its catalog name, else its
@@ -187,18 +209,26 @@ pub fn library_view(
     let default = default_installed_id(store, catalog);
     let installed = installed
         .iter()
-        .map(|m| InstalledView {
-            id: m.id,
-            name: model_name(catalog, m),
-            file: m.file.clone(),
-            repo: m.repo.clone(),
-            quant: m.quant.clone(),
-            size_bytes: u64::try_from(m.size_bytes).unwrap_or(0),
-            license: m.license.clone(),
-            installed_at: m.installed_at,
-            last_used: m.last_used,
-            is_default: default == Some(m.id),
-            file_present: Path::new(&m.path).is_file(),
+        .map(|m| {
+            let entry = catalog_entry_of(catalog, m);
+            InstalledView {
+                id: m.id,
+                name: model_name(catalog, m),
+                file: m.file.clone(),
+                repo: m.repo.clone(),
+                quant: m.quant.clone(),
+                size_bytes: u64::try_from(m.size_bytes).unwrap_or(0),
+                license: m.license.clone(),
+                installed_at: m.installed_at,
+                last_used: m.last_used,
+                is_default: default == Some(m.id),
+                file_present: Path::new(&m.path).is_file(),
+                sees_pictures: entry.is_some_and(|c| c.projector.is_some()),
+                addon_ready: ready_addon(catalog, m).is_some(),
+                addon_bytes: entry
+                    .and_then(|c| c.projector.as_ref())
+                    .map(|p| p.size_bytes),
+            }
         })
         .collect();
     Ok(LibraryView {
@@ -244,6 +274,11 @@ pub fn delete_model(
             crate::log_error!("model file could not be deleted: {e}");
             return Err(AppError::Invalid(MSG_DELETE_FAILED.into()));
         }
+    }
+    match std::fs::remove_file(addon_path(Path::new(&row.path))) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => crate::log_error!("picture add-on could not be deleted: {e}"),
     }
     // Pages that used it can still say which model is gone.
     if remember_deleted_name(store, id, &model_name(catalog, &row)).is_err() {
@@ -371,12 +406,23 @@ fn plan_moves(store: &Store, current: &Path, new: &Path) -> Result<Vec<Move>> {
             continue;
         };
         if meta.is_file() {
+            let addon = addon_path(&from);
             plan.push(Move {
                 row: Some(m.id),
                 to: new.join(name),
                 from,
                 bytes: meta.len(),
             });
+            if let Ok(addon_md) = std::fs::metadata(&addon)
+                && addon_md.is_file()
+            {
+                plan.push(Move {
+                    row: None,
+                    to: new.join(addon.file_name().unwrap_or_default()),
+                    from: addon,
+                    bytes: addon_md.len(),
+                });
+            }
         }
     }
     if let Ok(entries) = std::fs::read_dir(current) {
@@ -750,6 +796,32 @@ mod tests {
     }
 
     #[test]
+    fn addon_path_sits_beside_the_model_file() {
+        let p = addon_path(Path::new("C:/m/Qwen3.5-4B-Q4_K_M.gguf"));
+        assert_eq!(p.parent(), Some(Path::new("C:/m")));
+        assert_eq!(
+            p.file_name().unwrap().to_string_lossy(),
+            "Qwen3.5-4B-Q4_K_M.mmproj-F16.gguf"
+        );
+    }
+
+    #[test]
+    fn delete_model_removes_the_picture_addon_too() {
+        let (d, _k, s) = fresh();
+        let c = catalog::load();
+        let dir = d.path().join("models");
+        let keep = install(&s, c.default_model(), &dir, b"default");
+        let other = install(&s, c.fallback_model(), &dir, b"other");
+        set_default_model(&s, &c, keep).unwrap();
+        let row = models::get(&s, other).unwrap();
+        let addon = addon_path(Path::new(&row.path));
+        std::fs::write(&addon, b"addon").unwrap();
+        let streams = ActiveStreams::default();
+        delete_model(&s, &streams, &c, other).unwrap();
+        assert!(!addon.exists());
+    }
+
+    #[test]
     fn a_remote_page_does_not_block_delete() {
         let (d, _k, s) = fresh();
         let c = catalog::load();
@@ -963,6 +1035,31 @@ mod tests {
         assert!(!old.join(&c.default_model().file).exists());
         assert!(!old.join(&c.fallback_model().file).exists());
         assert_eq!(configured_model_dir(&s), Some(new));
+    }
+
+    #[test]
+    fn set_model_dir_carries_the_picture_addon() {
+        let (d, _k, s) = fresh();
+        let c = catalog::load();
+        let old = d.path().join("models");
+        let new = d.path().join("moved models");
+        let id = install(&s, c.default_model(), &old, b"model");
+        let row = models::get(&s, id).unwrap();
+        let addon = addon_path(Path::new(&row.path));
+        std::fs::write(&addon, b"addon").unwrap();
+
+        let v = library_view(&s, &c, &pc(16), &old).unwrap();
+        assert!(v.installed[0].sees_pictures);
+        assert!(v.installed[0].addon_ready);
+        assert_eq!(
+            v.installed[0].addon_bytes,
+            c.default_model().projector.as_ref().map(|p| p.size_bytes)
+        );
+
+        set_model_dir(&s, &RealFiles, &old, &new, None).unwrap();
+        let moved = addon_path(&new.join(&c.default_model().file));
+        assert!(moved.is_file());
+        assert!(!addon.exists());
     }
 
     #[test]

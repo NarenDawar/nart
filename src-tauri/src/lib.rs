@@ -98,6 +98,8 @@ pub struct AppState {
     pub engine_download: Mutex<Option<CancellationToken>>,
     /// The search model download in progress, if any (cancel = pause).
     pub search_model_download: Mutex<Option<CancellationToken>>,
+    /// The picture add-on download in progress, if any (cancel = pause).
+    pub picture_addon_download: Mutex<Option<CancellationToken>>,
     /// The folder index jobs running now, with their cancel flags.
     pub indexing: rag::Indexing,
     /// The search engine (search model in embedding mode), started on demand.
@@ -128,6 +130,7 @@ impl Default for AppState {
             engine_on_cuda: Default::default(),
             engine_download: Mutex::default(),
             search_model_download: Mutex::default(),
+            picture_addon_download: Mutex::default(),
             indexing: rag::Indexing::default(),
             embedder: rag::embedder::Embedder::default(),
         }
@@ -270,7 +273,7 @@ impl AppState {
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use commands::{
         about, chat, compare, conversations, faster_engine, first_run, library, passphrase,
-        presets, privacy, projects, rag, remote, search_model, settings, updates,
+        picture_addon, presets, privacy, projects, rag, remote, search_model, settings, updates,
     };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
@@ -351,6 +354,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             search_model::search_model_status,
             search_model::download_search_model,
             search_model::cancel_search_model_download,
+            picture_addon::picture_addon_status,
+            picture_addon::download_picture_addon,
+            picture_addon::cancel_picture_addon_download,
             faster_engine::faster_engine_status,
             faster_engine::download_faster_engine,
             faster_engine::cancel_faster_engine_download,
@@ -379,7 +385,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             faster_engine::FasterEngineProgress,
             crate::summon::SummonShown,
             crate::rag::index::IndexStatus,
-            search_model::SearchModelDownload
+            search_model::SearchModelDownload,
+            picture_addon::PictureAddonDownload
         ])
         .dangerously_cast_bigints_to_number()
         // Every exported type is only ever sent from Rust, so one shape each.

@@ -689,10 +689,44 @@ async fn engine_follows_the_page_context_size() {
         r.launcher.launches()[2],
         LoadKey {
             model_id: r.x,
-            ctx_request: Some(16384)
+            ctx_request: Some(16384),
+            vision: false,
         }
     );
     assert_eq!(r.launcher.launches().len(), 3);
+}
+
+#[tokio::test]
+async fn vision_addon_arriving_reloads_the_model() {
+    let r = rig();
+    let a = r.page(r.x);
+    r.engine(a).await.unwrap();
+    assert_eq!(
+        r.launcher.launches()[0],
+        LoadKey {
+            model_id: r.x,
+            ctx_request: None,
+            vision: false,
+        }
+    );
+    let row = models::get(&r.store, r.x).unwrap();
+    let addon = library::addon_path(Path::new(&row.path));
+    std::fs::write(&addon, b"addon").unwrap();
+    assert!(library::ready_addon(&r.catalog, &row).is_some());
+    r.engine(a).await.unwrap();
+    assert_eq!(r.launcher.launches().len(), 2);
+    assert_eq!(
+        r.launcher.launches()[1],
+        LoadKey {
+            model_id: r.x,
+            ctx_request: None,
+            vision: true,
+        }
+    );
+    assert_eq!(r.launcher.running(0).stops(), 1);
+    // With the add-on there the same key is reused: no second reload.
+    r.engine(a).await.unwrap();
+    assert_eq!(r.launcher.launches().len(), 2);
 }
 
 #[tokio::test]

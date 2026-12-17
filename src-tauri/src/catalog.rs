@@ -23,6 +23,15 @@ pub enum CatalogRole {
 /// never uses it.
 pub const HF_ID_PREFIX: &str = "hf:";
 
+/// A model's picture add-on (llama.cpp `mmproj`): what lets it see pictures.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Projector {
+    pub file: String,
+    pub url: Url,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogModel {
     pub role: CatalogRole,
@@ -41,6 +50,9 @@ pub struct CatalogModel {
     /// Missing in the JSON means true.
     #[serde(default = "thinks_by_default")]
     pub thinks: bool,
+    /// Set for models that can see pictures, once their add-on is downloaded.
+    #[serde(default)]
+    pub projector: Option<Projector>,
 }
 
 fn thinks_by_default() -> bool {
@@ -204,6 +216,39 @@ mod tests {
             assert!(m.thinks, "{}", m.id);
         }
         assert!(!c.get("phi-4-q4km").unwrap().thinks);
+    }
+
+    #[test]
+    fn qwen_models_have_a_picture_addon_and_phi_does_not() {
+        let c = load();
+        for m in c.models.iter().filter(|m| m.id.starts_with("qwen3.5-")) {
+            let p = m
+                .projector
+                .as_ref()
+                .unwrap_or_else(|| panic!("{} has no projector", m.id));
+            assert_eq!(p.file, "mmproj-F16.gguf", "{}", m.id);
+            assert_eq!(p.url.host_str(), Some("huggingface.co"), "{}", m.id);
+            assert_eq!(p.url.scheme(), "https", "{}", m.id);
+            assert!(p.url.path().ends_with("/mmproj-F16.gguf"), "{}", m.id);
+            let segs: Vec<&str> = p.url.path_segments().unwrap().collect();
+            let msegs: Vec<&str> = m.url.path_segments().unwrap().collect();
+            assert_eq!(
+                segs[segs.len() - 2],
+                msegs[msegs.len() - 2],
+                "{} projector uses a different revision",
+                m.id
+            );
+            assert_eq!(p.sha256.len(), 64, "{}", m.id);
+            assert!(
+                p.sha256
+                    .chars()
+                    .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch)),
+                "{}",
+                m.id
+            );
+            assert!(p.size_bytes > 100 * 1024 * 1024, "{}", m.id);
+        }
+        assert!(c.get("phi-4-q4km").unwrap().projector.is_none());
     }
 
     #[test]

@@ -174,6 +174,8 @@ pub struct LoadKey {
     pub model_id: i64,
     /// The size asked for (preset, else Settings); `None` is automatic.
     pub ctx_request: Option<u32>,
+    /// The model's picture add-on is on disk, so the engine starts with it.
+    pub vision: bool,
 }
 
 /// What a launcher needs to start a model.
@@ -182,6 +184,8 @@ pub struct LaunchSpec {
     pub key: LoadKey,
     pub name: String,
     pub path: PathBuf,
+    /// The picture add-on to start with, when it is on disk.
+    pub projector: Option<PathBuf>,
     /// The model's own context limit (catalog), for the automatic size.
     pub model_max: u32,
     pub size_bytes: u64,
@@ -726,6 +730,7 @@ impl EngineRouter {
         let key = LoadKey {
             model_id: row.id,
             ctx_request,
+            vision: library::ready_addon(catalog, row).is_some(),
         };
         let l = self.ensure(store, catalog, key, row, name, user).await?;
         Ok(l.running.engine())
@@ -796,6 +801,7 @@ impl EngineRouter {
             key,
             name,
             path: PathBuf::from(&row.path),
+            projector: library::ready_addon(catalog, row),
             model_max: library::catalog_entry_of(catalog, row)
                 .map_or(UNKNOWN_MODEL_MAX_CONTEXT, |c| c.max_context),
             size_bytes: u64::try_from(row.size_bytes).unwrap_or(0),
@@ -888,6 +894,7 @@ impl EngineRouter {
         let key = LoadKey {
             model_id: id,
             ctx_request: crate::commands::settings::context_request(store, None),
+            vision: library::ready_addon(&catalog, &row).is_some(),
         };
         let l = self.ensure(store, &catalog, key, &row, name, None).await?;
         self.inner.slot.set(EnginePhase::Ready {

@@ -31,6 +31,8 @@ use tokio_util::sync::CancellationToken;
 /// Default `-ngl`: offload every layer; llama.cpp keeps on the CPU whatever
 /// does not fit.
 pub const DEFAULT_GPU_LAYERS: i32 = 99;
+/// Most tokens one picture may take (`--image-max-tokens`).
+pub const IMAGE_MAX_TOKENS: u32 = 1024;
 /// `-ngl` for the processor-only fallback.
 pub const CPU_ONLY_LAYERS: i32 = 0;
 /// Shown when the graphics start failed and the model runs on the processor.
@@ -118,6 +120,7 @@ pub const API_KEY_ENV: &str = "LLAMA_API_KEY";
 /// with one prompt batch the size of the context.
 pub fn server_args(
     model: &Path,
+    projector: Option<&Path>,
     ctx: u32,
     gpu_layers: i32,
     port: u16,
@@ -163,6 +166,16 @@ pub fn server_args(
         // batches keep the events coming (see `engine::stall`). A working
         // graphics chip, integrated ones included, keeps the defaults.
         args.extend(["-b", CPU_BATCH, "-ub", CPU_BATCH].map(String::from));
+    }
+    if let Some(p) = projector
+        && !embedding
+    {
+        args.extend([
+            "--mmproj".into(),
+            p.to_string_lossy().into_owned(),
+            "--image-max-tokens".into(),
+            IMAGE_MAX_TOKENS.to_string(),
+        ]);
     }
     args
 }
@@ -276,6 +289,7 @@ where
 pub fn server_command(
     binary: &Path,
     model: &Path,
+    projector: Option<&Path>,
     ctx: u32,
     gpu_layers: i32,
     port: u16,
@@ -286,6 +300,7 @@ pub fn server_command(
     let mut cmd = Command::new(binary);
     cmd.args(server_args(
         model,
+        projector,
         ctx,
         gpu_layers,
         port,
@@ -391,6 +406,7 @@ pub(crate) trait Launcher: Send + Sync {
 struct ServerLauncher {
     binary: PathBuf,
     model: PathBuf,
+    projector: Option<PathBuf>,
     ctx: u32,
     gpu_layers: i32,
     key: String,
@@ -408,6 +424,7 @@ impl Launcher for ServerLauncher {
         let mut child = server_command(
             &self.binary,
             &self.model,
+            self.projector.as_deref(),
             self.ctx,
             self.gpu_layers,
             port,
@@ -679,12 +696,21 @@ impl Supervisor {
     pub async fn start<R: Runtime>(
         app: &AppHandle<R>,
         model_path: &Path,
+        projector: Option<&Path>,
         ctx: u32,
         gpu_layers: i32,
         small_batches: bool,
     ) -> Result<Supervisor> {
         let binary = Self::bundled_binary(app)?;
-        Self::start_with_binary(&binary, model_path, ctx, gpu_layers, small_batches).await
+        Self::start_with_binary(
+            &binary,
+            model_path,
+            projector,
+            ctx,
+            gpu_layers,
+            small_batches,
+        )
+        .await
     }
 
     /// Path of the `llama-server` sidecar bundled next to the app executable.
@@ -704,12 +730,21 @@ impl Supervisor {
     pub async fn start_with_binary(
         binary: &Path,
         model_path: &Path,
+        projector: Option<&Path>,
         ctx: u32,
         gpu_layers: i32,
         small_batches: bool,
     ) -> Result<Supervisor> {
-        Self::start_with_binary_opts(binary, model_path, ctx, gpu_layers, small_batches, false)
-            .await
+        Self::start_with_binary_opts(
+            binary,
+            model_path,
+            projector,
+            ctx,
+            gpu_layers,
+            small_batches,
+            false,
+        )
+        .await
     }
 
     /// Starts llama-server as an embedding server: a context of 8192, the
@@ -719,12 +754,13 @@ impl Supervisor {
         model_path: &Path,
         gpu_layers: i32,
     ) -> Result<Supervisor> {
-        Self::start_with_binary_opts(binary, model_path, 8192, gpu_layers, false, true).await
+        Self::start_with_binary_opts(binary, model_path, None, 8192, gpu_layers, false, true).await
     }
 
     async fn start_with_binary_opts(
         binary: &Path,
         model_path: &Path,
+        projector: Option<&Path>,
         ctx: u32,
         gpu_layers: i32,
         small_batches: bool,
@@ -738,6 +774,7 @@ impl Supervisor {
             binary: binary.to_path_buf(),
             // Absolute, because the server runs with its own folder as the working directory.
             model: std::path::absolute(model_path)?,
+            projector: projector.map(std::path::absolute).transpose()?,
             ctx,
             gpu_layers,
             key: key.clone(),
@@ -954,7 +991,7 @@ pub(crate) mod tests {
 
     #[test]
     fn server_args_bind_localhost_and_keep_key_out_of_argv() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false, false);
+        let a = server_args(Path::new("m.gguf"), None, 8192, 99, 51234, false, false);
         assert!(a.windows(2).any(|w| w == ["--host", "127.0.0.1"]));
         assert!(a.contains(&"--jinja".to_string()));
         assert!(!a.iter().any(|s| s.contains("api-key")));
@@ -962,6 +999,7 @@ pub(crate) mod tests {
         let cmd = server_command(
             Path::new("srv.exe"),
             Path::new("m.gguf"),
+            None,
             8192,
             99,
             51234,
@@ -981,8 +1019,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[test]
+    fn server_args_include_the_picture_addon_unless_embedding() {
+        let addon = Path::new("mmproj-F16.gguf");
+        let a = server_args(
+            Path::new("m.gguf"),
+            Some(addon),
+            8192,
+            99,
+            51234,
+            false,
+            false,
+        );
+        assert!(
+            a.windows(2).any(|w| w == ["--mmproj", "mmproj-F16.gguf"]),
+            "{a:?}"
+        );
+        assert!(
+            a.windows(2).any(|w| w == ["--image-max-tokens", "1024"]),
+            "{a:?}"
+        );
+        let none = server_args(Path::new("m.gguf"), None, 8192, 99, 51234, false, false);
+        assert!(!none.iter().any(|s| s == "--mmproj"), "{none:?}");
+        assert!(!none.iter().any(|s| s == "--image-max-tokens"), "{none:?}");
+        let embedding = server_args(Path::new("m.gguf"), Some(addon), 8192, 0, 51234, true, true);
+        assert!(!embedding.iter().any(|s| s == "--mmproj"), "{embedding:?}");
+        assert!(
+            !embedding.iter().any(|s| s == "--image-max-tokens"),
+            "{embedding:?}"
+        );
+    }
+
+    #[test]
     fn server_args_carry_model_ctx_layers_port() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false, false);
+        let a = server_args(Path::new("m.gguf"), None, 8192, 99, 51234, false, false);
         for pair in [
             ["-m", "m.gguf"],
             ["-c", "8192"],
@@ -1000,7 +1070,7 @@ pub(crate) mod tests {
 
     #[test]
     fn embedding_args_carry_pooling_and_ctx_batches() {
-        let a = server_args(Path::new("m.gguf"), 8192, 0, 51234, true, true);
+        let a = server_args(Path::new("m.gguf"), None, 8192, 0, 51234, true, true);
         assert!(
             a.windows(2).any(|w| w == ["--embeddings", "--pooling"]),
             "{a:?}"
@@ -1063,6 +1133,7 @@ pub(crate) mod tests {
         assert!(small);
         let a = server_args(
             Path::new("m.gguf"),
+            None,
             8192,
             DEFAULT_GPU_LAYERS,
             51234,
@@ -1106,6 +1177,7 @@ pub(crate) mod tests {
         let small = small_batches_for(&hw_with(vec![igpu()]), engine_cpu_only(&store));
         let a = server_args(
             Path::new("m.gguf"),
+            None,
             8192,
             DEFAULT_GPU_LAYERS,
             51234,
@@ -1138,6 +1210,7 @@ pub(crate) mod tests {
         assert!(!small);
         let a = server_args(
             Path::new("m.gguf"),
+            None,
             8192,
             DEFAULT_GPU_LAYERS,
             51234,
@@ -1152,6 +1225,7 @@ pub(crate) mod tests {
     fn cpu_path_uses_small_batches() {
         let a = server_args(
             Path::new("m.gguf"),
+            None,
             8192,
             CPU_ONLY_LAYERS,
             51234,
@@ -1165,6 +1239,7 @@ pub(crate) mod tests {
         // The graphics-card path keeps the server's own batch sizes.
         let g = server_args(
             Path::new("m.gguf"),
+            None,
             8192,
             DEFAULT_GPU_LAYERS,
             51234,
@@ -1218,6 +1293,7 @@ pub(crate) mod tests {
         let r = Supervisor::start_with_binary(
             Path::new("no-such-llama-server.exe"),
             Path::new("m.gguf"),
+            None,
             2048,
             0,
             false,
@@ -1567,7 +1643,7 @@ pub(crate) mod tests {
 
     #[test]
     fn server_args_ask_for_one_slot() {
-        let a = server_args(Path::new("m.gguf"), 8192, 99, 51234, false, false);
+        let a = server_args(Path::new("m.gguf"), None, 8192, 99, 51234, false, false);
         assert!(a.windows(2).any(|w| w == ["-np", "1"]), "{a:?}");
     }
 
