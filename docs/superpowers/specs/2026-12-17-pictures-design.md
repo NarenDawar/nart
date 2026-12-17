@@ -60,7 +60,7 @@ These numbers come from the bundled llama-server b12329, Qwen3.5-0.8B Q4_K_M wit
 
     The full values are in the plan.
   - Phi-4 has none.
-- Migration 011 adds `models.projector_path TEXT NULL`.
+- The add-on sits beside its model file as `<model file stem>.mmproj-F16.gguf`, found by name (no database column), so moving the models folder and deleting a model handle it like the model itself.
 - A model **can see** when its catalog entry has a projector. Its add-on is **ready** when `projector_path` points at a file that exists.
 - Downloading the add-on:
   - It uses the same path as model downloads (`download_file`, `Purpose::ModelDownload`, sha256 check, `.part` file, cancel). The network badge shows it.
