@@ -622,14 +622,22 @@ mod tests {
         let mut with_pic = ChatMessage::new(Role::User, "What is this?");
         with_pic.images = vec![
             ImagePart {
+                name: "a.png".into(),
                 jpeg_base64: "AAA".into(),
                 tokens: 10,
             },
             ImagePart {
+                name: "b.jpg".into(),
                 jpeg_base64: "BBB".into(),
                 tokens: 20,
             },
         ];
+        let blind = with_pic.pictures_as_text();
+        assert!(blind.images.is_empty());
+        assert_eq!(
+            blind.content,
+            "[picture: a.png]\n[picture: b.jpg]\n\nWhat is this?"
+        );
         let v = messages_json(&[ChatMessage::new(Role::System, "Be kind."), with_pic.clone()]);
         assert_eq!(v[0], json!({"role": "system", "content": "Be kind."}));
         assert_eq!(v[1]["role"], "user");

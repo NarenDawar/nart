@@ -51,6 +51,8 @@ pub struct ChatMessage {
 /// was worked out when the picture was attached (`chat::images`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImagePart {
+    /// The file name, for the "[picture: name]" stand-in (`pictures_as_text`).
+    pub name: String,
     pub jpeg_base64: String,
     pub tokens: u32,
 }
@@ -67,6 +69,24 @@ impl ChatMessage {
     /// The same message without its pictures.
     pub fn text_only(&self) -> Self {
         Self::new(self.role, self.content.clone())
+    }
+
+    /// The message for an engine that cannot see: each picture becomes a
+    /// "[picture: name]" line before the text, so the model at least knows
+    /// one was there. A message without pictures is returned as it is.
+    pub fn pictures_as_text(&self) -> Self {
+        if self.images.is_empty() {
+            return self.clone();
+        }
+        let mut content = String::new();
+        for p in &self.images {
+            content.push_str("[picture: ");
+            content.push_str(&p.name);
+            content.push_str("]\n");
+        }
+        content.push('\n');
+        content.push_str(&self.content);
+        Self::new(self.role, content)
     }
 
     /// Tokens this message's pictures cost, by their stored estimate.
