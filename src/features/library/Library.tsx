@@ -119,7 +119,11 @@ function InstalledRow({
           {model.isDefault && <span className="lib-tag">Default</span>}
         </p>
         <p className="lib-row__meta">
-          <span>{formatBytes(model.sizeBytes)} on disk</span>
+          <span>
+            {formatBytes(model.sizeBytes + (model.addonReady ? (model.addonBytes ?? 0) : 0))} on
+            disk
+          </span>
+          {model.seesPictures && <span>Sees pictures</span>}
           <span>{lastUsedText(model.lastUsed)}</span>
           {model.quant !== null && <span>{model.quant}</span>}
         </p>
@@ -175,7 +179,10 @@ function CatalogRow({ entry, download }: { entry: LibraryEntry; download: Downlo
   return (
     <li className="lib-row lib-row--catalog">
       <div className="lib-row__main">
-        <p className="lib-row__name">{model.name}</p>
+        <p className="lib-row__name">
+          {model.name}
+          {model.seesPictures && <span className="lib-tag">Sees pictures</span>}
+        </p>
         <p className="lib-row__blurb">{model.blurb}</p>
         <p className="lib-row__meta">
           <span>{formatBytes(model.sizeBytes)}</span>

@@ -1,4 +1,24 @@
-import { formatCount, insideRect, judge, tooBigText } from "./useAttachments";
+import { act, renderHook } from "@testing-library/react";
+import { formatCount, insideRect, judge, tooBigText, useAttachments } from "./useAttachments";
+
+const commandsMock = vi.hoisted(() => ({
+  attachFile: vi.fn(),
+  attachPicture: vi.fn(),
+  dropAttachment: vi.fn(() => Promise.resolve()),
+  pageRoom: vi.fn(),
+}));
+
+vi.mock("../../ipc/bindings", () => ({ commands: commandsMock }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent: () => Promise.resolve(() => undefined),
+  }),
+}));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
 test("counts use thousands separators and the too-big line is exact", () => {
   expect(formatCount(9400)).toBe("9,400");
@@ -20,6 +40,7 @@ test("judge: too big only past the most one message can hold, condense past what
     filename: `f${String(id)}`,
     tokens,
     byteSize: 1,
+    picture: null,
   });
   const space = { room: 1000, limit: 3000 };
   const small = judge([f(1, 500)], space);
@@ -31,4 +52,25 @@ test("judge: too big only past the most one message can hold, condense past what
   expect(big.chips[1]?.tooBig).toEqual({ needs: 1500, room: 1000 });
   // removing the first frees the second
   expect(judge([f(2, 1500)], space).chips[0]?.tooBig).toBeNull();
+});
+
+test("addPictures attaches base64 and adds a chip with its picture", async () => {
+  const picture = { thumb: "data:image/png;base64,thumb", width: 40, height: 30 };
+  commandsMock.attachPicture.mockResolvedValue({
+    id: 9,
+    filename: "pasted.png",
+    tokens: 12,
+    byteSize: 34,
+    room: 100,
+    limit: 200,
+    picture,
+  });
+  const file = new File(["abc"], "pasted.png", { type: "image/png" });
+  const { result } = renderHook(() => useAttachments(1, null, true, { current: null }));
+  await act(async () => {
+    await result.current.addPictures([file]);
+  });
+  expect(commandsMock.attachPicture).toHaveBeenCalledWith("YWJj", "pasted.png", 1, null);
+  expect(result.current.chips).toHaveLength(1);
+  expect(result.current.chips[0]?.picture).toEqual(picture);
 });

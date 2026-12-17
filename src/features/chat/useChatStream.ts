@@ -238,6 +238,7 @@ export interface SentFile {
   id: number;
   filename: string;
   byteSize: number;
+  picture?: { width: number; height: number } | null;
 }
 
 interface Options {
@@ -532,7 +533,8 @@ export function useChatStream(
 
   const send = useCallback(
     (text: string, files: SentFile[] = [], think = false) => {
-      if (busyRef.current || text.trim() === "") return Promise.resolve(false);
+      const hasPicture = files.some((f) => f.picture !== undefined && f.picture !== null);
+      if (busyRef.current || (text.trim() === "" && !hasPicture)) return Promise.resolve(false);
       const c = convRef.current;
       // An existing page that has not loaded (or failed to): sending now
       // would start a second first message and fork the page.
@@ -551,7 +553,10 @@ export function useChatStream(
               id: f.id,
               filename: f.filename,
               byteSize: f.byteSize,
-              picture: null,
+              picture:
+                f.picture === undefined || f.picture === null
+                  ? null
+                  : { width: f.picture.width, height: f.picture.height },
             })),
             sources: [],
             marker: null,

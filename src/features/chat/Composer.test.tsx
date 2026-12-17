@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { Composer } from "./Composer";
@@ -94,7 +94,16 @@ test("a file chip names the file and its tokens and is removed from the keyboard
       think={false}
       onThinkChange={() => undefined}
       canThink={true}
-      files={[{ id: 3, filename: "budget.csv", tokens: 12_345, byteSize: 9, tooBig: null }]}
+      files={[
+        {
+          id: 3,
+          filename: "budget.csv",
+          tokens: 12_345,
+          byteSize: 9,
+          picture: null,
+          tooBig: null,
+        },
+      ]}
       onRemoveFile={onRemoveFile}
       onAttach={() => undefined}
     />,
@@ -123,4 +132,133 @@ test("the Think button shows its state and toggles", async () => {
 test("a model that cannot think hides the Think button", () => {
   render(<Harness canThink={false} />);
   expect(screen.queryByRole("button", { name: "Think" })).not.toBeInTheDocument();
+});
+
+const pictureChip = {
+  id: 5,
+  filename: "shot.png",
+  tokens: 120,
+  byteSize: 4096,
+  picture: { thumb: "data:image/png;base64,thumb", width: 64, height: 48 },
+  tooBig: null,
+};
+
+function pictureStatus(state: "ready" | "needsAddon" | "unable") {
+  return {
+    state,
+    modelId: 1,
+    modelName: "Qwen3.5 4B",
+    addonBytes: 640 * 1024 ** 2,
+    message: state === "unable" ? "Pictures work with models on this computer." : null,
+  };
+}
+
+function compose(props: {
+  value?: string;
+  files?: (typeof pictureChip)[];
+  pictures?: {
+    status: ReturnType<typeof pictureStatus> | null;
+    progress: { downloaded: number; total: number | null } | null;
+    problem: string | null;
+    onDownload: () => void;
+    onCancel: () => void;
+  } | null;
+  onPastePictures?: (files: File[]) => void;
+}) {
+  return (
+    <Composer
+      value={props.value ?? ""}
+      onChange={() => undefined}
+      onSend={() => undefined}
+      onStop={() => undefined}
+      streaming={false}
+      pending={false}
+      memory={memory}
+      think={false}
+      onThinkChange={() => undefined}
+      canThink={true}
+      files={props.files ?? []}
+      pictures={props.pictures ?? null}
+      onPastePictures={props.onPastePictures}
+    />
+  );
+}
+
+test("a picture chip renders its thumbnail", () => {
+  const { container } = render(compose({ files: [pictureChip] }));
+  const img = container.querySelector("img.chip__thumb");
+  expect(img).toHaveAttribute("src", pictureChip.picture.thumb);
+  expect(img).toHaveAttribute("width", "32");
+  expect(img).toHaveAttribute("height", "32");
+  expect(screen.getByText("shot.png")).toBeInTheDocument();
+  expect(screen.getByText("120 tokens")).toBeInTheDocument();
+});
+
+test("a picture lets an empty message be sent only when the model can see it", () => {
+  const pictures = (status: ReturnType<typeof pictureStatus>) => ({
+    status,
+    progress: null,
+    problem: null,
+    onDownload: () => undefined,
+    onCancel: () => undefined,
+  });
+  const { rerender } = render(
+    compose({ files: [pictureChip], pictures: pictures(pictureStatus("ready")) }),
+  );
+  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  rerender(compose({ files: [pictureChip], pictures: pictures(pictureStatus("needsAddon")) }));
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+});
+
+test("the download button asks for the add-on", async () => {
+  const user = userEvent.setup();
+  const onDownload = vi.fn();
+  render(
+    compose({
+      files: [pictureChip],
+      pictures: {
+        status: pictureStatus("needsAddon"),
+        progress: null,
+        problem: null,
+        onDownload,
+        onCancel: () => undefined,
+      },
+    }),
+  );
+  expect(
+    screen.getByText("To see pictures, Qwen3.5 4B needs a 640 MB add-on."),
+  ).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Download add-on" }));
+  expect(onDownload).toHaveBeenCalled();
+});
+
+test("pasting an image calls onPastePictures, pasting text does not", () => {
+  const onPastePictures = vi.fn();
+  render(compose({ onPastePictures }));
+  const box = screen.getByRole("textbox", { name: "Message" });
+  const file = new File(["x"], "shot.png", { type: "image/png" });
+  fireEvent.paste(box, {
+    clipboardData: {
+      getData: () => "",
+      files: [file],
+    },
+  });
+  expect(onPastePictures).toHaveBeenCalledWith([file]);
+
+  onPastePictures.mockClear();
+  fireEvent.paste(box, {
+    clipboardData: {
+      getData: (type: string) => (type === "text/plain" ? "hello" : ""),
+      files: [file],
+    },
+  });
+  expect(onPastePictures).not.toHaveBeenCalled();
+
+  fireEvent.paste(box, {
+    clipboardData: {
+      getData: (type: string) => (type === "text/plain" ? "hello" : ""),
+      files: [],
+    },
+  });
+  expect(onPastePictures).not.toHaveBeenCalled();
 });

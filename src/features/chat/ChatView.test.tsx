@@ -26,6 +26,11 @@ vi.mock("../../ipc/bindings", () => ({
     getThread: vi.fn(),
     switchBranch: vi.fn(),
     attachFile: vi.fn(),
+    attachPicture: vi.fn(),
+    attachmentPicture: vi.fn(),
+    pictureStatus: vi.fn(),
+    downloadPictureAddon: vi.fn(),
+    cancelPictureAddonDownload: vi.fn(),
     dropAttachment: vi.fn(),
     pageRoom: vi.fn(),
     getPageModel: vi.fn(),
@@ -48,6 +53,9 @@ vi.mock("../../ipc/bindings", () => ({
         bus.handler = cb;
         return Promise.resolve(() => undefined);
       }),
+    },
+    picturesAddonDownload: {
+      listen: vi.fn(() => Promise.resolve(() => undefined)),
     },
     summonShown: {
       listen: vi.fn((cb: (e: { payload: unknown }) => void) => {

@@ -1,8 +1,9 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { MessageId } from "../../ipc/bindings";
+import type { AttachmentRef, MessageId, PictureSize } from "../../ipc/bindings";
 import { Icon } from "../../icons";
 import { BranchSwitcher } from "./BranchSwitcher";
 import { CopyButton, Markdown } from "./markdown";
+import { SentPictures } from "./SentPictures";
 import type { ChatMessage } from "./useChatStream";
 
 /** Under a reply the engine stopped at its length limit (ruling R12). */
@@ -104,12 +105,18 @@ function UserMessage({ item, busy, readOnly = false, onEdit, onSwitch, onRemembe
     );
   }
 
+  const pictures = item.attachments.filter(
+    (a): a is AttachmentRef & { picture: PictureSize } => a.picture !== null,
+  );
+  const files = item.attachments.filter((a) => a.picture === null);
+
   return (
     <div className="msg msg--user">
       <div className="msg__stack">
-        {item.attachments.length > 0 && (
+        {pictures.length > 0 && <SentPictures pictures={pictures} />}
+        {files.length > 0 && (
           <ul className="sentfiles" aria-label="Attached files">
-            {item.attachments.map((a) => (
+            {files.map((a) => (
               <li key={a.id} className="sentfile" title={a.filename}>
                 <Icon.Paperclip size={12} />
                 <span>{a.filename}</span>

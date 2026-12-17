@@ -273,3 +273,22 @@ test("hugging face shows the license before a download and warns when it is unkn
     "9217f5db79a29953eb74d5343926648285ec7e67",
   );
 });
+
+test("models that see pictures say so", async () => {
+  const view = structuredClone(VIEW);
+  const first = view.installed[0];
+  if (first) {
+    first.seesPictures = true;
+    first.addonReady = true;
+    first.addonBytes = GB / 2;
+  }
+  const card = view.catalog[0];
+  if (card) card.model.seesPictures = true;
+  vi.mocked(commands.libraryView).mockResolvedValue(view);
+  render(<Library />);
+  const installed = await screen.findByRole("list", { name: "Installed models" });
+  expect(within(installed).getAllByText("Sees pictures")).toHaveLength(1);
+  expect(within(installed).getByText(/3\.1 GB on disk/)).toBeInTheDocument();
+  const catalog = screen.getByRole("list", { name: "Models you can download" });
+  expect(within(catalog).getAllByText("Sees pictures")).toHaveLength(1);
+});
