@@ -935,6 +935,7 @@ pub async fn edit_message(
                 filename: a.filename,
                 extracted_text: a.extracted_text,
                 byte_size: a.byte_size,
+                picture: a.picture,
             })
             .collect(),
     };

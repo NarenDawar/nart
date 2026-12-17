@@ -445,6 +445,7 @@ mod tests {
                 filename: "budget.csv".into(),
                 extracted_text: "a,b\n1,2".into(),
                 byte_size: 7,
+                picture: None,
             }],
             NewMessage {
                 conversation_id: c,

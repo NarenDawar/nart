@@ -37,8 +37,35 @@ fn template_kwargs() -> Value {
     json!({ "enable_thinking": false })
 }
 
+/// The OpenAI-style message list. A message without pictures is a plain
+/// `content` string, exactly as before pictures existed. A message with
+/// pictures is a parts array: each picture as a JPEG data URL, in attach
+/// order, then the text.
 fn messages_json(msgs: &[ChatMessage]) -> Value {
-    serde_json::to_value(msgs).unwrap_or(Value::Array(vec![]))
+    Value::Array(
+        msgs.iter()
+            .map(|m| {
+                let role = serde_json::to_value(&m.role).unwrap_or(Value::Null);
+                if m.images.is_empty() {
+                    return json!({ "role": role, "content": m.content });
+                }
+                let mut parts: Vec<Value> = m
+                    .images
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:image/jpeg;base64,{}", p.jpeg_base64)
+                            }
+                        })
+                    })
+                    .collect();
+                parts.push(json!({ "type": "text", "text": m.content }));
+                json!({ "role": role, "content": parts })
+            })
+            .collect(),
+    )
 }
 
 pub(crate) fn chat_body(req: &ChatRequest) -> Value {
@@ -125,10 +152,13 @@ fn template_messages(msgs: &[ChatMessage]) -> Option<Value> {
     if msgs.is_empty() {
         return None;
     }
+    // Pictures are counted from their stored estimate (`count_chat_tokens`),
+    // so the template is applied to the text alone.
+    let msgs: Vec<ChatMessage> = msgs.iter().map(ChatMessage::text_only).collect();
     if msgs.iter().any(|m| m.role == Role::User) {
-        return Some(messages_json(msgs));
+        return Some(messages_json(&msgs));
     }
-    let mut with_user = msgs.to_vec();
+    let mut with_user = msgs;
     with_user.push(ChatMessage::new(Role::User, ""));
     Some(messages_json(&with_user))
 }
@@ -150,7 +180,10 @@ pub(crate) async fn count_chat_tokens<W: Wire + ?Sized>(
         w.diag("engine /apply-template answer had no prompt".into());
         return Err(w.unreadable());
     };
-    count_tokens(w, prompt).await
+    let pictures = msgs
+        .iter()
+        .fold(0u32, |sum, m| sum.saturating_add(m.image_tokens()));
+    Ok(count_tokens(w, prompt).await?.saturating_add(pictures))
 }
 
 // ------------------------------------------------------------ streaming
@@ -581,6 +614,36 @@ mod tests {
         let off = chat_body(&req());
         assert_eq!(off["chat_template_kwargs"]["enable_thinking"], false);
         assert!(off.get("thinking_budget_tokens").is_none());
+    }
+
+    #[test]
+    fn pictures_go_first_as_data_urls_and_plain_messages_stay_strings() {
+        use crate::engine::ImagePart;
+        let mut with_pic = ChatMessage::new(Role::User, "What is this?");
+        with_pic.images = vec![
+            ImagePart {
+                jpeg_base64: "AAA".into(),
+                tokens: 10,
+            },
+            ImagePart {
+                jpeg_base64: "BBB".into(),
+                tokens: 20,
+            },
+        ];
+        let v = messages_json(&[ChatMessage::new(Role::System, "Be kind."), with_pic.clone()]);
+        assert_eq!(v[0], json!({"role": "system", "content": "Be kind."}));
+        assert_eq!(v[1]["role"], "user");
+        let parts = v[1]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0]["type"], "image_url");
+        assert_eq!(parts[0]["image_url"]["url"], "data:image/jpeg;base64,AAA");
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/jpeg;base64,BBB");
+        assert_eq!(parts[2], json!({"type": "text", "text": "What is this?"}));
+        assert_eq!(with_pic.image_tokens(), 30);
+        // The template is applied to text only: pictures are counted from
+        // their stored estimate.
+        let t = template_messages(&[with_pic]).unwrap();
+        assert_eq!(t[0]["content"], "What is this?");
     }
 
     #[test]

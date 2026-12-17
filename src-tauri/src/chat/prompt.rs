@@ -416,6 +416,7 @@ mod tests {
             filename: name.into(),
             extracted_text: text.into(),
             byte_size: text.len() as u32,
+            picture: None,
         }
     }
 

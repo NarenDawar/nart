@@ -146,12 +146,24 @@ impl NewMessage {
     }
 }
 
-/// A file to save with a new user message.
+/// A picture attachment after processing: a JPEG scaled to fit the model's
+/// per-picture budget, what it costs in tokens, and its size in pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub jpeg: Vec<u8>,
+    pub tokens: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A file to save with a new user message. `picture` is set for pictures,
+/// whose `extracted_text` is empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAttachment {
     pub filename: String,
     pub extracted_text: String,
     pub byte_size: u32,
+    pub picture: Option<Picture>,
 }
 
 /// A file saved with a user message; its text goes to the model with that message.
@@ -162,6 +174,7 @@ pub struct Attachment {
     pub filename: String,
     pub extracted_text: String,
     pub byte_size: u32,
+    pub picture: Option<Picture>,
 }
 
 /// What the webview shows of a saved file: its name and size, never its text.
@@ -547,9 +560,19 @@ pub fn insert_exchange_with(
             let id = insert(u)?;
             for a in attachments {
                 tx.execute(
-                    "INSERT INTO attachments (message_id, filename, extracted_text, byte_size)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![id.0, a.filename, a.extracted_text, a.byte_size],
+                    "INSERT INTO attachments (message_id, filename, extracted_text, byte_size,
+                                              image, image_tokens, image_width, image_height)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        id.0,
+                        a.filename,
+                        a.extracted_text,
+                        a.byte_size,
+                        a.picture.as_ref().map(|p| &p.jpeg),
+                        a.picture.as_ref().map(|p| p.tokens),
+                        a.picture.as_ref().map(|p| p.width),
+                        a.picture.as_ref().map(|p| p.height),
+                    ],
                 )?;
             }
             assistant.parent_id = Some(id);
@@ -573,17 +596,29 @@ pub fn insert_exchange_with(
 pub fn attachments_for(store: &Store, id: MessageId) -> Result<Vec<Attachment>> {
     let conn = store.conn();
     let mut stmt = conn.prepare(
-        "SELECT id, message_id, filename, extracted_text, byte_size
+        "SELECT id, message_id, filename, extracted_text, byte_size,
+                image, image_tokens, image_width, image_height
          FROM attachments WHERE message_id = ?1 ORDER BY id",
     )?;
     let rows = stmt.query_map(params![id.0], |r| {
         let size: i64 = r.get(4)?;
+        let jpeg: Option<Vec<u8>> = r.get(5)?;
+        let picture = match jpeg {
+            Some(jpeg) => Some(Picture {
+                jpeg,
+                tokens: r.get(6)?,
+                width: r.get(7)?,
+                height: r.get(8)?,
+            }),
+            None => None,
+        };
         Ok(Attachment {
             id: r.get(0)?,
             message_id: MessageId(r.get(1)?),
             filename: r.get(2)?,
             extracted_text: r.get(3)?,
             byte_size: size.clamp(0, u32::MAX as i64) as u32,
+            picture,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

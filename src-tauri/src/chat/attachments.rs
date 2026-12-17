@@ -200,6 +200,7 @@ pub fn with_new_files(text: &str, files: &[NewAttachment]) -> String {
             filename: f.filename.clone(),
             extracted_text: f.extracted_text.clone(),
             byte_size: f.byte_size,
+            picture: f.picture.clone(),
         })
         .collect();
     with_files(text, &saved)
@@ -232,6 +233,7 @@ impl From<&Pending> for NewAttachment {
             filename: p.filename.clone(),
             extracted_text: p.text.clone(),
             byte_size: p.byte_size,
+            picture: None,
         }
     }
 }
@@ -635,11 +637,13 @@ mod tests {
                 filename: "a.txt".into(),
                 extracted_text: "first".into(),
                 byte_size: 5,
+                picture: None,
             },
             NewAttachment {
                 filename: "b.txt".into(),
                 extracted_text: "second".into(),
                 byte_size: 6,
+                picture: None,
             },
         ];
         let reply = NewMessage {

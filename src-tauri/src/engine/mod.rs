@@ -40,6 +40,19 @@ use tokio_util::sync::CancellationToken;
 pub struct ChatMessage {
     pub role: Role,
     pub content: String,
+    /// Pictures sent with this message, in attach order. Only a local engine
+    /// with a picture add-on loaded can read them; see `wire::messages_json`
+    /// for how they go on the wire.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImagePart>,
+}
+
+/// One picture in a message: base64 JPEG and the tokens it costs, which
+/// was worked out when the picture was attached (`chat::images`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImagePart {
+    pub jpeg_base64: String,
+    pub tokens: u32,
 }
 
 impl ChatMessage {
@@ -47,7 +60,20 @@ impl ChatMessage {
         Self {
             role,
             content: content.into(),
+            images: Vec::new(),
         }
+    }
+
+    /// The same message without its pictures.
+    pub fn text_only(&self) -> Self {
+        Self::new(self.role, self.content.clone())
+    }
+
+    /// Tokens this message's pictures cost, by their stored estimate.
+    pub fn image_tokens(&self) -> u32 {
+        self.images
+            .iter()
+            .fold(0u32, |sum, p| sum.saturating_add(p.tokens))
     }
 }
 
