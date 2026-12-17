@@ -799,7 +799,8 @@
   margin-bottom: var(--space-2);
   padding: 0.25rem 0.25rem 0.25rem 0.875rem;
   border-radius: 10px;
-  background: var(--danger-soft);
+  /* A step to take, not an error: the accent tint, like a drop target. */
+  background: var(--accent-soft);
   color: var(--ink);
   font-size: var(--text-sm);
 }
