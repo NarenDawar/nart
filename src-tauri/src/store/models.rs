@@ -98,29 +98,6 @@ pub fn touch_last_used(store: &Store, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Where model `id`'s picture add-on is saved, if it has been downloaded.
-pub fn projector_path(store: &Store, id: i64) -> Result<Option<String>> {
-    let conn = store.conn();
-    let mut stmt = conn.prepare("SELECT projector_path FROM models WHERE id = ?1")?;
-    let mut rows = stmt.query(params![id])?;
-    match rows.next()? {
-        Some(r) => Ok(r.get(0)?),
-        None => Err(AppError::NotFound),
-    }
-}
-
-/// Records (or with `None` clears) model `id`'s picture add-on.
-pub fn set_projector_path(store: &Store, id: i64, path: Option<&str>) -> Result<()> {
-    let n = store.conn().execute(
-        "UPDATE models SET projector_path = ?1 WHERE id = ?2",
-        params![path, id],
-    )?;
-    if n == 0 {
-        return Err(AppError::NotFound);
-    }
-    Ok(())
-}
-
 pub fn remove_installed(store: &Store, id: i64) -> Result<()> {
     let n = store
         .conn()
@@ -161,19 +138,6 @@ mod tests {
         touch_last_used(&s, id).unwrap();
         assert!(list_installed(&s).unwrap()[0].last_used.unwrap() > 0);
         assert!(matches!(touch_last_used(&s, 999), Err(AppError::NotFound)));
-        assert_eq!(projector_path(&s, id).unwrap(), None);
-        set_projector_path(&s, id, Some("models/m.mmproj-F16.gguf")).unwrap();
-        assert_eq!(
-            projector_path(&s, id).unwrap().as_deref(),
-            Some("models/m.mmproj-F16.gguf")
-        );
-        set_projector_path(&s, id, None).unwrap();
-        assert_eq!(projector_path(&s, id).unwrap(), None);
-        assert!(matches!(projector_path(&s, 999), Err(AppError::NotFound)));
-        assert!(matches!(
-            set_projector_path(&s, 999, None),
-            Err(AppError::NotFound)
-        ));
         assert_eq!(get(&s, id).unwrap().file, "m.gguf");
         assert!(matches!(get(&s, 999), Err(AppError::NotFound)));
         set_paths(&s, &[(id, "elsewhere/m.gguf".into())]).unwrap();
