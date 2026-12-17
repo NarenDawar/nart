@@ -19,6 +19,9 @@ export function installed(id: number, name: string, filePresent = true): Install
     lastUsed: null,
     isDefault: id === 1,
     filePresent,
+    seesPictures: false,
+    addonReady: false,
+    addonBytes: null,
   };
 }
 

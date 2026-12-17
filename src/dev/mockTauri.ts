@@ -607,7 +607,16 @@ function mockModel(
     too_big: "Too big for this PC",
   };
   return {
-    model: { id, name, blurb, sizeBytes, license: "Apache-2.0", paramsB },
+    model: {
+      id,
+      name,
+      blurb,
+      sizeBytes,
+      license: "Apache-2.0",
+      paramsB,
+      seesPictures: false,
+      addonBytes: null,
+    },
     badge,
     badgeLabel: labels[badge],
     estTokensPerSec: speed,
@@ -683,6 +692,9 @@ let libraryInstalled: InstalledView[] = [
     lastUsed: now - 2 * hour,
     isDefault: true,
     filePresent: true,
+    seesPictures: false,
+    addonReady: false,
+    addonBytes: null,
   },
   {
     id: 2,
@@ -696,6 +708,9 @@ let libraryInstalled: InstalledView[] = [
     lastUsed: null,
     isDefault: false,
     filePresent: true,
+    seesPictures: false,
+    addonReady: false,
+    addonBytes: null,
   },
 ];
 let libraryNextId = 3;
@@ -755,6 +770,9 @@ function downloadLibraryModel(modelId: string): Promise<never> | null {
           lastUsed: null,
           isDefault: false,
           filePresent: true,
+          seesPictures: false,
+          addonReady: false,
+          addonBytes: null,
         },
       ];
       emitLibraryDownload(modelId, total, total, "done");
@@ -790,6 +808,9 @@ function compareModel(id: number, name: string, isDefault: boolean, present = tr
     lastUsed: null,
     isDefault,
     filePresent: present,
+    seesPictures: false,
+    addonReady: false,
+    addonBytes: null,
   };
 }
 
@@ -1170,6 +1191,9 @@ function hfDownload(repo: string, file: string, revision: string): Promise<never
           lastUsed: null,
           isDefault: false,
           filePresent: true,
+          seesPictures: false,
+          addonReady: false,
+          addonBytes: null,
         },
       ];
       emitLibraryDownload(modelId, total, total, "done");

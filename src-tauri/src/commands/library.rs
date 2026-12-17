@@ -165,13 +165,14 @@ pub async fn set_model_dir(
     if let Some(busy) = move_refusal(&state.active_streams) {
         return Err(AppError::Invalid(busy.into()));
     }
-    if state
-        .download
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|t| !t.is_cancelled())
-    {
+    let running = |slot: &std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>| {
+        slot.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|t| !t.is_cancelled())
+    };
+    // A picture add-on downloads into the model folder too.
+    if running(&state.download) || running(&state.picture_addon_download) {
         return Err(AppError::Invalid(MSG_BUSY_DOWNLOADING.into()));
     }
     if state.engine_slot.get() == EnginePhase::Starting {

@@ -168,7 +168,7 @@ pub fn start_dev_model(app: &AppHandle) {
             path.display()
         );
         let state = app.state::<AppState>();
-        match Supervisor::start(&app, &path, ctx, DEFAULT_GPU_LAYERS, false).await {
+        match Supervisor::start(&app, &path, None, ctx, DEFAULT_GPU_LAYERS, false).await {
             Ok(sup) => {
                 state.router.install_pinned(std::sync::Arc::new(sup), false);
                 crate::log_info!("dev: model ready");

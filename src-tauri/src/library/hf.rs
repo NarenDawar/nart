@@ -797,6 +797,7 @@ pub async fn prepare_download(
         params_b: params_for(&raw.name, repo).unwrap_or(0.0),
         max_context: 0,
         thinks: true,
+        projector: None,
     })
 }
 

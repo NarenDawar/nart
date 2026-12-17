@@ -90,6 +90,8 @@ const VIEW: HardwareView = {
     sizeBytes: 2740937888,
     license: "Apache-2.0",
     paramsB: 4,
+    seesPictures: false,
+    addonBytes: null,
   },
   alternatives: [
     {
@@ -99,6 +101,8 @@ const VIEW: HardwareView = {
       sizeBytes: 1280835840,
       license: "Apache-2.0",
       paramsB: 2,
+      seesPictures: false,
+      addonBytes: null,
     },
   ],
   freeDiskBytes: 200 * GB,

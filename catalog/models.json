@@ -13,7 +13,13 @@
       "license": "Apache-2.0",
       "params_b": 4.0,
       "max_context": 32768,
-      "thinks": true
+      "thinks": true,
+      "projector": {
+        "file": "mmproj-F16.gguf",
+        "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/mmproj-F16.gguf",
+        "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864",
+        "size_bytes": 672423616
+      }
     },
     {
       "role": "fallback",
@@ -28,7 +34,13 @@
       "license": "Apache-2.0",
       "params_b": 2.0,
       "max_context": 32768,
-      "thinks": true
+      "thinks": true,
+      "projector": {
+        "file": "mmproj-F16.gguf",
+        "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/mmproj-F16.gguf",
+        "sha256": "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7",
+        "size_bytes": 668227264
+      }
     },
     {
       "role": "library",
@@ -43,7 +55,13 @@
       "license": "Apache-2.0",
       "params_b": 0.8,
       "max_context": 32768,
-      "thinks": true
+      "thinks": true,
+      "projector": {
+        "file": "mmproj-F16.gguf",
+        "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/mmproj-F16.gguf",
+        "sha256": "56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453",
+        "size_bytes": 204987232
+      }
     },
     {
       "role": "library",
@@ -58,7 +76,13 @@
       "license": "Apache-2.0",
       "params_b": 9.0,
       "max_context": 32768,
-      "thinks": true
+      "thinks": true,
+      "projector": {
+        "file": "mmproj-F16.gguf",
+        "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/mmproj-F16.gguf",
+        "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f",
+        "size_bytes": 918166080
+      }
     },
     {
       "role": "library",
@@ -88,7 +112,13 @@
       "license": "Apache-2.0",
       "params_b": 27.0,
       "max_context": 32768,
-      "thinks": true
+      "thinks": true,
+      "projector": {
+        "file": "mmproj-F16.gguf",
+        "url": "https://huggingface.co/unsloth/Qwen3.5-27B-GGUF/resolve/3221f178a6b842d04f1fb42f1c413534adcc0a6a/mmproj-F16.gguf",
+        "sha256": "458bc46d8f275866fde5d88c9c554d9d462a6e8e3a028090d9850e17ab6a1217",
+        "size_bytes": 927607040
+      }
     }
   ]
 }

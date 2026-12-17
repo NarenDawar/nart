@@ -152,6 +152,10 @@ pub struct ModelCard {
     pub size_bytes: u64,
     pub license: String,
     pub params_b: f32,
+    /// The model has a picture add-on it can download.
+    pub sees_pictures: bool,
+    /// The picture add-on's download size, when the model has one.
+    pub addon_bytes: Option<u64>,
 }
 
 impl From<&CatalogModel> for ModelCard {
@@ -163,6 +167,8 @@ impl From<&CatalogModel> for ModelCard {
             size_bytes: m.size_bytes,
             license: m.license.clone(),
             params_b: m.params_b,
+            sees_pictures: m.projector.is_some(),
+            addon_bytes: m.projector.as_ref().map(|p| p.size_bytes),
         }
     }
 }
@@ -682,9 +688,25 @@ impl<R: Runtime> EngineLauncher for SidecarLauncher<R> {
         );
         let (sup, cpu_only, kind) = crate::engine::sidecar::with_cuda_fallback(
             kind == crate::engine::sidecar::EngineKind::Cuda,
-            |layers| Supervisor::start_with_binary(&binary, &spec.path, ctx, layers, small_batches),
             |layers| {
-                Supervisor::start_with_binary(&bundled, &spec.path, ctx, layers, small_batches)
+                Supervisor::start_with_binary(
+                    &binary,
+                    &spec.path,
+                    spec.projector.as_deref(),
+                    ctx,
+                    layers,
+                    small_batches,
+                )
+            },
+            |layers| {
+                Supervisor::start_with_binary(
+                    &bundled,
+                    &spec.path,
+                    spec.projector.as_deref(),
+                    ctx,
+                    layers,
+                    small_batches,
+                )
             },
             |e| {
                 crate::log_error!("the faster engine did not start, using the standard one: {e}");

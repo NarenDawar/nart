@@ -9,6 +9,7 @@ pub mod faster_engine;
 pub mod first_run;
 pub mod library;
 pub mod passphrase;
+pub mod picture_addon;
 pub mod presets;
 pub mod privacy;
 pub mod projects;
