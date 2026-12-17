@@ -1515,3 +1515,107 @@ mod remote {
         );
     }
 }
+
+// ------------------------------------------------------ picture status
+
+#[test]
+fn picture_status_offers_the_addon_then_is_ready_for_a_local_model() {
+    let r = rig();
+    let c = r.page(r.x);
+    let st = picture_status(&r.store, &r.catalog, Some(c)).unwrap();
+    assert_eq!(st.state, crate::commands::chat::PictureState::NeedsAddon);
+    assert_eq!(st.model_id, Some(r.x));
+    assert_eq!(st.model_name, r.name(r.x));
+    let entry =
+        library::catalog_entry_of(&r.catalog, &models::get(&r.store, r.x).unwrap()).unwrap();
+    assert_eq!(
+        st.addon_bytes,
+        Some(entry.projector.as_ref().unwrap().size_bytes)
+    );
+    assert!(st.message.is_none());
+
+    let row = models::get(&r.store, r.x).unwrap();
+    let addon = library::addon_path(Path::new(&row.path));
+    std::fs::write(&addon, b"projector").unwrap();
+    let st = picture_status(&r.store, &r.catalog, Some(c)).unwrap();
+    assert_eq!(st.state, crate::commands::chat::PictureState::Ready);
+    assert_eq!(st.model_id, Some(r.x));
+    assert_eq!(st.model_name, r.name(r.x));
+    assert_eq!(st.addon_bytes, None);
+    assert!(st.message.is_none());
+}
+
+#[test]
+fn picture_status_says_a_local_model_without_a_projector_cannot_see() {
+    let r = rig();
+    let m = r.catalog.get("phi-4-q4km").unwrap();
+    let id = install(&r.store, m, &r._d.path().join("models"));
+    let c = r.page(id);
+    let name = r.name(id);
+    let st = picture_status(&r.store, &r.catalog, Some(c)).unwrap();
+    assert_eq!(st.state, crate::commands::chat::PictureState::Unable);
+    assert_eq!(st.model_id, Some(id));
+    assert_eq!(st.model_name, name);
+    assert_eq!(
+        st.message.as_deref(),
+        Some(
+            format!(
+                "{name} can't see pictures. Pick a model that can, such as Qwen3.5, to send this."
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(st.addon_bytes, None);
+}
+
+#[test]
+fn picture_status_says_remote_engines_cannot_see() {
+    let r = rig();
+    let c = r.page(r.x);
+    let key = crate::net::Secret::new("0123456789abcdef0123456789abcdef");
+    let id = saved_remote::save(
+        &r.store,
+        &saved_remote::NewRemote {
+            label: "other",
+            url: "http://127.0.0.1:1/",
+            secret: &key,
+            model: "Big 70B",
+            context: 4096,
+        },
+    )
+    .unwrap();
+    set_engine_choice(
+        &r.store,
+        c,
+        &EngineChoice {
+            model_kind: ModelKind::Remote,
+            model_id: Some(r.x),
+            remote_engine_id: Some(id),
+            remote_model: Some("Big 70B".into()),
+            preset_id: None,
+        },
+    )
+    .unwrap();
+    let st = picture_status(&r.store, &r.catalog, Some(c)).unwrap();
+    assert_eq!(st.state, crate::commands::chat::PictureState::Unable);
+    assert_eq!(st.model_id, None);
+    assert_eq!(st.model_name, "Big 70B");
+    assert_eq!(
+        st.message.as_deref(),
+        Some("Pictures work with models on this computer, not with a remote engine.")
+    );
+}
+
+#[test]
+fn picture_status_reports_an_unavailable_model_plainly() {
+    let r = rig();
+    let c = r.page(r.x);
+    let name = r.name(r.x);
+    std::fs::remove_file(models::get(&r.store, r.x).unwrap().path).unwrap();
+    let st = picture_status(&r.store, &r.catalog, Some(c)).unwrap();
+    assert_eq!(st.state, crate::commands::chat::PictureState::Unable);
+    assert_eq!(st.model_id, None);
+    assert_eq!(st.model_name, name);
+    assert_eq!(st.message, Some(msg_unavailable(&name)));
+    assert_eq!(st.addon_bytes, None);
+}

@@ -11,14 +11,39 @@
 
 use crate::AppState;
 use crate::chat::attachments::{self, AttachmentInfo, PageRoom};
+use crate::chat::images;
 use crate::chat::service::{self, ChatStream, PreparedReply, SendResult, Thread};
 use crate::error::AppError;
 use crate::store::Store;
-use crate::store::conversations::{ConversationId, MessageId};
+use crate::store::conversations::{self as saved, ConversationId, MessageId};
 use crate::store::projects::ProjectId;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde::Serialize;
 use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
+
+/// What a picture on page `conversation_id` (None: a new page, so the default model) would meet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureStatus {
+    pub state: PictureState,
+    /// The local model, for downloading its add-on.
+    pub model_id: Option<i64>,
+    pub model_name: String,
+    pub addon_bytes: Option<u64>,
+    /// For `unable`: the plain reason to show.
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PictureState {
+    Ready,
+    NeedsAddon,
+    Unable,
+}
 
 impl tauri_specta::Event for ChatStream {
     const NAME: &'static str = "chat://stream";
@@ -201,6 +226,72 @@ pub async fn switch_branch(
     let page = crate::store::conversations::get_message(&store, message_id)?.conversation_id;
     let engine = state.router.loaded_for(&store, Some(page));
     service::switch_branch(&store, engine.as_deref(), message_id).await
+}
+
+/// What a picture on `conversation_id` (None: a new page) would meet.
+#[tauri::command]
+#[specta::specta]
+pub fn picture_status(
+    state: State<'_, AppState>,
+    conversation_id: Option<ConversationId>,
+) -> Result<PictureStatus, AppError> {
+    let store = state.store()?;
+    crate::engine::router::picture_status(&store, &crate::catalog::load(), conversation_id)
+}
+
+/// Read a clipboard picture, count its tokens and hold it for the next send.
+#[tauri::command]
+#[specta::specta]
+pub async fn attach_picture(
+    state: State<'_, AppState>,
+    data_base64: String,
+    name: String,
+    conversation_id: Option<ConversationId>,
+    leaf_id: Option<MessageId>,
+) -> Result<AttachmentInfo, AppError> {
+    let bytes = STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|_| AppError::UnsupportedFile(images::MSG_NOT_PICTURE.into()))?;
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let name = if name.is_empty() {
+        "Pasted picture.png".to_string()
+    } else {
+        name.to_string()
+    };
+    let store = state.store()?;
+    let engine = state
+        .router
+        .engine_for_unslotted(&store, conversation_id)
+        .await?;
+    attachments::attach_picture_bytes(
+        &store,
+        &*engine,
+        &state.pending,
+        bytes,
+        name,
+        conversation_id,
+        leaf_id,
+    )
+    .await
+}
+
+/// A saved picture as a data URL, or its thumbnail when `thumb` is true.
+#[tauri::command]
+#[specta::specta]
+pub fn attachment_picture(
+    state: State<'_, AppState>,
+    id: i64,
+    thumb: bool,
+) -> Result<String, AppError> {
+    let store = state.store()?;
+    let attachment = saved::attachment_by_id(&store, id)?;
+    let picture = attachment.picture.ok_or(AppError::NotFound)?;
+    let bytes = if thumb {
+        images::thumbnail(&picture.jpeg)?
+    } else {
+        picture.jpeg
+    };
+    Ok(images::data_url(&bytes))
 }
 
 /// Read a text or PDF file, count its tokens and hold it for the next send.

@@ -45,6 +45,7 @@
 
 use crate::catalog::{self, Catalog};
 use crate::chat::service::{ActiveStreams, COMPARE_SLOT};
+pub use crate::commands::chat::{PictureState, PictureStatus};
 use crate::commands::first_run::{EnginePhase, EngineSlot};
 use crate::compare::{COMPARE_LOADING_NAME, MSG_COMPARE_MODEL_UNAVAILABLE, MSG_COMPARE_RUNNING};
 use crate::engine::remote::{self as remote_engine, RemoteEngine};
@@ -1048,6 +1049,10 @@ impl Engine for TrackedRemote {
         self.inner.context_size()
     }
 
+    fn sees_pictures(&self) -> bool {
+        self.inner.sees_pictures()
+    }
+
     async fn count_tokens(&self, text: &str) -> Result<u32> {
         let r = self.inner.count_tokens(text).await;
         self.note(&r);
@@ -1128,6 +1133,66 @@ pub fn page_model(
             thinks: true,
             available: false,
             reachable: None,
+        },
+    })
+}
+
+/// What a picture on `page` (None: a new page) would meet. A local model with
+/// its add-on on disk is ready; without the add-on it offers the download;
+/// anything else says plainly why pictures cannot be sent there.
+pub fn picture_status(
+    store: &Store,
+    catalog: &Catalog,
+    page: Option<ConversationId>,
+) -> Result<PictureStatus> {
+    Ok(match resolve(store, catalog, page)? {
+        Target::Local { row, name } => {
+            match library::catalog_entry_of(catalog, &row).and_then(|c| c.projector.as_ref()) {
+                Some(projector) => {
+                    if library::ready_addon(catalog, &row).is_some() {
+                        PictureStatus {
+                            state: PictureState::Ready,
+                            model_id: Some(row.id),
+                            model_name: name,
+                            addon_bytes: None,
+                            message: None,
+                        }
+                    } else {
+                        PictureStatus {
+                            state: PictureState::NeedsAddon,
+                            model_id: Some(row.id),
+                            model_name: name,
+                            addon_bytes: Some(projector.size_bytes),
+                            message: None,
+                        }
+                    }
+                }
+                None => PictureStatus {
+                    state: PictureState::Unable,
+                    model_id: Some(row.id),
+                    message: Some(format!(
+                        "{name} can't see pictures. Pick a model that can, such as Qwen3.5, to send this."
+                    )),
+                    model_name: name,
+                    addon_bytes: None,
+                },
+            }
+        }
+        Target::Remote { model, .. } => PictureStatus {
+            state: PictureState::Unable,
+            model_id: None,
+            model_name: model,
+            addon_bytes: None,
+            message: Some(
+                "Pictures work with models on this computer, not with a remote engine.".into(),
+            ),
+        },
+        Target::Unavailable { name } => PictureStatus {
+            state: PictureState::Unable,
+            model_id: None,
+            message: Some(msg_unavailable(&name)),
+            model_name: name,
+            addon_bytes: None,
         },
     })
 }

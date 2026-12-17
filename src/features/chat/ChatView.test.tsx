@@ -516,7 +516,7 @@ test("nothing is sent while a page is loading or failed to open", async () => {
 
 /** `room` is free now; `limit` is the most one message can hold after condensing. */
 function info(id: number, filename: string, tokens: number, room: number, limit = room) {
-  return { id, filename, tokens, byteSize: 2048, room, limit };
+  return { id, filename, tokens, byteSize: 2048, room, limit, picture: null };
 }
 
 async function pickFile(user: ReturnType<typeof userEvent.setup>, path: string) {
@@ -632,7 +632,9 @@ test("a picked file shows its tokens, is sent by id and then clears", async () =
   const saved: Thread = {
     ...base,
     messages: base.messages.map((m, i) =>
-      i === 0 ? { ...m, attachments: [{ id: 11, filename: "notes.md", byteSize: 2048 }] } : m,
+      i === 0
+        ? { ...m, attachments: [{ id: 11, filename: "notes.md", byteSize: 2048, picture: null }] }
+        : m,
     ),
   };
   vi.mocked(commands.getThread).mockResolvedValue(saved);

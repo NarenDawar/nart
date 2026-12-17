@@ -139,6 +139,11 @@ pub trait Engine: Send + Sync {
     /// Context window the engine was started with, in tokens.
     fn context_size(&self) -> u32;
 
+    /// The engine was started with a picture add-on and can read pictures.
+    fn sees_pictures(&self) -> bool {
+        false
+    }
+
     async fn count_tokens(&self, text: &str) -> Result<u32>;
 
     /// Tokens the messages take once the model's chat template is applied.

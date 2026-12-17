@@ -177,6 +177,14 @@ pub struct Attachment {
     pub picture: Option<Picture>,
 }
 
+/// The size in pixels of a saved picture attachment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureSize {
+    pub width: u32,
+    pub height: u32,
+}
+
 /// What the webview shows of a saved file: its name and size, never its text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -184,6 +192,8 @@ pub struct AttachmentRef {
     pub id: i64,
     pub filename: String,
     pub byte_size: u32,
+    /// Present for a picture attachment.
+    pub picture: Option<PictureSize>,
 }
 
 impl From<&Attachment> for AttachmentRef {
@@ -192,6 +202,10 @@ impl From<&Attachment> for AttachmentRef {
             id: a.id,
             filename: a.filename.clone(),
             byte_size: a.byte_size,
+            picture: a.picture.as_ref().map(|p| PictureSize {
+                width: p.width,
+                height: p.height,
+            }),
         }
     }
 }
@@ -592,36 +606,52 @@ pub fn insert_exchange_with(
     Ok((user_id, assistant_id))
 }
 
+const ATTACHMENT_COLS: &str = "id, message_id, filename, extracted_text, byte_size,
+        image, image_tokens, image_width, image_height";
+
+fn attachment_from_row(r: &Row<'_>) -> rusqlite::Result<Attachment> {
+    let size: i64 = r.get(4)?;
+    let jpeg: Option<Vec<u8>> = r.get(5)?;
+    let picture = match jpeg {
+        Some(jpeg) => Some(Picture {
+            jpeg,
+            tokens: r.get(6)?,
+            width: r.get(7)?,
+            height: r.get(8)?,
+        }),
+        None => None,
+    };
+    Ok(Attachment {
+        id: r.get(0)?,
+        message_id: MessageId(r.get(1)?),
+        filename: r.get(2)?,
+        extracted_text: r.get(3)?,
+        byte_size: size.clamp(0, u32::MAX as i64) as u32,
+        picture,
+    })
+}
+
 /// The files saved with message `id`, in the order they were attached.
 pub fn attachments_for(store: &Store, id: MessageId) -> Result<Vec<Attachment>> {
     let conn = store.conn();
-    let mut stmt = conn.prepare(
-        "SELECT id, message_id, filename, extracted_text, byte_size,
-                image, image_tokens, image_width, image_height
-         FROM attachments WHERE message_id = ?1 ORDER BY id",
-    )?;
-    let rows = stmt.query_map(params![id.0], |r| {
-        let size: i64 = r.get(4)?;
-        let jpeg: Option<Vec<u8>> = r.get(5)?;
-        let picture = match jpeg {
-            Some(jpeg) => Some(Picture {
-                jpeg,
-                tokens: r.get(6)?,
-                width: r.get(7)?,
-                height: r.get(8)?,
-            }),
-            None => None,
-        };
-        Ok(Attachment {
-            id: r.get(0)?,
-            message_id: MessageId(r.get(1)?),
-            filename: r.get(2)?,
-            extracted_text: r.get(3)?,
-            byte_size: size.clamp(0, u32::MAX as i64) as u32,
-            picture,
-        })
-    })?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ATTACHMENT_COLS} FROM attachments WHERE message_id = ?1 ORDER BY id"
+    ))?;
+    let rows = stmt.query_map(params![id.0], attachment_from_row)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The saved file with row id `id`.
+pub fn attachment_by_id(store: &Store, id: i64) -> Result<Attachment> {
+    let conn = store.conn();
+    let row = conn
+        .query_row(
+            &format!("SELECT {ATTACHMENT_COLS} FROM attachments WHERE id = ?1"),
+            params![id],
+            attachment_from_row,
+        )
+        .optional()?;
+    row.ok_or(AppError::NotFound)
 }
 
 /// Replaces every excerpt saved for `message` with `sources`, in `ord` order,

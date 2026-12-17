@@ -1,8 +1,10 @@
 //! Turning a branch of the conversation into the messages sent to the model.
 
 use crate::chat::attachments::{Files, with_files};
-use crate::engine::ChatMessage;
+use crate::engine::{ChatMessage, ImagePart};
 use crate::store::conversations::{Condensation, Message, MessageId, MessageStatus, Role, Source};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 
 /// Exact lead-in for a condensation summary (spec section 6.3).
 pub const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n";
@@ -23,6 +25,16 @@ pub(crate) fn is_sendable(m: &Message) -> bool {
     m.marker.is_none()
         && !matches!(m.status, MessageStatus::Error | MessageStatus::Streaming)
         && !m.content.trim().is_empty()
+}
+
+/// `is_sendable`, also keeping a message that has a picture and no text.
+pub(crate) fn is_sendable_with(m: &Message, files: &Files) -> bool {
+    is_sendable(m)
+        || (m.marker.is_none()
+            && !matches!(m.status, MessageStatus::Error | MessageStatus::Streaming)
+            && files
+                .get(&m.id)
+                .is_some_and(|fs| fs.iter().any(|a| a.picture.is_some())))
 }
 
 /// Build the model input for `path` (root to leaf).
@@ -79,11 +91,20 @@ pub fn assemble(
         out.push(ChatMessage::new(Role::System, system));
     }
     let first_turn = out.len();
-    for m in path[start..].iter().filter(|m| is_sendable(m)) {
-        let content = match files.get(&m.id) {
-            Some(f) => with_files(&m.content, f),
-            None => m.content.clone(),
-        };
+    for m in path[start..].iter().filter(|m| is_sendable_with(m, files)) {
+        let attached = files.get(&m.id).map(Vec::as_slice).unwrap_or_default();
+        let content = with_files(&m.content, attached);
+        let images: Vec<ImagePart> = attached
+            .iter()
+            .filter_map(|a| {
+                let p = a.picture.as_ref()?;
+                Some(ImagePart {
+                    name: a.filename.clone(),
+                    jpeg_base64: STANDARD.encode(&p.jpeg),
+                    tokens: p.tokens,
+                })
+            })
+            .collect();
         let content = match excerpts {
             Some((id, sources)) if id == m.id => with_excerpts(&content, sources),
             _ => content,
@@ -93,8 +114,13 @@ pub fn assemble(
             Some(last) if len > first_turn && last.role == m.role => {
                 last.content.push_str("\n\n");
                 last.content.push_str(&content);
+                last.images.extend(images);
             }
-            _ => out.push(ChatMessage::new(m.role, content)),
+            _ => {
+                let mut msg = ChatMessage::new(m.role, content);
+                msg.images = images;
+                out.push(msg);
+            }
         }
     }
     out
@@ -420,6 +446,22 @@ mod tests {
         }
     }
 
+    fn picture(id: i64, message: i64, name: &str, jpeg: &[u8], tokens: u32) -> Attachment {
+        Attachment {
+            id,
+            message_id: MessageId(message),
+            filename: name.into(),
+            extracted_text: String::new(),
+            byte_size: jpeg.len() as u32,
+            picture: Some(crate::store::conversations::Picture {
+                jpeg: jpeg.to_vec(),
+                tokens,
+                width: 4,
+                height: 4,
+            }),
+        }
+    }
+
     #[test]
     fn files_come_before_the_typed_text_in_a_block() {
         let mut files = Files::new();
@@ -429,6 +471,40 @@ mod tests {
             out.last().unwrap().content,
             "<file name=\"a.txt\">\nalpha\n</file>\n\nu3"
         );
+    }
+
+    #[test]
+    fn a_text_file_and_a_picture_keep_their_own_places() {
+        let mut files = Files::new();
+        files.insert(
+            MessageId(5),
+            vec![
+                file(1, 5, "a.txt", "alpha"),
+                picture(2, 5, "shot.png", &[1, 2, 3], 42),
+            ],
+        );
+        let out = assemble(&five(), &[], "", &files, None);
+        let last = out.last().unwrap();
+        assert_eq!(last.content, "<file name=\"a.txt\">\nalpha\n</file>\n\nu3");
+        assert_eq!(last.images.len(), 1);
+        assert_eq!(last.images[0].name, "shot.png");
+        assert_eq!(last.images[0].tokens, 42);
+        assert_eq!(last.images[0].jpeg_base64, STANDARD.encode([1, 2, 3]));
+    }
+
+    #[test]
+    fn merged_user_messages_keep_both_pictures_in_order() {
+        let mut p = five();
+        p[1].status = MessageStatus::Error;
+        let mut files = Files::new();
+        files.insert(MessageId(1), vec![picture(1, 1, "a.png", &[1], 3)]);
+        files.insert(MessageId(3), vec![picture(2, 3, "b.png", &[2], 4)]);
+        let out = assemble(&p[..3], &[], "", &files, None);
+        assert_eq!(texts(&out), vec![(Role::User, "u1\n\nu2")]);
+        let names: Vec<&str> = out[0].images.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["a.png", "b.png"]);
+        let tokens: Vec<u32> = out[0].images.iter().map(|i| i.tokens).collect();
+        assert_eq!(tokens, [3, 4]);
     }
 
     #[test]

@@ -69,6 +69,8 @@ pub struct LlamaEngine {
     port: AtomicU16,
     api_key: String,
     context_size: u32,
+    /// Started with a picture add-on, so it can read pictures.
+    vision: bool,
     state: watch::Sender<EngineState>,
     log: DiagLog,
     /// How long a reply may stay silent (see `engine::stall`).
@@ -101,12 +103,18 @@ impl LlamaEngine {
             port: AtomicU16::new(port),
             api_key,
             context_size,
+            vision: false,
             state,
             log: Arc::new(Mutex::new(VecDeque::new())),
             stall: StallPolicy::DEFAULT,
             generation: tokio::sync::Semaphore::new(1),
             hung: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub fn with_vision(mut self, on: bool) -> Self {
+        self.vision = on;
+        self
     }
 
     /// Records that the server stopped answering a reply it was writing.
@@ -404,12 +412,21 @@ impl Engine for LlamaEngine {
         self.context_size
     }
 
+    fn sees_pictures(&self) -> bool {
+        self.vision
+    }
+
     async fn count_tokens(&self, text: &str) -> Result<u32> {
         wire::count_tokens(self, text).await
     }
 
     async fn count_chat_tokens(&self, msgs: &[ChatMessage]) -> Result<u32> {
-        wire::count_chat_tokens(self, msgs).await
+        if self.vision {
+            wire::count_chat_tokens(self, msgs).await
+        } else {
+            let mapped: Vec<ChatMessage> = msgs.iter().map(ChatMessage::pictures_as_text).collect();
+            wire::count_chat_tokens(self, &mapped).await
+        }
     }
 
     async fn stream(
@@ -418,6 +435,16 @@ impl Engine for LlamaEngine {
         tx: mpsc::Sender<StreamEvent>,
         cancel: CancellationToken,
     ) -> Result<()> {
+        let req = if self.vision {
+            req
+        } else {
+            let messages = req
+                .messages
+                .iter()
+                .map(ChatMessage::pictures_as_text)
+                .collect();
+            ChatRequest { messages, ..req }
+        };
         wire::stream_reply(
             self,
             &self.generation,

@@ -41,6 +41,12 @@ export const commands = {
 	 *  model, so it is loaded if another one is.
 	 */
 	attachFile: (path: string, conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<AttachmentInfo>("attach_file", { path, conversationId, leafId }, options),
+	/**  What a picture on `conversation_id` (None: a new page) would meet. */
+	pictureStatus: (conversationId: ConversationId | null, options?: InvokeOptions) => __TAURI_INVOKE<PictureStatus>("picture_status", { conversationId }, options),
+	/**  Read a clipboard picture, count its tokens and hold it for the next send. */
+	attachPicture: (dataBase64: string, name: string, conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<AttachmentInfo>("attach_picture", { dataBase64, name, conversationId, leafId }, options),
+	/**  A saved picture as a data URL, or its thumbnail when `thumb` is true. */
+	attachmentPicture: (id: number, thumb: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("attachment_picture", { id, thumb }, options),
 	/**  Forget a picked file (its chip was removed). Harmless for an unknown id. */
 	dropAttachment: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("drop_attachment", { id }, options),
 	/**
@@ -428,6 +434,8 @@ export type AttachmentInfo = {
 	 *  are condensed. A file (with the others picked) above this is too big.
 	 */
 	limit: number,
+	/**  Present for a picture attachment. */
+	picture: PictureInfo | null,
 };
 
 /**  What the webview shows of a saved file: its name and size, never its text. */
@@ -435,6 +443,8 @@ export type AttachmentRef = {
 	id: number,
 	filename: string,
 	byteSize: number,
+	/**  Present for a picture attachment. */
+	picture: PictureSize | null,
 };
 
 export type Calibration = {
@@ -864,6 +874,33 @@ export type PictureAddonStatus = {
 	ready: boolean,
 	sizeBytes: number | null,
 	downloading: boolean,
+};
+
+/**  What the webview shows of a picture attachment. */
+export type PictureInfo = {
+	/**  Thumbnail as a data URL. */
+	thumb: string,
+	width: number,
+	height: number,
+};
+
+/**  The size in pixels of a saved picture attachment. */
+export type PictureSize = {
+	width: number,
+	height: number,
+};
+
+export type PictureState = "ready" | "needsAddon" | "unable";
+
+/**  What a picture on page `conversation_id` (None: a new page, so the default model) would meet. */
+export type PictureStatus = {
+	state: PictureState,
+	/**  The local model, for downloading its add-on. */
+	modelId: number | null,
+	modelName: string,
+	addonBytes: number | null,
+	/**  For `unable`: the plain reason to show. */
+	message: string | null,
 };
 
 export type Preset = {

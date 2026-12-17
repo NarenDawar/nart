@@ -786,6 +786,7 @@ mod tests {
             text: "secret".into(),
             byte_size: 6,
             tokens: 1,
+            picture: None,
         });
         assert_eq!(r.pending.len(), 1);
         let stops = Arc::new(std::sync::atomic::AtomicU32::new(0));
