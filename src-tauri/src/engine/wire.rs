@@ -45,7 +45,7 @@ fn messages_json(msgs: &[ChatMessage]) -> Value {
     Value::Array(
         msgs.iter()
             .map(|m| {
-                let role = serde_json::to_value(&m.role).unwrap_or(Value::Null);
+                let role = serde_json::to_value(m.role).unwrap_or(Value::Null);
                 if m.images.is_empty() {
                     return json!({ "role": role, "content": m.content });
                 }
