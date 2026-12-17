@@ -27,6 +27,7 @@ getrandom = "0.4.3"
 keyring = "4.2.0"
 hex = "0.4.3"
 base64 = "0.22.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["stream", "rustls"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "fs", "io-util", "process", "time", "net"] }
 tokio-util = "0.7.20"
