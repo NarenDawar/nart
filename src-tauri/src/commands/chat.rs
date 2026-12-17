@@ -252,7 +252,7 @@ pub async fn attach_picture(
     let bytes = STANDARD
         .decode(data_base64.as_bytes())
         .map_err(|_| AppError::UnsupportedFile(images::MSG_NOT_PICTURE.into()))?;
-    let name = name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or("");
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("");
     let name = if name.is_empty() {
         "Pasted picture.png".to_string()
     } else {

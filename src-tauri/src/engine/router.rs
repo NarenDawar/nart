@@ -45,7 +45,7 @@
 
 use crate::catalog::{self, Catalog};
 use crate::chat::service::{ActiveStreams, COMPARE_SLOT};
-use crate::commands::chat::{PictureState, PictureStatus};
+pub use crate::commands::chat::{PictureState, PictureStatus};
 use crate::commands::first_run::{EnginePhase, EngineSlot};
 use crate::compare::{COMPARE_LOADING_NAME, MSG_COMPARE_MODEL_UNAVAILABLE, MSG_COMPARE_RUNNING};
 use crate::engine::remote::{self as remote_engine, RemoteEngine};

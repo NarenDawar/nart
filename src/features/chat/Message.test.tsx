@@ -112,8 +112,8 @@ test("a sent message lists the files it came with, by name", () => {
   const withFiles: ChatMessage = {
     ...item("user", "What changed?"),
     attachments: [
-      { id: 1, filename: "budget.csv", byteSize: 120 },
-      { id: 2, filename: "notes.md", byteSize: 40 },
+      { id: 1, filename: "budget.csv", byteSize: 120, picture: null },
+      { id: 2, filename: "notes.md", byteSize: 40, picture: null },
     ],
   };
   render(<Message item={withFiles} {...handlers} />);

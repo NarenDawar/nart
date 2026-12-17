@@ -551,6 +551,7 @@ export function useChatStream(
               id: f.id,
               filename: f.filename,
               byteSize: f.byteSize,
+              picture: null,
             })),
             sources: [],
             marker: null,

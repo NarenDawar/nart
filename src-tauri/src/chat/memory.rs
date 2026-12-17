@@ -374,7 +374,12 @@ pub async fn condense_detailed(
     }
     // File text goes in when the whole request still fits; otherwise names only.
     let with_text = k <= k_fit_text;
-    let files_trimmed = !with_text && range.iter().any(|m| files.contains_key(&m.id));
+    let files_trimmed = !with_text
+        && range.iter().any(|m| {
+            files
+                .get(&m.id)
+                .is_some_and(|fs| fs.iter().any(|a| a.picture.is_none()))
+        });
     let summary = summarize(
         engine,
         summary_request(transcript(range, earlier, &files, with_text)),
