@@ -127,6 +127,9 @@ function installed(id: number, name: string, isDefault: boolean) {
     lastUsed: null,
     isDefault,
     filePresent: true,
+    seesPictures: false,
+    addonReady: false,
+    addonBytes: null,
   };
 }
 
@@ -140,6 +143,8 @@ const LIBRARY: LibraryView = {
         sizeBytes: 2 * GB,
         license: "Apache-2.0",
         paramsB: 4,
+        seesPictures: false,
+        addonBytes: null,
       },
       badge: "runs_well",
       badgeLabel: "Runs well",
@@ -154,6 +159,8 @@ const LIBRARY: LibraryView = {
         sizeBytes: 5 * GB,
         license: "Apache-2.0",
         paramsB: 9,
+        seesPictures: false,
+        addonBytes: null,
       },
       badge: "runs_slowly",
       badgeLabel: "Runs, but slowly",

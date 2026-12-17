@@ -255,6 +255,19 @@ export const commands = {
 	downloadSearchModel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_search_model", undefined, options),
 	/**  Pauses the download. Starting it again resumes from where it stopped. */
 	cancelSearchModelDownload: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_search_model_download", undefined, options),
+	/**
+	 *  Whether the model has an add-on, whether it is on disk, and whether it is
+	 *  downloading now.
+	 */
+	pictureAddonStatus: (modelId: number, options?: InvokeOptions) => __TAURI_INVOKE<PictureAddonStatus>("picture_addon_status", { modelId }, options),
+	/**
+	 *  Downloads the model's picture add-on beside its model file. Progress and
+	 *  the outcome arrive as `pictures://addon-download` events; listen before
+	 *  calling. Does nothing when the add-on is ready or already downloading.
+	 */
+	downloadPictureAddon: (modelId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("download_picture_addon", { modelId }, options),
+	/**  Pauses the download. Starting it again resumes from where it stopped. */
+	cancelPictureAddonDownload: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_picture_addon_download", undefined, options),
 	fasterEngineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<FasterEngineView>("faster_engine_status", undefined, options),
 	/**
 	 *  Downloads and unpacks the faster engine, then switches to it from the
@@ -334,6 +347,7 @@ export const events = {
 	compareStream: makeEvent<CompareStream, CompareStream>("compare://stream"),
 	engineDownload: makeEvent<FasterEngineProgress, FasterEngineProgress>("engine://download"),
 	netActivity: makeEvent<NetActivityEvent, NetActivityEvent>("net://activity"),
+	picturesAddonDownload: makeEvent<PictureAddonDownload, PictureAddonDownload>("pictures://addon-download"),
 	ragProgress: makeEvent<IndexStatus, IndexStatus>("rag://progress"),
 	ragSearchModelDownload: makeEvent<SearchModelDownload, SearchModelDownload>("rag://search-model-download"),
 	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
@@ -674,6 +688,12 @@ export type InstalledView = {
 	isDefault: boolean,
 	/**  False when the file was deleted or moved outside the app. */
 	filePresent: boolean,
+	/**  The model's catalog entry has a picture add-on it can download. */
+	seesPictures: boolean,
+	/**  The picture add-on is on this computer. */
+	addonReady: boolean,
+	/**  The picture add-on's download size, when the model has one. */
+	addonBytes: number | null,
 };
 
 /**  How the notebook's key is kept. */
@@ -743,6 +763,10 @@ export type ModelCard = {
 	sizeBytes: number,
 	license: string,
 	paramsB: number | null,
+	/**  The model has a picture add-on it can download. */
+	seesPictures: boolean,
+	/**  The picture add-on's download size, when the model has one. */
+	addonBytes: number | null,
 };
 
 /**  Where a page's replies come from. */
@@ -819,6 +843,27 @@ export type PageModel = {
 export type PageRoom = {
 	room: number,
 	limit: number,
+};
+
+/**  The `pictures://addon-download` event. */
+export type PictureAddonDownload = {
+	modelId: number,
+	downloaded: number,
+	total: number | null,
+	bytesPerSec: number | null,
+	state: DownloadState,
+	message: string | null,
+};
+
+export type PictureAddonStatus = {
+	modelId: number,
+	modelName: string,
+	/**  The model can see pictures once its add-on is on this computer. */
+	seesPictures: boolean,
+	/**  The add-on is on this computer. */
+	ready: boolean,
+	sizeBytes: number | null,
+	downloading: boolean,
 };
 
 export type Preset = {

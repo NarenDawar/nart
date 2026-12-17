@@ -1019,7 +1019,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[test]
     fn server_args_include_the_picture_addon_unless_embedding() {
         let addon = Path::new("mmproj-F16.gguf");
         let a = server_args(

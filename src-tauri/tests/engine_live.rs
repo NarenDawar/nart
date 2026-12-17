@@ -34,7 +34,7 @@ fn binary() -> PathBuf {
 
 async fn start() -> Option<Supervisor> {
     let m = model()?;
-    let s = Supervisor::start_with_binary(&binary(), &m, 2048, 99, false).await;
+    let s = Supervisor::start_with_binary(&binary(), &m, None, 2048, 99, false).await;
     match s {
         Ok(s) => Some(s),
         Err(e) => panic!("engine did not start: {e}"),
