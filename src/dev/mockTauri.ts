@@ -287,6 +287,10 @@ function streamReply(
   const replyId = nextId++;
   const user = m(userId, "user", userText, parentId);
   const reply = m(replyId, "assistant", "", userId, "streaming");
+  const toolUse = /\bcalculate\b/i.test(userText)
+    ? { name: "calculate", label: "Calculated 6*7", output: "42", ok: true }
+    : null;
+  if (toolUse) reply.toolUses = [toolUse];
   user.conversationId = threadId;
   reply.conversationId = threadId;
   t.messages.push(tm(user), tm(reply));
@@ -334,7 +338,10 @@ function streamReply(
     emit({ assistantMessageId: replyId, kind: "token", text: w });
     setTimeout(tick, scene === "long" ? 400 : 70);
   };
-  setTimeout(tick, 300);
+  setTimeout(() => {
+    if (toolUse) emit({ assistantMessageId: replyId, kind: "tool", text: JSON.stringify(toolUse) });
+    tick();
+  }, 300);
   return { conversationId: threadId, userMessageId: userId, assistantMessageId: replyId };
 }
 

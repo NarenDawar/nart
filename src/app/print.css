@@ -91,6 +91,10 @@
     background: none !important;
   }
 
+  .tools {
+    display: none !important;
+  }
+
   .chat__content .branches,
   .chat [role="status"],
   .chat .banner {

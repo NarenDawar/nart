@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Message } from "./Message";
 import type { ChatMessage } from "./useChatStream";
-import type { MessageStatus, Role } from "../../ipc/bindings";
+import type { MessageStatus, Role, ToolUse } from "../../ipc/bindings";
 
 function item(role: Role, content: string, status: MessageStatus = "complete"): ChatMessage {
   return {
@@ -137,4 +137,47 @@ test("a user message offers Remember when the page can save facts", async () => 
 test("assistant replies have no Remember button", () => {
   render(<Message {...handlers} onRemember={noop} item={item("assistant", "Two towns fit.")} />);
   expect(screen.queryByRole("button", { name: "Remember this about you" })).not.toBeInTheDocument();
+});
+
+function withTools(tools: ToolUse[], content = "An answer"): ChatMessage {
+  const base = item("assistant", content);
+  return { ...base, message: { ...base.message, toolUses: tools } };
+}
+
+test("a reply shows the tools it used and reveals their labels and output", async () => {
+  const user = userEvent.setup();
+  render(
+    <Message
+      {...handlers}
+      item={withTools([
+        { name: "calculate", label: "Calculated 6*7", output: "42", ok: true },
+        { name: "read_file", label: "Read notes.md", output: "hello", ok: true },
+      ])}
+    />,
+  );
+  const toggle = screen.getByRole("button", { name: "Used 2 tools" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByText("Calculated 6*7")).not.toBeInTheDocument();
+  await user.click(toggle);
+  expect(screen.getByText("Calculated 6*7")).toBeInTheDocument();
+  expect(screen.getByText("Read notes.md")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Calculated 6*7" }));
+  expect(screen.getByText("42")).toBeInTheDocument();
+});
+
+test("a failed tool use says it did not work", async () => {
+  const user = userEvent.setup();
+  render(
+    <Message
+      {...handlers}
+      item={withTools([{ name: "read_file", label: "Read notes.md", output: "nope", ok: false }])}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Used a tool" }));
+  expect(screen.getByRole("button", { name: /Read notes\.md.*didn't work/ })).toBeInTheDocument();
+});
+
+test("a reply without tool uses shows no Used text", () => {
+  render(<Message {...handlers} item={item("assistant", "An answer")} />);
+  expect(screen.queryByText(/Used/)).not.toBeInTheDocument();
 });

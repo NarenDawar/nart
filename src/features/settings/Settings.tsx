@@ -287,6 +287,18 @@ export function Settings({
           />
         </section>
 
+        <section className="settings-section" aria-labelledby="set-tools">
+          <h2 className="settings-section__title" id="set-tools">
+            Tools
+          </h2>
+          <Switch
+            label="Let the model use tools"
+            help="A calculator, the date and time, and on project pages your folder's files. Everything runs on this computer."
+            checked={settings.toolsEnabled}
+            onChange={(toolsEnabled) => void update({ toolsEnabled })}
+          />
+        </section>
+
         <section className="settings-section" aria-labelledby="set-privacy">
           <h2 className="settings-section__title" id="set-privacy">
             Privacy
