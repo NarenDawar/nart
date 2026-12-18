@@ -669,18 +669,23 @@ async fn prepare(
         .and_then(|id| projects::get(store, id).ok())
         .filter(|p| p.folder.is_some() && p.indexed_at.is_some())
         .map(|p| p.id);
-    let definitions = tools::definitions(folder_project.is_some());
-    let overhead = engine
-        .count_tokens(&definitions.to_string())
-        .await?
-        .saturating_add(TOOL_PREAMBLE_TOKENS);
     let tools_on = settings::tools_enabled(store) && engine.uses_tools().await;
-    let tool_plan = tools_on.then(|| ToolPlan {
-        definitions: definitions.clone(),
-        overhead,
-        folder_project,
-        preset_max: preset.max_tokens,
-    });
+    let tool_plan = if tools_on {
+        let definitions = tools::definitions(folder_project.is_some());
+        let overhead = engine
+            .count_tokens(&definitions.to_string())
+            .await?
+            .saturating_add(TOOL_PREAMBLE_TOKENS);
+        Some(ToolPlan {
+            definitions,
+            overhead,
+            folder_project,
+            preset_max: preset.max_tokens,
+        })
+    } else {
+        None
+    };
+    let overhead = tool_plan.as_ref().map_or(0, |p| p.overhead);
     // R4: measure what is already there, count the new message (text and
     // files, as written into the prompt) on its own.
     let usage = measure_branch(store, engine, conversation, base, &system).await?;
