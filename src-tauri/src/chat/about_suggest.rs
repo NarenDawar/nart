@@ -113,6 +113,7 @@ fn request(user_text: &str) -> ChatRequest {
         min_p: None,
         repeat_penalty: None,
         thinking_budget: None,
+        tools: None,
     }
 }
 
