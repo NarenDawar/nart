@@ -2,6 +2,7 @@
 //! context size. Each is one row in the settings table.
 //!
 //! Settings keys: `theme`, `text_size`, `reading_width`, `show_advanced`,
+//! `tools_enabled`,
 //! `context_override` (a token count), `summon_shortcut` (the summon shortcut,
 //! owned by `crate::summon`), and `update_checks` (owned by `first_run`, shared
 //! here). A stored value that can no longer be read is treated as unset, so a
@@ -21,6 +22,7 @@ pub const THEME: &str = "theme";
 pub const TEXT_SIZE: &str = "text_size";
 pub const READING_WIDTH: &str = "reading_width";
 pub const SHOW_ADVANCED: &str = "show_advanced";
+pub const TOOLS_ENABLED: &str = "tools_enabled";
 pub const CONTEXT_OVERRIDE: &str = "context_override";
 /// Not a user setting: a launch found no usable graphics chip, so later
 /// launches use the processor's small prompt batches. Set once, never shown.
@@ -62,6 +64,7 @@ pub struct SettingsView {
     pub reading_width: ReadingWidth,
     pub update_checks: bool,
     pub show_advanced: bool,
+    pub tools_enabled: bool,
     /// The context size asked for in Settings, or null for automatic.
     pub context_override: Option<u32>,
 }
@@ -76,6 +79,7 @@ pub struct SettingsPatch {
     pub reading_width: Option<ReadingWidth>,
     pub update_checks: Option<bool>,
     pub show_advanced: Option<bool>,
+    pub tools_enabled: Option<bool>,
     pub context_override: Option<u32>,
 }
 
@@ -83,6 +87,14 @@ pub fn msg_bad_context() -> String {
     format!(
         "Context size must be between {MIN_CONTEXT_OVERRIDE} and {MAX_CONTEXT_OVERRIDE} tokens. Enter a number in that range, or choose automatic."
     )
+}
+
+/// Whether the model may use tools. On by default.
+pub fn tools_enabled(store: &Store) -> bool {
+    settings::get::<bool>(store, TOOLS_ENABLED)
+        .ok()
+        .flatten()
+        .unwrap_or(true)
 }
 
 /// The stored size for the engine to use at its next start, if one is set.
@@ -158,6 +170,7 @@ pub fn get_view(store: &Store) -> Result<SettingsView> {
         reading_width: read(store, READING_WIDTH),
         update_checks: update_checks_enabled(store).unwrap_or(false),
         show_advanced: read(store, SHOW_ADVANCED),
+        tools_enabled: tools_enabled(store),
         context_override: context_override(store),
     })
 }
@@ -184,6 +197,9 @@ pub fn apply_patch(store: &Store, patch: &SettingsPatch) -> Result<SettingsView>
     }
     if let Some(v) = patch.show_advanced {
         settings::set(store, SHOW_ADVANCED, &v)?;
+    }
+    if let Some(v) = patch.tools_enabled {
+        settings::set(store, TOOLS_ENABLED, &v)?;
     }
     match patch.context_override {
         Some(0) => {
@@ -296,6 +312,7 @@ mod tests {
                 reading_width: ReadingWidth::Medium,
                 update_checks: false,
                 show_advanced: false,
+                tools_enabled: true,
                 context_override: None,
             }
         );
@@ -361,6 +378,24 @@ mod tests {
     }
 
     #[test]
+    fn tools_are_on_by_default_and_a_patch_turns_them_off() {
+        let (_d, _k, s) = fresh();
+        assert!(tools_enabled(&s));
+        assert!(get_view(&s).unwrap().tools_enabled);
+        let v = apply_patch(
+            &s,
+            &SettingsPatch {
+                tools_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!v.tools_enabled);
+        assert!(!tools_enabled(&s));
+        assert!(!get_view(&s).unwrap().tools_enabled);
+    }
+
+    #[test]
     fn nothing_is_saved_when_a_value_is_refused() {
         let (_d, _k, s) = fresh();
         let r = apply_patch(
@@ -388,12 +423,13 @@ mod tests {
     #[test]
     fn the_patch_reads_the_names_the_interface_sends() {
         let p: SettingsPatch = serde_json::from_str(
-            r#"{"theme":"dark","textSize":null,"readingWidth":"wide","updateChecks":null,"showAdvanced":true,"contextOverride":4096}"#,
+            r#"{"theme":"dark","textSize":null,"readingWidth":"wide","updateChecks":null,"showAdvanced":true,"toolsEnabled":false,"contextOverride":4096}"#,
         )
         .unwrap();
         assert_eq!(p.theme, Some(ThemeChoice::Dark));
         assert_eq!(p.reading_width, Some(ReadingWidth::Wide));
         assert_eq!(p.show_advanced, Some(true));
+        assert_eq!(p.tools_enabled, Some(false));
         assert_eq!(p.context_override, Some(4096));
         assert_eq!(p.text_size, None);
     }

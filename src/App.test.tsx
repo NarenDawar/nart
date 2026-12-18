@@ -76,6 +76,7 @@ beforeEach(() => {
     readingWidth: "medium",
     updateChecks: false,
     showAdvanced: false,
+    toolsEnabled: true,
     contextOverride: null,
   });
   vi.mocked(commands.networkLog).mockResolvedValue([]);

@@ -272,6 +272,7 @@ function tempMessage(
     createdAt: Date.now(),
     reasoning: null,
     thoughtMs: null,
+    toolUses: [],
   };
 }
 

@@ -206,6 +206,7 @@ mod tests {
             marker: None,
             reasoning: None,
             thought_ms: None,
+            tool_uses: Vec::new(),
         }
     }
 

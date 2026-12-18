@@ -115,6 +115,7 @@ function m(
     createdAt: id,
     reasoning: null,
     thoughtMs: null,
+    toolUses: [],
   };
 }
 
@@ -1236,6 +1237,7 @@ const settings = {
   readingWidth: "medium",
   updateChecks: false,
   showAdvanced: params.get("advanced") === "1",
+  toolsEnabled: true,
   contextOverride: null as number | null,
 };
 
