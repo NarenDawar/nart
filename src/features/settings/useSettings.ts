@@ -10,6 +10,7 @@ const NONE: SettingsPatch = {
   readingWidth: null,
   updateChecks: null,
   showAdvanced: null,
+  toolsEnabled: null,
   contextOverride: null,
 };
 

@@ -468,8 +468,8 @@ export type Calibration = {
  *  Payload of the `chat://stream` event. Every event of one reply carries
  *  that reply's id. A reply ends with exactly one `done`, `stopped` or
  *  `error`; `condensed` / `warning` come before the first `token` (and so do
- *  the `thinking` events), `title` (if any) comes after `done`, then `about`
- *  (if any).
+ *  the `thinking` events), `tool` events come between tokens, `title` (if
+ *  any) comes after `done`, then `about` (if any).
  */
 export type ChatStream = {
 	assistantMessageId: MessageId,
@@ -759,6 +759,8 @@ export type Message = {
 	reasoning: string | null,
 	/**  How long the thinking took, in milliseconds. */
 	thoughtMs: number | null,
+	/**  Tools the model used while writing this reply, in order. */
+	toolUses: ToolUse[],
 };
 
 export type MessageId = number;
@@ -1033,6 +1035,7 @@ export type SettingsPatch = {
 	readingWidth: ReadingWidth | null,
 	updateChecks: boolean | null,
 	showAdvanced: boolean | null,
+	toolsEnabled: boolean | null,
 	contextOverride: number | null,
 };
 
@@ -1042,6 +1045,7 @@ export type SettingsView = {
 	readingWidth: ReadingWidth,
 	updateChecks: boolean,
 	showAdvanced: boolean,
+	toolsEnabled: boolean,
 	/**  The context size asked for in Settings, or null for automatic. */
 	contextOverride: number | null,
 };
@@ -1085,6 +1089,8 @@ export type StreamKind =
 "token" | 
 /**  `text` is the next piece of the model's thinking. */
 "thinking" | 
+/**  A tool was used; `text` is the ToolUse as JSON. Comes between tokens. */
+"tool" | 
 /**  The reply is complete. */
 "done" | 
 /**  The user stopped the reply; the partial text is kept. */
@@ -1162,6 +1168,16 @@ export type ThreadMessage = {
 	 *  as a quiet line from this data, not from `message.content`.
 	 */
 	marker: SwitchMarker | null,
+};
+
+/**  What running one call gave. Saved with the reply and shown in the UI. */
+export type ToolUse = {
+	name: string,
+	/**  Plain one-line description for the UI, e.g. "Calculated 2 + 2". */
+	label: string,
+	/**  The text sent back to the model (and shown when the line is opened). */
+	output: string,
+	ok: boolean,
 };
 
 /**  The `update://progress` event, while the installer downloads. */

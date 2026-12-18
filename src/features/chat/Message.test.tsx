@@ -18,6 +18,7 @@ function item(role: Role, content: string, status: MessageStatus = "complete"): 
       createdAt: 0,
       reasoning: null,
       thoughtMs: null,
+      toolUses: [],
     },
     siblings: { index: 0, count: 1, ids: [7] },
     attachments: [],

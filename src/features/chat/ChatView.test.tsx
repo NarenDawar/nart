@@ -99,6 +99,7 @@ function msg(
     createdAt: id,
     reasoning: null,
     thoughtMs: null,
+    toolUses: [],
   };
 }
 

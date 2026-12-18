@@ -61,6 +61,7 @@ const BASE: SettingsView = {
   readingWidth: "medium",
   updateChecks: false,
   showAdvanced: false,
+  toolsEnabled: true,
   contextOverride: null,
 };
 
@@ -71,6 +72,7 @@ const NONE = {
   readingWidth: null,
   updateChecks: null,
   showAdvanced: null,
+  toolsEnabled: null,
   contextOverride: null,
 };
 

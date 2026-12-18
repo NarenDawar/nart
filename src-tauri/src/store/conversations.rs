@@ -1,6 +1,7 @@
 use super::projects::ProjectId;
 use super::{Store, now_ms};
 use crate::error::{AppError, Result};
+use crate::tools::ToolUse;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +93,8 @@ pub struct Message {
     pub reasoning: Option<String>,
     /// How long the thinking took, in milliseconds.
     pub thought_ms: Option<i64>,
+    /// Tools the model used while writing this reply, in order.
+    pub tool_uses: Vec<ToolUse>,
 }
 
 impl Message {
@@ -271,13 +274,17 @@ pub struct ConversationSummary {
     pub project_id: Option<ProjectId>,
 }
 
-const MESSAGE_COLS: &str = "id, conversation_id, parent_id, role, content, status, model_id, token_count, created_at, marker, reasoning, thought_ms";
+const MESSAGE_COLS: &str = "id, conversation_id, parent_id, role, content, status, model_id, token_count, created_at, marker, reasoning, thought_ms, tool_uses";
 
 fn message_from_row(r: &Row) -> rusqlite::Result<Result<Message>> {
     let role: String = r.get(3)?;
     let status: String = r.get(5)?;
     let parent: Option<i64> = r.get(2)?;
     let tokens: Option<i64> = r.get(7)?;
+    let tool_uses_json: Option<String> = r.get(12)?;
+    let tool_uses: Vec<ToolUse> = tool_uses_json
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
     let build = || -> Result<Message> {
         Ok(Message {
             id: MessageId(r.get(0)?),
@@ -292,6 +299,7 @@ fn message_from_row(r: &Row) -> rusqlite::Result<Result<Message>> {
             marker: r.get(9)?,
             reasoning: r.get(10)?,
             thought_ms: r.get(11)?,
+            tool_uses,
         })
     };
     Ok(build())
@@ -509,6 +517,36 @@ pub fn update_message_reasoning(
     let n = store.conn().execute(
         "UPDATE messages SET reasoning = ?1, thought_ms = ?2 WHERE id = ?3",
         params![reasoning, thought_ms, id.0],
+    )?;
+    if n == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+/// Set a reply's tool uses. An empty slice clears them. Each output is cut to
+/// 2,000 characters before saving, so a long file read does not bloat the row.
+pub fn update_message_tool_uses(store: &Store, id: MessageId, uses: &[ToolUse]) -> Result<()> {
+    let json = if uses.is_empty() {
+        None
+    } else {
+        let mut uses = uses.to_vec();
+        for u in &mut uses {
+            const MAX_OUTPUT_CHARS: usize = 2_000;
+            if u.output.chars().count() > MAX_OUTPUT_CHARS {
+                let end = u
+                    .output
+                    .char_indices()
+                    .nth(MAX_OUTPUT_CHARS)
+                    .map_or(u.output.len(), |(i, _)| i);
+                u.output.truncate(end);
+            }
+        }
+        Some(serde_json::to_string(&uses)?)
+    };
+    let n = store.conn().execute(
+        "UPDATE messages SET tool_uses = ?1 WHERE id = ?2",
+        params![json, id.0],
     )?;
     if n == 0 {
         return Err(AppError::NotFound);
@@ -1132,6 +1170,47 @@ mod tests {
             .query_row("SELECT count(*) FROM message_sources", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn tool_uses_round_trip_and_a_long_output_is_cut() {
+        let (_d, _k, s) = fresh();
+        let c = create_conversation(&s, "t", None, None).unwrap();
+        let m = insert_message(&s, NewMessage::user(c, None, "q")).unwrap();
+        assert!(get_message(&s, m).unwrap().tool_uses.is_empty());
+        let long = "é".repeat(2_500);
+        let uses = vec![
+            ToolUse {
+                name: "calculate".into(),
+                label: "Calculated 6*7".into(),
+                output: "42".into(),
+                ok: true,
+            },
+            ToolUse {
+                name: "read_folder_file".into(),
+                label: "Read a.txt".into(),
+                output: long,
+                ok: false,
+            },
+        ];
+        update_message_tool_uses(&s, m, &uses).unwrap();
+        let got = get_message(&s, m).unwrap().tool_uses;
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], uses[0]);
+        assert_eq!(got[1].name, "read_folder_file");
+        assert!(!got[1].ok);
+        assert_eq!(got[1].output.chars().count(), 2_000);
+        assert_eq!(got[1].output, "é".repeat(2_000));
+        update_message_tool_uses(&s, m, &[]).unwrap();
+        assert!(get_message(&s, m).unwrap().tool_uses.is_empty());
+        assert_eq!(
+            count(&s, "SELECT count(*) FROM messages WHERE tool_uses IS NULL"),
+            1
+        );
+        assert!(matches!(
+            update_message_tool_uses(&s, MessageId(9999), &[]),
+            Err(AppError::NotFound)
+        ));
     }
 
     #[test]

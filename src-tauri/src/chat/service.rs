@@ -19,7 +19,10 @@ use crate::chat::attachments::{self, Files, PageRoom};
 use crate::chat::memory::{self, MemoryState, MemoryUsage};
 use crate::chat::titles::{self, DEFAULT_TITLE};
 use crate::chat::{about_suggest, prompt, tree};
-use crate::engine::{ChatRequest, Engine, EngineSource, MSG_INTERRUPTED, Role, StreamEvent};
+use crate::commands::settings;
+use crate::engine::{
+    ChatMessage, ChatRequest, Engine, EngineSource, MSG_INTERRUPTED, Role, StreamEvent,
+};
 use crate::error::{AppError, Result};
 use crate::store::Store;
 use crate::store::about;
@@ -29,7 +32,9 @@ use crate::store::conversations::{
 };
 use crate::store::presets::{self, Preset};
 use crate::store::projects::{self, ProjectId};
+use crate::tools::{self, ToolContext, ToolUse};
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -58,6 +63,14 @@ pub const MSG_CANT_SEE: &str =
 /// A first message sent to a page that already has one (the view was out of date).
 pub const MSG_STALE_PAGE: &str =
     "This page changed since it was opened. Open it again, then send your message.";
+/// How many rounds in one reply may run tools before the model must answer.
+const MAX_TOOL_ROUNDS: usize = 4;
+/// Tokens reserved for the chat template's tool preamble.
+const TOOL_PREAMBLE_TOKENS: u32 = 200;
+/// A tool round needs at least this much room left in the context.
+const MIN_ROUND_ROOM: u32 = 64;
+/// Said when a reply cannot continue using tools for lack of room.
+pub const MSG_TOOLS_FULL: &str = "This page ran out of memory while using tools. Start a new page.";
 
 /// Ids of the messages a send created (or, for `regenerate`, reused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
@@ -76,6 +89,8 @@ pub enum StreamKind {
     Token,
     /// `text` is the next piece of the model's thinking.
     Thinking,
+    /// A tool was used; `text` is the ToolUse as JSON. Comes between tokens.
+    Tool,
     /// The reply is complete.
     Done,
     /// The user stopped the reply; the partial text is kept.
@@ -97,8 +112,8 @@ pub enum StreamKind {
 /// Payload of the `chat://stream` event. Every event of one reply carries
 /// that reply's id. A reply ends with exactly one `done`, `stopped` or
 /// `error`; `condensed` / `warning` come before the first `token` (and so do
-/// the `thinking` events), `title` (if any) comes after `done`, then `about`
-/// (if any).
+/// the `thinking` events), `tool` events come between tokens, `title` (if
+/// any) comes after `done`, then `about` (if any).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatStream {
@@ -421,6 +436,16 @@ impl Drop for StreamGuard {
     }
 }
 
+/// What the reply loop needs to run tools: the definitions sent to the model,
+/// their token overhead, the page's folder project (if any), and the preset's
+/// reply-length cap (reapplied every round).
+struct ToolPlan {
+    definitions: Value,
+    overhead: u32,
+    folder_project: Option<ProjectId>,
+    preset_max: Option<u32>,
+}
+
 /// A reply that is saved as `Streaming` and ready to be written by `run_reply`.
 pub struct PreparedReply {
     pub result: SendResult,
@@ -431,6 +456,10 @@ pub struct PreparedReply {
     guard: StreamGuard,
     /// The user's text, when the conversation still has the default title.
     title_source: Option<String>,
+    /// The prompt token count before tools overhead, for the tool loop fallback.
+    prompt_tokens: u32,
+    /// Present when tools are on for this reply.
+    tools: Option<ToolPlan>,
 }
 
 impl PreparedReply {
@@ -634,6 +663,29 @@ async fn prepare(
     // created yet uses Balanced.
     let preset = presets::for_page(store, conversation)?;
     let system = system_for(store, &preset, project);
+    // Tools are on when the setting is on and the model supports them. The
+    // folder tools are only offered on a page whose project has an indexed folder.
+    let folder_project = project
+        .and_then(|id| projects::get(store, id).ok())
+        .filter(|p| p.folder.is_some() && p.indexed_at.is_some())
+        .map(|p| p.id);
+    let tools_on = settings::tools_enabled(store) && engine.uses_tools().await;
+    let tool_plan = if tools_on {
+        let definitions = tools::definitions(folder_project.is_some());
+        let overhead = engine
+            .count_tokens(&definitions.to_string())
+            .await?
+            .saturating_add(TOOL_PREAMBLE_TOKENS);
+        Some(ToolPlan {
+            definitions,
+            overhead,
+            folder_project,
+            preset_max: preset.max_tokens,
+        })
+    } else {
+        None
+    };
+    let overhead = tool_plan.as_ref().map_or(0, |p| p.overhead);
     // R4: measure what is already there, count the new message (text and
     // files, as written into the prompt) on its own.
     let usage = measure_branch(store, engine, conversation, base, &system).await?;
@@ -644,13 +696,16 @@ async fn prepare(
             .fold(0u32, |sum, p| sum.saturating_add(p.tokens)),
         Ask::Again { .. } => 0,
     };
-    let new_tokens = match &new_text {
+    let mut new_tokens = match &new_text {
         Some(t) => engine
             .count_tokens(t)
             .await?
             .saturating_add(new_picture_tokens),
         None => 0,
     };
+    if tools_on {
+        new_tokens = new_tokens.saturating_add(overhead);
+    }
     let mut notices = Vec::new();
     match memory::check(&usage, new_tokens) {
         MemoryState::TooBig { needed, available } => {
@@ -756,10 +811,14 @@ async fn prepare(
         let conds = conversations::condensations_for(store, c)?;
         let files = attachments::files_for(store, &path)?;
         let messages = prompt::assemble(&path, &conds, &system, &files, Some((user_id, &sources)));
-        let prompt_tokens = match engine.count_chat_tokens(&messages).await {
+        let raw_prompt_tokens = match engine.count_chat_tokens(&messages).await {
             Ok(n) => n,
-            Err(_) => usage.used.saturating_add(new_tokens),
+            Err(_) => usage
+                .used
+                .saturating_add(new_tokens)
+                .saturating_sub(if tools_on { overhead } else { 0 }),
         };
+        let prompt_tokens = raw_prompt_tokens.saturating_add(if tools_on { overhead } else { 0 });
         // R12: never longer than the reserve the memory check holds back, so
         // one reply can never fill the page past what condensing can recover.
         // A thought reply may use more, since its thinking is spent first.
@@ -793,13 +852,15 @@ async fn prepare(
                 } else {
                     None
                 },
-                tools: None,
+                tools: tool_plan.as_ref().map(|p| p.definitions.clone()),
             },
             (title == DEFAULT_TITLE).then_some(title_text),
+            raw_prompt_tokens,
+            tool_plan,
         ))
     };
     match finish.await {
-        Ok((request, title_source)) => Ok(PreparedReply {
+        Ok((request, title_source, prompt_tokens, tools)) => Ok(PreparedReply {
             result: SendResult {
                 conversation_id: c,
                 user_message_id: user_id,
@@ -810,6 +871,8 @@ async fn prepare(
             notices,
             guard,
             title_source,
+            prompt_tokens,
+            tools,
         }),
         Err(e) => {
             // Never leave a reply slot "streaming" with nothing writing it.
@@ -1005,6 +1068,106 @@ fn save_reply(
     Ok(())
 }
 
+struct ReplyAccum<'a> {
+    store: &'a Store,
+    id: MessageId,
+    emit: &'a (dyn Fn(ChatStream) + Send + Sync),
+    content: String,
+    reasoning: String,
+    first_thought: Option<Instant>,
+    first_token: Option<Instant>,
+    last_save: Instant,
+}
+
+struct RoundResult {
+    done: Option<bool>,
+    failure: Option<String>,
+    calls: Vec<crate::engine::ToolCall>,
+    stream_error: Option<String>,
+}
+
+impl<'a> ReplyAccum<'a> {
+    fn save_streaming(&mut self) {
+        let _ = save_reply(
+            self.store,
+            self.id,
+            &self.content,
+            &self.reasoning,
+            thought_elapsed(self.first_thought, self.first_token),
+            MessageStatus::Streaming,
+        );
+        self.last_save = Instant::now();
+    }
+
+    fn maybe_save(&mut self) {
+        if self.last_save.elapsed() >= FLUSH_EVERY {
+            self.save_streaming();
+        }
+    }
+
+    async fn stream_round(
+        &mut self,
+        engine: &dyn Engine,
+        request: ChatRequest,
+        cancel: CancellationToken,
+        after_first: bool,
+    ) -> RoundResult {
+        let id = self.id;
+        let (tx, mut rx) = mpsc::channel(64);
+        let run = engine.stream(request, tx, cancel.clone());
+        let consume = async {
+            let mut first_in_round = true;
+            let mut result = RoundResult {
+                done: None,
+                failure: None,
+                calls: Vec::new(),
+                stream_error: None,
+            };
+            while let Some(ev) = rx.recv().await {
+                match ev {
+                    StreamEvent::Thinking(t) => {
+                        if self.first_thought.is_none() {
+                            self.first_thought = Some(Instant::now());
+                        }
+                        self.reasoning.push_str(&t);
+                        (self.emit)(ChatStream::new(id, StreamKind::Thinking, Some(t)));
+                        self.maybe_save();
+                    }
+                    StreamEvent::Token(t) => {
+                        if first_in_round {
+                            first_in_round = false;
+                            if after_first
+                                && !self.content.is_empty()
+                                && !self.content.ends_with('\n')
+                            {
+                                self.content.push_str("\n\n");
+                                (self.emit)(ChatStream::new(
+                                    id,
+                                    StreamKind::Token,
+                                    Some("\n\n".into()),
+                                ));
+                            }
+                        }
+                        if self.first_token.is_none() {
+                            self.first_token = Some(Instant::now());
+                        }
+                        self.content.push_str(&t);
+                        (self.emit)(ChatStream::new(id, StreamKind::Token, Some(t)));
+                        self.maybe_save();
+                    }
+                    StreamEvent::Done { length_limited, .. } => result.done = Some(length_limited),
+                    StreamEvent::Error(m) => result.failure = Some(m),
+                    StreamEvent::ToolCalls(calls) => result.calls = calls,
+                }
+            }
+            result
+        };
+        let (res, mut result) = tokio::join!(run, consume);
+        result.stream_error = res.err().map(|e| e.to_string());
+        result
+    }
+}
+
 /// Write the reply: emit notices, stream tokens, save every `FLUSH_EVERY`,
 /// set the final status (with a last save, so no tail is lost), then free the
 /// conversation and, after its first finished reply, give it a title.
@@ -1020,77 +1183,123 @@ pub async fn run_reply(
         notices,
         guard,
         title_source,
+        prompt_tokens,
+        tools: tool_plan,
     } = prepared;
+    let mut request = request;
     let id = result.assistant_message_id;
     for (kind, text) in notices {
         emit(ChatStream::new(id, kind, Some(text)));
     }
     let cancel = guard.cancel.clone();
-    let (tx, mut rx) = mpsc::channel(64);
-    let run = engine.stream(request, tx, cancel.clone());
-    let consume = async {
-        let mut content = String::new();
-        let mut reasoning = String::new();
-        let mut first_thought: Option<Instant> = None;
-        let mut first_token: Option<Instant> = None;
-        let mut done: Option<bool> = None;
-        let mut failure: Option<String> = None;
-        let mut last_save = Instant::now();
-        while let Some(ev) = rx.recv().await {
-            match ev {
-                StreamEvent::Thinking(t) => {
-                    if first_thought.is_none() {
-                        first_thought = Some(Instant::now());
-                    }
-                    reasoning.push_str(&t);
-                    emit(ChatStream::new(id, StreamKind::Thinking, Some(t)));
-                    if last_save.elapsed() >= FLUSH_EVERY {
-                        let _ = save_reply(
-                            store,
-                            id,
-                            &content,
-                            &reasoning,
-                            thought_elapsed(first_thought, first_token),
-                            MessageStatus::Streaming,
-                        );
-                        last_save = Instant::now();
-                    }
-                }
-                StreamEvent::Token(t) => {
-                    if first_token.is_none() {
-                        first_token = Some(Instant::now());
-                    }
-                    content.push_str(&t);
-                    emit(ChatStream::new(id, StreamKind::Token, Some(t)));
-                    if last_save.elapsed() >= FLUSH_EVERY {
-                        let _ = save_reply(
-                            store,
-                            id,
-                            &content,
-                            &reasoning,
-                            thought_elapsed(first_thought, first_token),
-                            MessageStatus::Streaming,
-                        );
-                        last_save = Instant::now();
-                    }
-                }
-                StreamEvent::Done { length_limited, .. } => done = Some(length_limited),
-                StreamEvent::Error(m) => failure = Some(m),
-                StreamEvent::ToolCalls(_) => {}
-            }
-        }
-        (
-            content,
-            reasoning,
-            first_thought,
-            first_token,
-            done,
-            failure,
-        )
+    let mut acc = ReplyAccum {
+        store,
+        id,
+        emit,
+        content: String::new(),
+        reasoning: String::new(),
+        first_thought: None,
+        first_token: None,
+        last_save: Instant::now(),
     };
-    let (res, (content, reasoning, first_thought, first_token, done, failure)) =
-        tokio::join!(run, consume);
+    let mut tool_uses: Vec<ToolUse> = Vec::new();
+    let mut prompt = prompt_tokens;
+    let mut rounds_with_tools = 0usize;
+    let mut round_index = 0usize;
+    let (done, failure, stream_error) = 'rounds: loop {
+        round_index += 1;
+        if round_index > 1 && cancel.is_cancelled() {
+            break 'rounds (None, None, None);
+        }
+        let round_start = acc.content.len();
+        let round = acc
+            .stream_round(&*engine, request.clone(), cancel.clone(), round_index > 1)
+            .await;
+        let done = round.done;
+        let failure = round.failure;
+        let stream_error = round.stream_error;
+        if done.is_none() || round.calls.is_empty() || request.tools.is_none() {
+            break 'rounds (done, failure, stream_error);
+        }
+        let Some(plan) = tool_plan.as_ref() else {
+            break 'rounds (done, failure, stream_error);
+        };
+        let mut round_results = Vec::new();
+        for call in &round.calls {
+            if cancel.is_cancelled() {
+                break 'rounds (None, None, stream_error);
+            }
+            let used = tools::run(
+                &ToolContext {
+                    store,
+                    folder_project: plan.folder_project,
+                    context_size: engine.context_size(),
+                },
+                call,
+            )
+            .await;
+            tool_uses.push(used.clone());
+            let _ = conversations::update_message_tool_uses(store, id, &tool_uses);
+            emit(ChatStream::new(
+                id,
+                StreamKind::Tool,
+                Some(serde_json::to_string(&used).unwrap_or_default()),
+            ));
+            round_results.push((call.clone(), used));
+        }
+        let this_round_content = acc.content[round_start..].to_string();
+        request.messages.push(ChatMessage::assistant_calls(
+            this_round_content,
+            round.calls,
+        ));
+        let mut outputs = Vec::with_capacity(round_results.len());
+        for (call, used) in round_results {
+            outputs.push(used.output.clone());
+            request
+                .messages
+                .push(ChatMessage::tool_result(call.id, used.output));
+        }
+        request.thinking_budget = None;
+        let raw_prompt = match engine.count_chat_tokens(&request.messages).await {
+            Ok(n) => Some(n),
+            Err(_) => {
+                let mut sum = prompt;
+                let mut ok = true;
+                for output in &outputs {
+                    match engine.count_tokens(output).await {
+                        Ok(n) => sum = sum.saturating_add(n),
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                ok.then_some(sum)
+            }
+        };
+        let Some(raw_prompt) = raw_prompt else {
+            break 'rounds (None, Some(MSG_TOOLS_FULL.to_string()), stream_error);
+        };
+        prompt = raw_prompt;
+        let with_overhead = raw_prompt.saturating_add(plan.overhead);
+        if engine.context_size().saturating_sub(with_overhead) < MIN_ROUND_ROOM {
+            break 'rounds (None, Some(MSG_TOOLS_FULL.to_string()), stream_error);
+        }
+        let mut max_tokens = reply_max_tokens(engine.context_size(), with_overhead);
+        if let Some(m) = plan.preset_max {
+            max_tokens = max_tokens.min(m).max(16);
+        }
+        request.max_tokens = max_tokens;
+        rounds_with_tools += 1;
+        if rounds_with_tools >= MAX_TOOL_ROUNDS {
+            request.tools = None;
+        }
+    };
 
+    let content = acc.content;
+    let reasoning = acc.reasoning;
+    let first_thought = acc.first_thought;
+    let first_token = acc.first_token;
     let (status, last) = if let Some(length_limited) = done {
         (
             MessageStatus::Complete,
@@ -1106,7 +1315,7 @@ pub async fn run_reply(
         )
     } else {
         let msg = failure
-            .or_else(|| res.err().map(|e| e.to_string()))
+            .or(stream_error)
             .unwrap_or_else(|| MSG_INTERRUPTED.to_string());
         // Partial text is kept and marked interrupted; with nothing written
         // the reply is an error and is never sent back to the model.
@@ -1505,6 +1714,261 @@ mod tests {
             .expect("project block");
         let about_at = system.find("I live in Leeds.").expect("about block");
         assert!(instructions > 0 && instructions < about_at, "{system}");
+    }
+
+    fn titled_page(store: &Store) -> ConversationId {
+        conversations::create_conversation(store, "Chat", None, None).unwrap()
+    }
+
+    fn calc_call_script() -> Vec<StreamEvent> {
+        vec![
+            StreamEvent::ToolCalls(vec![crate::engine::ToolCall {
+                id: "c1".into(),
+                name: "calculate".into(),
+                arguments: r#"{"expression":"6*7"}"#.into(),
+            }]),
+            StreamEvent::Done {
+                completion_tokens: 1,
+                length_limited: false,
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_runs_and_the_model_continues_with_its_result() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        let events: Arc<Mutex<Vec<ChatStream>>> = Arc::default();
+        let emit = {
+            let events = events.clone();
+            move |e: ChatStream| events.lock().unwrap().push(e)
+        };
+        engine
+            .push_script(calc_call_script())
+            .push_reply("It is 42.");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "6*7?",
+            &[],
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let reply_id = prepared.result.assistant_message_id;
+        let outcome = run_reply(&store, prepared, &emit).await;
+        assert_eq!(outcome.content, "It is 42.");
+        assert_eq!(outcome.status, MessageStatus::Complete);
+        let saved = conversations::get_message(&store, reply_id).unwrap();
+        assert_eq!(saved.content, "It is 42.");
+        assert_eq!(saved.tool_uses.len(), 1);
+        assert!(saved.tool_uses[0].ok);
+        assert_eq!(saved.tool_uses[0].output, "42");
+        let requests = engine.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].tools.is_some());
+        let msgs = &requests[1].messages;
+        assert_eq!(
+            msgs[msgs.len() - 2],
+            ChatMessage::assistant_calls("", calc_call_script_call())
+        );
+        assert_eq!(msgs[msgs.len() - 1], ChatMessage::tool_result("c1", "42"));
+        let event_count = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == StreamKind::Tool)
+            .count();
+        assert_eq!(event_count, 1);
+    }
+
+    fn calc_call_script_call() -> Vec<crate::engine::ToolCall> {
+        vec![crate::engine::ToolCall {
+            id: "c1".into(),
+            name: "calculate".into(),
+            arguments: r#"{"expression":"6*7"}"#.into(),
+        }]
+    }
+
+    #[tokio::test]
+    async fn tools_are_off_when_the_setting_is_off_or_the_model_cannot_use_them() {
+        let (_d, _k, store) = fresh();
+        let streams = Arc::new(ActiveStreams::default());
+        let engine = FakeEngine::new(4096).with_tools(true);
+        crate::store::settings::set(&store, settings::TOOLS_ENABLED, &false).unwrap();
+        let c = titled_page(&store);
+        engine.push_reply("ok");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "hi",
+            &[],
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        run_reply(&store, prepared, &|_| {}).await;
+        assert!(engine.requests()[0].tools.is_none());
+
+        let (_d2, _k2, store2) = fresh();
+        let engine2 = FakeEngine::new(4096);
+        let c2 = titled_page(&store2);
+        engine2.push_reply("ok");
+        let prepared = send_message(
+            &store2,
+            &engine2,
+            &streams,
+            Some(c2),
+            None,
+            "hi",
+            &[],
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        run_reply(&store2, prepared, &|_| {}).await;
+        assert!(engine2.requests()[0].tools.is_none());
+    }
+
+    #[tokio::test]
+    async fn five_rounds_max_before_the_model_must_answer() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        for _ in 0..4 {
+            engine.push_script(calc_call_script());
+        }
+        engine.push_reply("Done.");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "go",
+            &[],
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        run_reply(&store, prepared, &|_| {}).await;
+        let requests = engine.requests();
+        assert_eq!(requests.len(), 5);
+        assert!(requests[3].tools.is_some());
+        assert!(requests[4].tools.is_none());
+    }
+
+    #[tokio::test]
+    async fn rounds_are_joined_with_a_blank_line() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        engine.push_script(vec![
+            StreamEvent::Token("Let me check.".into()),
+            StreamEvent::ToolCalls(calc_call_script_call()),
+            StreamEvent::Done {
+                completion_tokens: 3,
+                length_limited: false,
+            },
+        ]);
+        engine.push_reply("Done.");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "go",
+            &[],
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let outcome = run_reply(&store, prepared, &|_| {}).await;
+        assert_eq!(
+            outcome.content,
+            "Let me check.
+
+Done."
+        );
+        let second = &engine.requests()[1];
+        assert_eq!(
+            second.messages[second.messages.len() - 2],
+            ChatMessage::assistant_calls("Let me check.", calc_call_script_call())
+        );
+    }
+
+    #[tokio::test]
+    async fn thinking_is_off_on_later_rounds() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        engine.push_script(calc_call_script()).push_reply("42");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "6*7?",
+            &[],
+            true,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        run_reply(&store, prepared, &|_| {}).await;
+        let requests = engine.requests();
+        assert!(requests[0].thinking_budget.is_some());
+        assert_eq!(requests[1].thinking_budget, None);
+    }
+
+    #[tokio::test]
+    async fn a_page_in_a_project_without_a_folder_gets_two_tools() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let p = projects::create(&store, "No folder").unwrap();
+        engine.push_reply("ok").push_reply("Title");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "hi",
+            &[],
+            false,
+            Some(p.id),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        run_reply(&store, prepared, &|_| {}).await;
+        let tools = engine.requests()[0].tools.clone().unwrap();
+        assert_eq!(tools.as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]
