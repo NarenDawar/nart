@@ -1053,6 +1053,10 @@ impl Engine for TrackedRemote {
         self.inner.sees_pictures()
     }
 
+    async fn uses_tools(&self) -> bool {
+        self.inner.uses_tools().await
+    }
+
     async fn count_tokens(&self, text: &str) -> Result<u32> {
         let r = self.inner.count_tokens(text).await;
         self.note(&r);

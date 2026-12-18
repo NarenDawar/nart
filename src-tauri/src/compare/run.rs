@@ -274,6 +274,7 @@ async fn build_request(store: &Store, engine: &dyn Engine, prompt: &str) -> Resu
         min_p: preset.min_p,
         repeat_penalty: preset.repeat_penalty,
         thinking_budget: None,
+        tools: None,
     })
 }
 
@@ -361,6 +362,7 @@ async fn stream_side(
                 StreamEvent::Done { .. } => done = true,
                 StreamEvent::Error(m) => failure = Some(m),
                 StreamEvent::Thinking(_) => {}
+                StreamEvent::ToolCalls(_) => {}
             }
         }
         (content, done, failure)

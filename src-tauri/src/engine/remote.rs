@@ -61,6 +61,8 @@ pub struct RemoteEngine {
     lan_http: bool,
     context_size: u32,
     model: String,
+    /// `/props` says the model's chat template supports tool calls.
+    tools: bool,
     log: DiagLog,
     stall: StallPolicy,
     /// One reply at a time, as locally: a request queued behind another
@@ -99,6 +101,7 @@ impl RemoteEngine {
             lan_http: checked.lan_http,
             context_size: 0,
             model: String::new(),
+            tools: false,
             log: Arc::new(Mutex::new(VecDeque::new())),
             stall: StallPolicy::REMOTE,
             generation: Semaphore::new(1),
@@ -120,6 +123,9 @@ impl RemoteEngine {
         };
         e.context_size = n_ctx;
         e.model = model;
+        e.tools = props["chat_template_caps"]["supports_tool_calls"]
+            .as_bool()
+            .unwrap_or(false);
         Ok(e)
     }
 
@@ -248,6 +254,10 @@ impl RemoteEngine {
 impl Engine for RemoteEngine {
     fn context_size(&self) -> u32 {
         self.context_size
+    }
+
+    async fn uses_tools(&self) -> bool {
+        self.tools
     }
 
     async fn count_tokens(&self, text: &str) -> Result<u32> {
@@ -490,6 +500,7 @@ pub(crate) mod tests {
             min_p: None,
             repeat_penalty: None,
             thinking_budget: None,
+            tools: None,
         }
     }
 
@@ -576,6 +587,44 @@ pub(crate) mod tests {
         assert_eq!(e.count_chat_tokens(&msgs).await.unwrap(), 7);
         // props, models, tokenize, apply-template, tokenize.
         assert_eq!(rows(&store).len(), 5);
+    }
+
+    #[tokio::test]
+    async fn remote_reads_tool_support_from_props() {
+        async fn connect_with_props(caps: Option<Value>) -> RemoteEngine {
+            let (_d, _s, door) = door();
+            let server = MockServer::start_async().await;
+            let mut props = json!({"default_generation_settings": {"n_ctx": 16384}});
+            if let Some(caps) = caps {
+                props["chat_template_caps"] = caps;
+            }
+            server
+                .mock_async(|when, then| {
+                    when.method(GET)
+                        .path("/props")
+                        .header("authorization", auth());
+                    then.status(200).json_body(props);
+                })
+                .await;
+            server
+                .mock_async(|when, then| {
+                    when.method(GET)
+                        .path("/v1/models")
+                        .header("authorization", auth());
+                    then.status(200).json_body(json!({
+                        "object": "list",
+                        "data": [{"id": MODEL, "object": "model", "owned_by": "llamacpp"}],
+                    }));
+                })
+                .await;
+            RemoteEngine::connect(&base(&server), key(), Arc::new(door))
+                .await
+                .unwrap()
+        }
+        let with = connect_with_props(Some(json!({"supports_tool_calls": true}))).await;
+        assert!(with.uses_tools().await);
+        let without = connect_with_props(None).await;
+        assert!(!without.uses_tools().await);
     }
 
     #[tokio::test]
@@ -732,6 +781,7 @@ pub(crate) mod tests {
             lan_http: false,
             context_size: 4096,
             model: MODEL.into(),
+            tools: false,
             log: Arc::new(Mutex::new(VecDeque::new())),
             stall: StallPolicy::REMOTE,
             generation: Semaphore::new(1),

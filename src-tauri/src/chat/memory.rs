@@ -163,6 +163,7 @@ fn summary_request(text: String) -> ChatRequest {
         min_p: None,
         repeat_penalty: None,
         thinking_budget: None,
+        tools: None,
     }
 }
 
@@ -180,6 +181,7 @@ async fn summarize(engine: &dyn Engine, req: ChatRequest) -> Result<String> {
                 StreamEvent::Done { .. } => done = true,
                 StreamEvent::Error(m) => failure = Some(m),
                 StreamEvent::Thinking(_) => {}
+                StreamEvent::ToolCalls(_) => {}
             }
         }
         (text, failure, done)

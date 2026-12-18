@@ -793,6 +793,7 @@ async fn prepare(
                 } else {
                     None
                 },
+                tools: None,
             },
             (title == DEFAULT_TITLE).then_some(title_text),
         ))
@@ -1075,6 +1076,7 @@ pub async fn run_reply(
                 }
                 StreamEvent::Done { length_limited, .. } => done = Some(length_limited),
                 StreamEvent::Error(m) => failure = Some(m),
+                StreamEvent::ToolCalls(_) => {}
             }
         }
         (

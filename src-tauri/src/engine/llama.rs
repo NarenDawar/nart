@@ -81,6 +81,9 @@ pub struct LlamaEngine {
     /// Set when the only running reply went silent; the supervisor then
     /// restarts the stuck server.
     hung: std::sync::atomic::AtomicBool,
+    /// Whether `/props` says the model's chat template supports tool calls,
+    /// read once and cached after a successful read.
+    tools: tokio::sync::OnceCell<bool>,
 }
 
 impl LlamaEngine {
@@ -109,6 +112,7 @@ impl LlamaEngine {
             stall: StallPolicy::DEFAULT,
             generation: tokio::sync::Semaphore::new(1),
             hung: std::sync::atomic::AtomicBool::new(false),
+            tools: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -150,6 +154,7 @@ impl LlamaEngine {
     }
 
     /// Used by the supervisor when it restarts the server on a new port.
+    /// A restart serves the same model, so the cached `/props` answer holds.
     pub(crate) fn set_port(&self, port: u16) {
         self.port.store(port, Ordering::SeqCst);
     }
@@ -185,6 +190,29 @@ impl LlamaEngine {
             Ok(r) => r.status().is_success(),
             Err(_) => false,
         }
+    }
+
+    /// Reads whether `/props` says the chat template supports tool calls.
+    /// `None` when the answer could not be read (so nothing is cached).
+    async fn read_tool_support(&self) -> Option<bool> {
+        let r = self
+            .client
+            .get(self.url("/props"))
+            .bearer_auth(&self.api_key)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .ok()?;
+        if !r.status().is_success() {
+            return None;
+        }
+        let text = r.text().await.ok()?;
+        let v: Value = serde_json::from_str(&text).ok()?;
+        Some(
+            v["chat_template_caps"]["supports_tool_calls"]
+                .as_bool()
+                .unwrap_or(false),
+        )
     }
 
     /// Waits while the engine is starting; fails if it is unavailable.
@@ -416,6 +444,22 @@ impl Engine for LlamaEngine {
         self.vision
     }
 
+    async fn uses_tools(&self) -> bool {
+        if self.ready().await.is_err() {
+            return false;
+        }
+        if let Some(&on) = self.tools.get() {
+            return on;
+        }
+        match self.read_tool_support().await {
+            Some(on) => {
+                let _ = self.tools.set(on);
+                on
+            }
+            None => false,
+        }
+    }
+
     async fn count_tokens(&self, text: &str) -> Result<u32> {
         wire::count_tokens(self, text).await
     }
@@ -482,6 +526,7 @@ mod tests {
             min_p: None,
             repeat_penalty: None,
             thinking_budget: None,
+            tools: None,
         }
     }
 

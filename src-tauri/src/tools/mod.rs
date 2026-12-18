@@ -10,14 +10,7 @@ use serde_json::{Value, json};
 const MAX_OUTPUT_CHARS: usize = 12_000;
 const LABEL_MAX_CHARS: usize = 80;
 
-/// One tool call the model asked for (from the engine stream).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolCall {
-    pub id: String,
-    pub name: String,
-    /// raw JSON text as the model wrote it
-    pub arguments: String,
-}
+pub use crate::engine::ToolCall;
 
 /// What running one call gave. Saved with the reply and shown in the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

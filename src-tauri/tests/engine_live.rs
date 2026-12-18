@@ -54,6 +54,7 @@ async fn streams_a_reply() {
         min_p: None,
         repeat_penalty: None,
         thinking_budget: None,
+        tools: None,
     };
     let t = Instant::now();
     let r = sup.engine().stream(req, tx, CancellationToken::new()).await;

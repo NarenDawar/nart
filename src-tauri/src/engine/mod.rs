@@ -33,6 +33,15 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+/// One tool call the model asked for (from the engine stream).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    /// raw JSON text as the model wrote it
+    pub arguments: String,
+}
+
 /// One message sent to the model. `Role` is the store's role type; it
 /// serializes as "system" / "user" / "assistant", which is what the
 /// OpenAI-style chat API expects.
@@ -45,6 +54,12 @@ pub struct ChatMessage {
     /// for how they go on the wire.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImagePart>,
+    /// On an assistant turn: the tools the model asked for in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    /// `Some(id)`: this message is the result of tool call `id` (sent with role "tool").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
 }
 
 /// One picture in a message: base64 JPEG and the tokens it costs, which
@@ -63,12 +78,33 @@ impl ChatMessage {
             role,
             content: content.into(),
             images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+
+    /// The result of tool call `call_id`. The role is stored as `Role::User`;
+    /// the wire uses `tool_call_id` to send it with role "tool".
+    pub fn tool_result(call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            tool_call_id: Some(call_id.into()),
+            ..Self::new(Role::User, content)
+        }
+    }
+
+    /// An assistant turn with `content` and the tool calls the model asked for.
+    pub fn assistant_calls(content: impl Into<String>, calls: Vec<ToolCall>) -> Self {
+        Self {
+            tool_calls: calls,
+            ..Self::new(Role::Assistant, content)
         }
     }
 
     /// The same message without its pictures.
     pub fn text_only(&self) -> Self {
-        Self::new(self.role, self.content.clone())
+        let mut m = self.clone();
+        m.images = Vec::new();
+        m
     }
 
     /// The message for an engine that cannot see: each picture becomes a
@@ -86,7 +122,10 @@ impl ChatMessage {
         }
         content.push('\n');
         content.push_str(&self.content);
-        Self::new(self.role, content)
+        let mut m = self.clone();
+        m.images = Vec::new();
+        m.content = content;
+        m
     }
 
     /// Tokens this message's pictures cost, by their stored estimate.
@@ -111,6 +150,8 @@ pub struct ChatRequest {
     /// `Some(n)`: the model thinks first, for at most `n` tokens (the engine
     /// then ends the thinking and the model answers). `None`: no thinking.
     pub thinking_budget: Option<u32>,
+    /// The OpenAI tools array; sent only when Some.
+    pub tools: Option<serde_json::Value>,
 }
 
 /// What `Engine::stream` sends while a reply is written.
@@ -122,6 +163,8 @@ pub enum StreamEvent {
     Token(String),
     /// The next piece of the model's thinking (shown apart, never sent back).
     Thinking(String),
+    /// The model asked for these tools; comes right before Done.
+    ToolCalls(Vec<ToolCall>),
     /// The reply ended. `length_limited`: the engine stopped it at
     /// `max_tokens` (finish_reason "length"), not because it was finished.
     Done {
@@ -141,6 +184,11 @@ pub trait Engine: Send + Sync {
 
     /// The engine was started with a picture add-on and can read pictures.
     fn sees_pictures(&self) -> bool {
+        false
+    }
+
+    /// The model's chat template supports tool calls.
+    async fn uses_tools(&self) -> bool {
         false
     }
 

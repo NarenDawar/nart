@@ -9,10 +9,11 @@
 //! touches HTTP itself.
 
 use super::stall::{StallPolicy, StallWatch, estimate_prompt_tokens};
-use super::{ChatMessage, ChatRequest, MSG_INTERRUPTED, Role, StreamEvent};
+use super::{ChatMessage, ChatRequest, MSG_INTERRUPTED, Role, StreamEvent, ToolCall};
 use crate::error::{AppError, Result};
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc};
@@ -45,6 +46,28 @@ fn messages_json(msgs: &[ChatMessage]) -> Value {
     Value::Array(
         msgs.iter()
             .map(|m| {
+                if let Some(id) = &m.tool_call_id {
+                    return json!({ "role": "tool", "tool_call_id": id, "content": m.content });
+                }
+                if !m.tool_calls.is_empty() {
+                    let calls: Vec<Value> = m
+                        .tool_calls
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "id": c.id,
+                                "type": "function",
+                                "function": { "name": c.name, "arguments": c.arguments }
+                            })
+                        })
+                        .collect();
+                    let content = if m.content.is_empty() {
+                        Value::Null
+                    } else {
+                        json!(m.content)
+                    };
+                    return json!({ "role": "assistant", "content": content, "tool_calls": calls });
+                }
                 let role = serde_json::to_value(m.role).unwrap_or(Value::Null);
                 if m.images.is_empty() {
                     return json!({ "role": role, "content": m.content });
@@ -94,6 +117,9 @@ pub(crate) fn chat_body(req: &ChatRequest) -> Value {
     if let Some(budget) = req.thinking_budget {
         body["chat_template_kwargs"]["enable_thinking"] = json!(true);
         body["thinking_budget_tokens"] = json!(budget);
+    }
+    if let Some(tools) = &req.tools {
+        body["tools"] = tools.clone();
     }
     body
 }
@@ -287,18 +313,17 @@ where
             Chunk::Data(b) => b,
             // Connection dropped or the server exited mid-reply.
             Chunk::End => {
-                return match reply.finish_truncated() {
-                    StreamEvent::Error(_) => {
-                        w.diag("engine reply stream ended early".into());
-                        fail(&tx, &cancel, AppError::Engine(w.interrupted().into())).await
+                let events = reply.finish_truncated();
+                if events.iter().any(|ev| matches!(ev, StreamEvent::Error(_))) {
+                    w.diag("engine reply stream ended early".into());
+                    return fail(&tx, &cancel, AppError::Engine(w.interrupted().into())).await;
+                }
+                for ev in events {
+                    if send(&tx, ev, &cancel).await.is_err() {
+                        return Err(AppError::Cancelled);
                     }
-                    done => {
-                        if send(&tx, done, &cancel).await.is_err() {
-                            return Err(AppError::Cancelled);
-                        }
-                        Ok(())
-                    }
-                };
+                }
+                return Ok(());
             }
             Chunk::Idle => {
                 // Past the limit `watch` set: idle while writing, or far
@@ -335,6 +360,11 @@ where
                         return Ok(());
                     }
                     StreamEvent::Token(_) | StreamEvent::Thinking(_) => {
+                        if send(&tx, ev, &cancel).await.is_err() {
+                            return Err(AppError::Cancelled);
+                        }
+                    }
+                    StreamEvent::ToolCalls(_) => {
                         if send(&tx, ev, &cancel).await.is_err() {
                             return Err(AppError::Cancelled);
                         }
@@ -395,15 +425,27 @@ pub(crate) struct ReplyState {
     finish_seen: bool,
     /// The last chunk said `finish_reason: "length"`.
     length_limited: bool,
+    /// Tool-call pieces collected by their `index`.
+    tool_calls: BTreeMap<usize, ToolCall>,
 }
 
 impl ReplyState {
+    fn done_events(&mut self) -> Vec<StreamEvent> {
+        let mut out = vec![];
+        if !self.tool_calls.is_empty() {
+            let calls = std::mem::take(&mut self.tool_calls).into_values().collect();
+            out.push(StreamEvent::ToolCalls(calls));
+        }
+        out.push(StreamEvent::Done {
+            completion_tokens: self.usage.unwrap_or(self.tokens_seen),
+            length_limited: self.length_limited,
+        });
+        out
+    }
+
     pub(crate) fn handle(&mut self, data: &str) -> Vec<StreamEvent> {
         if data == "[DONE]" {
-            return vec![StreamEvent::Done {
-                completion_tokens: self.usage.unwrap_or(self.tokens_seen),
-                length_limited: self.length_limited,
-            }];
+            return self.done_events();
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             return vec![];
@@ -432,6 +474,26 @@ impl ReplyState {
                 self.tokens_seen += 1;
                 out.push(StreamEvent::Token(text.to_string()));
             }
+            if let Some(pieces) = choice["delta"]["tool_calls"].as_array() {
+                for piece in pieces {
+                    let index =
+                        usize::try_from(piece["index"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
+                    let call = self.tool_calls.entry(index).or_insert_with(|| ToolCall {
+                        id: String::new(),
+                        name: String::new(),
+                        arguments: String::new(),
+                    });
+                    if let Some(id) = piece["id"].as_str() {
+                        call.id.push_str(id);
+                    }
+                    if let Some(name) = piece["function"]["name"].as_str() {
+                        call.name.push_str(name);
+                    }
+                    if let Some(args) = piece["function"]["arguments"].as_str() {
+                        call.arguments.push_str(args);
+                    }
+                }
+            }
             if let Some(reason) = choice["finish_reason"].as_str() {
                 self.finish_seen = true;
                 self.length_limited = reason == "length";
@@ -442,14 +504,11 @@ impl ReplyState {
 
     /// The stream ended without `[DONE]`. If the server had already said the
     /// reply was finished the reply is complete; otherwise it was cut off.
-    pub(crate) fn finish_truncated(&self) -> StreamEvent {
+    pub(crate) fn finish_truncated(&mut self) -> Vec<StreamEvent> {
         if self.finish_seen {
-            StreamEvent::Done {
-                completion_tokens: self.usage.unwrap_or(self.tokens_seen),
-                length_limited: self.length_limited,
-            }
+            self.done_events()
         } else {
-            StreamEvent::Error(MSG_INTERRUPTED.into())
+            vec![StreamEvent::Error(MSG_INTERRUPTED.into())]
         }
     }
 }
@@ -475,7 +534,7 @@ mod tests {
             }
         }
         if !out.iter().any(|e| !matches!(e, StreamEvent::Token(_))) {
-            out.push(r.finish_truncated());
+            out.extend(r.finish_truncated());
         }
         out
     }
@@ -490,6 +549,7 @@ mod tests {
             min_p: None,
             repeat_penalty: None,
             thinking_budget: None,
+            tools: None,
         }
     }
 
@@ -713,6 +773,131 @@ mod tests {
         // A real user turn is left alone.
         let both = [sys[0].clone(), ChatMessage::new(Role::User, "hi")];
         assert_eq!(template_messages(&both).unwrap(), messages_json(&both));
+    }
+
+    fn tool_chunk(pieces: Value) -> String {
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":pieces}}]})
+        )
+    }
+
+    #[test]
+    fn spike_tool_call_stream_parses_into_one_call_then_done() {
+        let s = format!(
+            "{}{}{}{}data: {}\n\ndata: [DONE]\n\n",
+            tool_chunk(
+                json!([{"index":0,"id":"abc","type":"function","function":{"name":"calculate","arguments":"{"}}])
+            ),
+            tool_chunk(json!([{"index":0,"function":{"arguments":"\"expression\":\""}}])),
+            tool_chunk(json!([{"index":0,"function":{"arguments":"6*7"}}])),
+            tool_chunk(json!([{"index":0,"function":{"arguments":"\"}"}}])),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls","delta":{}}]}),
+        );
+        assert_eq!(
+            run(&[s.as_bytes()]),
+            vec![
+                StreamEvent::ToolCalls(vec![ToolCall {
+                    id: "abc".into(),
+                    name: "calculate".into(),
+                    arguments: "{\"expression\":\"6*7\"}".into(),
+                }]),
+                StreamEvent::Done {
+                    completion_tokens: 0,
+                    length_limited: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn interleaved_tool_calls_come_out_in_index_order() {
+        let s = format!(
+            "{}{}{}{}data: {}\n\ndata: [DONE]\n\n",
+            tool_chunk(json!([
+                {"index":1,"id":"b","type":"function","function":{"name":"second","arguments":"{\"y\""}},
+                {"index":0,"id":"a","type":"function","function":{"name":"first","arguments":"{\"x\""}},
+            ])),
+            tool_chunk(json!([{"index":1,"function":{"arguments":":2}"}}])),
+            tool_chunk(json!([{"index":0,"function":{"arguments":":1}"}}])),
+            tool_chunk(json!([])),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls","delta":{}}]}),
+        );
+        assert_eq!(
+            run(&[s.as_bytes()]),
+            vec![
+                StreamEvent::ToolCalls(vec![
+                    ToolCall {
+                        id: "a".into(),
+                        name: "first".into(),
+                        arguments: "{\"x\":1}".into(),
+                    },
+                    ToolCall {
+                        id: "b".into(),
+                        name: "second".into(),
+                        arguments: "{\"y\":2}".into(),
+                    },
+                ]),
+                StreamEvent::Done {
+                    completion_tokens: 0,
+                    length_limited: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_turns_go_on_the_wire_as_assistant_calls_and_tool_results() {
+        let calls = vec![ToolCall {
+            id: "abc".into(),
+            name: "calculate".into(),
+            arguments: "{\"expression\":\"6*7\"}".into(),
+        }];
+        let v = messages_json(&[
+            ChatMessage::assistant_calls("", calls.clone()),
+            ChatMessage::tool_result("abc", "42"),
+        ]);
+        assert_eq!(v[0]["role"], "assistant");
+        assert!(v[0]["content"].is_null());
+        assert_eq!(
+            v[0]["tool_calls"],
+            json!([{
+                "id": "abc",
+                "type": "function",
+                "function": {"name": "calculate", "arguments": "{\"expression\":\"6*7\"}"}
+            }])
+        );
+        assert_eq!(
+            v[1],
+            json!({"role": "tool", "tool_call_id": "abc", "content": "42"})
+        );
+    }
+
+    #[test]
+    fn chat_body_sends_tools_only_when_set() {
+        let b = chat_body(&ChatRequest {
+            tools: Some(json!([1])),
+            ..req()
+        });
+        assert_eq!(b["tools"], json!([1]));
+        let b = chat_body(&req());
+        assert!(b.get("tools").is_none());
+    }
+
+    #[test]
+    fn text_only_keeps_tool_calls_and_tool_call_id() {
+        let calls = vec![ToolCall {
+            id: "abc".into(),
+            name: "calculate".into(),
+            arguments: "{}".into(),
+        }];
+        let assistant = ChatMessage::assistant_calls("hi", calls.clone());
+        let t = assistant.text_only();
+        assert_eq!(t.tool_calls, calls);
+        let result = ChatMessage::tool_result("abc", "42");
+        let t = result.text_only();
+        assert_eq!(t.tool_call_id.as_deref(), Some("abc"));
+        assert_eq!(t.content, "42");
     }
 
     #[test]

@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 pub struct FakeEngine {
     context_size: u32,
     vision: bool,
+    tools: bool,
     scripts: Arc<Mutex<VecDeque<Vec<StreamEvent>>>>,
     fail: Arc<Mutex<Option<String>>>,
     fail_counts: Arc<Mutex<bool>>,
@@ -47,6 +48,7 @@ impl FakeEngine {
         Self {
             context_size,
             vision: false,
+            tools: false,
             scripts: Arc::default(),
             fail: Arc::default(),
             fail_counts: Arc::default(),
@@ -57,6 +59,11 @@ impl FakeEngine {
 
     pub fn with_vision(mut self, on: bool) -> Self {
         self.vision = on;
+        self
+    }
+
+    pub fn with_tools(mut self, on: bool) -> Self {
+        self.tools = on;
         self
     }
 
@@ -126,6 +133,10 @@ impl Engine for FakeEngine {
 
     fn sees_pictures(&self) -> bool {
         self.vision
+    }
+
+    async fn uses_tools(&self) -> bool {
+        self.tools
     }
 
     async fn count_tokens(&self, text: &str) -> Result<u32> {
@@ -209,6 +220,7 @@ mod tests {
             min_p: None,
             repeat_penalty: None,
             thinking_budget: None,
+            tools: None,
         }
     }
 

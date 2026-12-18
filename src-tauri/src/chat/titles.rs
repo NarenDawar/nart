@@ -81,6 +81,7 @@ fn title_request(user_text: &str, reply: &str) -> ChatRequest {
         min_p: None,
         repeat_penalty: None,
         thinking_budget: None,
+        tools: None,
     }
 }
 
@@ -96,6 +97,7 @@ pub(crate) async fn ask(engine: &dyn Engine, req: ChatRequest) -> Result<String>
                 StreamEvent::Done { .. } => {}
                 StreamEvent::Error(_) => failed = true,
                 StreamEvent::Thinking(_) => {}
+                StreamEvent::ToolCalls(_) => {}
             }
         }
         (text, failed)
