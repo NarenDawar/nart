@@ -14,6 +14,7 @@ pub mod net;
 pub mod rag;
 pub mod store;
 pub mod summon;
+pub mod tools;
 pub mod updater;
 
 use chat::attachments::PendingAttachments;
