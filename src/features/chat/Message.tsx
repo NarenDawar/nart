@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { AttachmentRef, MessageId, PictureSize } from "../../ipc/bindings";
+import type { AttachmentRef, MessageId, PictureSize, ToolUse } from "../../ipc/bindings";
 import { Icon } from "../../icons";
 import { BranchSwitcher } from "./BranchSwitcher";
 import { CopyButton, Markdown } from "./markdown";
@@ -166,6 +166,29 @@ function UserMessage({ item, busy, readOnly = false, onEdit, onSwitch, onRemembe
   );
 }
 
+function ToolLine({ use }: { use: ToolUse }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li className="tools__item">
+      <button
+        type="button"
+        className="thought__toggle"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen((v) => !v);
+        }}
+      >
+        <Icon.ChevronRight size={14} className="thought__chevron" />
+        <span>
+          {use.label}
+          {!use.ok ? " — didn't work" : ""}
+        </span>
+      </button>
+      {open && <pre className="tools__output">{use.output}</pre>}
+    </li>
+  );
+}
+
 function AssistantMessage({
   item,
   busy,
@@ -176,6 +199,7 @@ function AssistantMessage({
 }: MessageProps) {
   const { message, siblings, errorText, lengthLimited } = item;
   const [open, setOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const streaming = message.status === "streaming";
   const failed = message.status === "interrupted" || message.status === "error";
   const empty = message.content.trim() === "";
@@ -209,6 +233,32 @@ function AssistantMessage({
             <div className="thought__text">
               <Markdown text={reasoning} />
             </div>
+          )}
+        </div>
+      )}
+      {message.toolUses.length > 0 && (
+        <div className="tools">
+          <button
+            type="button"
+            className="thought__toggle"
+            aria-expanded={toolsOpen}
+            onClick={() => {
+              setToolsOpen((v) => !v);
+            }}
+          >
+            <Icon.ChevronRight size={14} className="thought__chevron" />
+            <span>
+              {message.toolUses.length === 1
+                ? "Used a tool"
+                : `Used ${String(message.toolUses.length)} tools`}
+            </span>
+          </button>
+          {toolsOpen && (
+            <ul className="tools__list">
+              {message.toolUses.map((u, i) => (
+                <ToolLine key={i} use={u} />
+              ))}
+            </ul>
           )}
         </div>
       )}

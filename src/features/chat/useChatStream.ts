@@ -21,6 +21,7 @@ import {
   type SourceRef,
   type SwitchMarker,
   type Thread,
+  type ToolUse,
 } from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 
@@ -42,6 +43,8 @@ interface LiveReply {
   warning: string | null;
   /** The engine stopped the reply at its length limit. */
   lengthLimited: boolean;
+  /** Tools used so far, in order. */
+  tools: ToolUse[];
 }
 
 type StreamListener = (ev: ChatStream) => void;
@@ -103,6 +106,7 @@ export class StreamStore {
       error: null,
       warning: null,
       lengthLimited: false,
+      tools: [],
     };
     switch (ev.kind) {
       case "token":
@@ -126,6 +130,13 @@ export class StreamStore {
         break;
       case "warning":
         l.warning = ev.text;
+        break;
+      case "tool":
+        try {
+          l.tools.push(JSON.parse(ev.text ?? "") as ToolUse);
+        } catch {
+          // A bad payload is ignored.
+        }
         break;
     }
     this.live.set(id, l);
@@ -476,6 +487,7 @@ export function useChatStream(
           case "token":
           case "thinking":
           case "condensed":
+          case "tool":
             break;
         }
       }),
@@ -694,8 +706,9 @@ export function useChatStream(
             l.thoughtStart !== null && l.thoughtEnd !== null
               ? l.thoughtEnd - l.thoughtStart
               : message.thoughtMs;
+          const toolUses = l.tools.length > message.toolUses.length ? l.tools : message.toolUses;
           return {
-            message: { ...message, content, status: "streaming", reasoning, thoughtMs },
+            message: { ...message, content, status: "streaming", reasoning, thoughtMs, toolUses },
             siblings,
             attachments,
             sources,

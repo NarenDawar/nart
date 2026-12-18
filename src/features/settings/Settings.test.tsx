@@ -213,3 +213,12 @@ test("privacy explains what encryption protects against and what it does not", a
   expect(screen.getByText(/unlocked Windows account/i)).toBeInTheDocument();
   expect(screen.getByText(/malware running as you/i)).toBeInTheDocument();
 });
+
+test("the tools switch saves turning tools off", async () => {
+  const user = userEvent.setup();
+  render(<Settings onDeleted={() => undefined} />);
+  const sw = await screen.findByRole("switch", { name: "Let the model use tools" });
+  expect(sw).toBeChecked();
+  await user.click(sw);
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, toolsEnabled: false });
+});
