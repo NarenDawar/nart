@@ -6,6 +6,8 @@ use url::Url;
 
 pub const SEARCH_FAILED: &str =
     "Web search isn't working right now. DuckDuckGo didn't answer normally.";
+pub const SEARX_NO_JSON: &str = "Your SearXNG server doesn't allow JSON results. Add json to search.formats in its settings.yml.";
+pub const SEARX_UNREADABLE: &str = "Your SearXNG server sent an answer Nart could not read.";
 pub const NOT_LISTED: &str = "Only pages from the search results or your messages can be opened.";
 pub const NOT_A_PAGE: &str = "Only web pages can be read.";
 pub const MAX_HITS: usize = 5;
@@ -20,6 +22,28 @@ pub struct SearchHit {
     pub title: String,
     pub url: String,
     pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Provider {
+    DuckDuckGo,
+    SearXng(Url),
+}
+
+impl Provider {
+    /// "DuckDuckGo", or the server's host and port (when not the default), e.g. "localhost:8888".
+    pub fn name(&self) -> String {
+        match self {
+            Provider::DuckDuckGo => "DuckDuckGo".to_string(),
+            Provider::SearXng(base) => {
+                let host = base.host_str().unwrap_or("");
+                match base.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_string(),
+                }
+            }
+        }
+    }
 }
 
 fn clip_chars(s: &str, max: usize) -> String {
@@ -259,26 +283,87 @@ pub fn definitions() -> Value {
     ])
 }
 
-pub async fn search(door: &NetDoor, query: &str) -> Result<Vec<SearchHit>, String> {
+pub fn parse_searxng(json: &str) -> Result<Vec<SearchHit>, String> {
+    let value: Value = serde_json::from_str(json).map_err(|_| SEARX_UNREADABLE.to_string())?;
+    let items = value
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(|| SEARX_UNREADABLE.to_string())?;
+    let mut hits = Vec::new();
+    for item in items {
+        if hits.len() >= MAX_HITS {
+            break;
+        }
+        let Some(url) = item
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(normalize_url)
+        else {
+            continue;
+        };
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let snippet = item.get("content").and_then(Value::as_str).unwrap_or("");
+        let snippet = clip_chars(&collapse_ws(snippet), SNIPPET_CHARS);
+        hits.push(SearchHit {
+            title,
+            url,
+            snippet,
+        });
+    }
+    Ok(hits)
+}
+
+pub async fn search(
+    door: &NetDoor,
+    provider: &Provider,
+    query: &str,
+) -> Result<Vec<SearchHit>, String> {
     let query = query.trim();
     if query.is_empty() {
         return Err("Give something to search for.".to_string());
     }
     let query = clip_chars(query, QUERY_CHARS);
-    let mut url =
-        Url::parse("https://html.duckduckgo.com/html/").map_err(|_| SEARCH_FAILED.to_string())?;
-    url.query_pairs_mut().append_pair("q", &query);
-    match door
-        .get_limited(&url, Purpose::WebSearch, SEARCH_MAX_BYTES)
-        .await
-    {
-        Ok((200, body)) => {
-            let html = String::from_utf8_lossy(&body);
-            parse_results(&html)
+    match provider {
+        Provider::DuckDuckGo => {
+            let mut url = Url::parse("https://html.duckduckgo.com/html/")
+                .map_err(|_| SEARCH_FAILED.to_string())?;
+            url.query_pairs_mut().append_pair("q", &query);
+            match door
+                .get_limited(&url, Purpose::WebSearch, SEARCH_MAX_BYTES)
+                .await
+            {
+                Ok((200, body)) => {
+                    let html = String::from_utf8_lossy(&body);
+                    parse_results(&html)
+                }
+                Ok(_) => Err(SEARCH_FAILED.to_string()),
+                Err(AppError::Network(m)) => Err(m),
+                Err(_) => Err(SEARCH_FAILED.to_string()),
+            }
         }
-        Ok(_) => Err(SEARCH_FAILED.to_string()),
-        Err(AppError::Network(m)) => Err(m),
-        Err(_) => Err(SEARCH_FAILED.to_string()),
+        Provider::SearXng(base) => {
+            let unreachable = || format!("Could not reach your SearXNG server at {base}.");
+            let mut url = base.join("search").map_err(|_| unreachable())?;
+            url.query_pairs_mut()
+                .append_pair("q", &query)
+                .append_pair("format", "json");
+            match door
+                .get_limited(&url, Purpose::WebSearch, SEARCH_MAX_BYTES)
+                .await
+            {
+                Ok((200, body)) => parse_searxng(&String::from_utf8_lossy(&body)),
+                Ok((403, _)) => Err(SEARX_NO_JSON.to_string()),
+                Ok((status, _)) => {
+                    Err(format!("Your SearXNG server answered with error {status}."))
+                }
+                Err(_) => Err(unreachable()),
+            }
+        }
     }
 }
 
@@ -331,6 +416,7 @@ pub struct WebContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use httpmock::prelude::*;
 
     const RESULTS: &str = include_str!("../../tests/fixtures/web/ddg_results.html");
     const NO_RESULTS: &str = include_str!("../../tests/fixtures/web/ddg_no_results.html");
@@ -431,6 +517,107 @@ mod tests {
         assert_eq!(normalize_url("ftp://a.com"), None);
         assert_eq!(normalize_url("not a url"), None);
         assert_eq!(normalize_url("javascript:alert(1)"), None);
+    }
+
+    #[test]
+    fn searxng_json_is_parsed() {
+        let long = "word ".repeat(60);
+        let json = format!(
+            r#"{{
+              "results": [
+                {{"url": "javascript:x", "title": "bad", "content": "nope"}},
+                {{"url": "https://a.example/1", "title": "  One  ", "content": "  a   b  "}},
+                {{"url": "https://a.example/2", "title": "Two", "content": "{long}"}},
+                {{"url": "https://a.example/3"}},
+                {{"url": "https://a.example/4", "title": "Four", "content": "four"}},
+                {{"url": "https://a.example/5", "title": "Five", "content": "five"}}
+              ]
+            }}"#
+        );
+        let hits = parse_searxng(&json).unwrap();
+        assert_eq!(hits.len(), MAX_HITS);
+        assert!(hits.iter().all(|h| !h.url.contains("javascript")));
+        assert_eq!(hits[0].title, "One");
+        assert_eq!(hits[0].snippet, "a b");
+        assert_eq!(hits[1].title, "Two");
+        assert_eq!(hits[1].snippet.chars().count(), SNIPPET_CHARS);
+        assert_eq!(hits[2].title, "");
+        assert_eq!(hits[2].snippet, "");
+        assert_eq!(hits[4].title, "Five");
+    }
+
+    #[test]
+    fn searxng_empty_results_are_ok() {
+        assert_eq!(parse_searxng(r#"{"results": []}"#), Ok(vec![]));
+    }
+
+    #[test]
+    fn searxng_garbage_is_unreadable() {
+        assert_eq!(parse_searxng("<html>"), Err(SEARX_UNREADABLE.to_string()));
+        assert_eq!(parse_searxng("{}"), Err(SEARX_UNREADABLE.to_string()));
+    }
+
+    #[test]
+    fn provider_names() {
+        assert_eq!(Provider::DuckDuckGo.name(), "DuckDuckGo");
+        assert_eq!(
+            Provider::SearXng(Url::parse("http://localhost:8888/").unwrap()).name(),
+            "localhost:8888"
+        );
+        assert_eq!(
+            Provider::SearXng(Url::parse("https://s.example/searx/").unwrap()).name(),
+            "s.example"
+        );
+    }
+
+    #[tokio::test]
+    async fn searxng_search_uses_json_and_maps_403() {
+        let (_d, _s, door) = crate::net::tests::door();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/search")
+                    .query_param("q", "tide pools")
+                    .query_param("format", "json");
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .json_body(serde_json::json!({
+                        "results": [
+                            {"url": "https://a.example/tide", "title": "Tides", "content": "about pools"}
+                        ]
+                    }));
+            })
+            .await;
+        let base = Url::parse(&server.url("/")).unwrap();
+        let hits = search(&door, &Provider::SearXng(base), "  tide pools  ")
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://a.example/tide");
+        assert_eq!(hits[0].title, "Tides");
+
+        let forbidden = MockServer::start_async().await;
+        forbidden
+            .mock_async(|when, then| {
+                when.method(GET).path("/search");
+                then.status(403);
+            })
+            .await;
+        let base = Url::parse(&forbidden.url("/")).unwrap();
+        let err = search(&door, &Provider::SearXng(base), "tide pools")
+            .await
+            .unwrap_err();
+        assert_eq!(err, SEARX_NO_JSON);
+
+        let base = Url::parse("http://127.0.0.1:9/").unwrap();
+        let err = search(&door, &Provider::SearXng(base), "tide pools")
+            .await
+            .unwrap_err();
+        assert!(
+            err.starts_with("Could not reach your SearXNG server at"),
+            "{err}"
+        );
     }
 
     #[test]

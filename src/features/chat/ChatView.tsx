@@ -148,6 +148,7 @@ export function ChatView({
   const [think, setThink] = useState(false);
   const [web, setWeb] = useState(false);
   const [canUseWeb, setCanUseWeb] = useState(false);
+  const [webProvider, setWebProvider] = useState("DuckDuckGo");
   const [switchError, setSwitchError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -294,8 +295,11 @@ export function ChatView({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset before asking which model this page uses
     setCanUseWeb(false);
     commands.webAvailable(conversationId ?? null).then(
-      (ok) => {
-        if (!cancelled) setCanUseWeb(ok);
+      (result) => {
+        if (!cancelled) {
+          setCanUseWeb(result.available);
+          setWebProvider(result.provider);
+        }
       },
       () => {
         // On error Web stays off.
@@ -574,6 +578,7 @@ export function ChatView({
           web={web}
           onWebChange={setWeb}
           canUseWeb={canUseWeb}
+          webProvider={webProvider}
         />
       </div>
     </div>

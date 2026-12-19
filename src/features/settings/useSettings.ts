@@ -12,6 +12,7 @@ const NONE: SettingsPatch = {
   showAdvanced: null,
   toolsEnabled: null,
   contextOverride: null,
+  searxngUrl: null,
 };
 
 /**

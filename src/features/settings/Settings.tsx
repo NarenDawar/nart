@@ -171,6 +171,86 @@ function ContextSize({
   );
 }
 
+function SearxngField({
+  value,
+  onSave,
+}: {
+  value: string | null;
+  /** An empty address goes back to DuckDuckGo. Resolves to null when saved, else the reason. */
+  onSave: (url: string) => Promise<string | null>;
+}) {
+  const inputId = useId();
+  const helpId = useId();
+  const [text, setText] = useState(value ?? "");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  const save = async () => {
+    setProblem(null);
+    setSaved(false);
+    const failed = await onSave(text.trim());
+    setProblem(failed);
+    setSaved(failed === null);
+  };
+
+  const clearAddress = async () => {
+    setProblem(null);
+    setSaved(false);
+    const failed = await onSave("");
+    setProblem(failed);
+    if (failed === null) {
+      setText("");
+      setSaved(true);
+    }
+  };
+
+  return (
+    <div className="advanced-field">
+      <label className="setting__label" htmlFor={inputId}>
+        Your own SearXNG server
+      </label>
+      <p className="setting__help" id={helpId}>
+        Web searches go to DuckDuckGo unless you add your own SearXNG server here. Your server must
+        allow JSON results. When an address is saved, searches only ever go to it.
+      </p>
+      <div className="advanced-field__row">
+        <input
+          id={inputId}
+          className="fresh__input advanced-field__input"
+          type="url"
+          placeholder="http://localhost:8888"
+          aria-describedby={helpId}
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setSaved(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void save();
+          }}
+        />
+        <button type="button" className="secondary-button" onClick={() => void save()}>
+          Save address
+        </button>
+        <button
+          type="button"
+          className="quiet-button"
+          disabled={value === null && text === ""}
+          onClick={() => void clearAddress()}
+        >
+          Use DuckDuckGo
+        </button>
+      </div>
+      {problem !== null && (
+        <p className="settings-problem" role="alert">
+          {problem}
+        </p>
+      )}
+      {saved && <p className="settings-note">Saved.</p>}
+    </div>
+  );
+}
+
 /** The Settings page: appearance, models, presets, privacy, your data, advanced, updates. */
 export function Settings({
   onDeleted,
@@ -297,6 +377,10 @@ export function Settings({
             help="A calculator, the date and time, and on project pages your folder's files. Everything runs on this computer."
             checked={settings.toolsEnabled}
             onChange={(toolsEnabled) => void update({ toolsEnabled })}
+          />
+          <SearxngField
+            value={settings.searxngUrl}
+            onSave={(searxngUrl) => update({ searxngUrl }, true)}
           />
         </section>
 

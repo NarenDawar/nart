@@ -2,7 +2,7 @@
 //! context size. Each is one row in the settings table.
 //!
 //! Settings keys: `theme`, `text_size`, `reading_width`, `show_advanced`,
-//! `tools_enabled`,
+//! `tools_enabled`, `web_search_searxng` (the person's own SearXNG server),
 //! `context_override` (a token count), `summon_shortcut` (the summon shortcut,
 //! owned by `crate::summon`), and `update_checks` (owned by `first_run`, shared
 //! here). A stored value that can no longer be read is treated as unset, so a
@@ -23,6 +23,7 @@ pub const TEXT_SIZE: &str = "text_size";
 pub const READING_WIDTH: &str = "reading_width";
 pub const SHOW_ADVANCED: &str = "show_advanced";
 pub const TOOLS_ENABLED: &str = "tools_enabled";
+pub const WEB_SEARCH_SEARXNG: &str = "web_search_searxng";
 pub const CONTEXT_OVERRIDE: &str = "context_override";
 /// Not a user setting: a launch found no usable graphics chip, so later
 /// launches use the processor's small prompt batches. Set once, never shown.
@@ -67,10 +68,13 @@ pub struct SettingsView {
     pub tools_enabled: bool,
     /// The context size asked for in Settings, or null for automatic.
     pub context_override: Option<u32>,
+    /// The person's own SearXNG server, or null for DuckDuckGo.
+    pub searxng_url: Option<String>,
 }
 
 /// What to change. A null field is left as it is.
 /// `context_override`: 0 goes back to automatic; otherwise the size in tokens.
+/// `searxng_url`: an empty address goes back to DuckDuckGo.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
@@ -81,12 +85,47 @@ pub struct SettingsPatch {
     pub show_advanced: Option<bool>,
     pub tools_enabled: Option<bool>,
     pub context_override: Option<u32>,
+    pub searxng_url: Option<String>,
 }
 
 pub fn msg_bad_context() -> String {
     format!(
         "Context size must be between {MIN_CONTEXT_OVERRIDE} and {MAX_CONTEXT_OVERRIDE} tokens. Enter a number in that range, or choose automatic."
     )
+}
+
+pub fn msg_bad_searxng() -> String {
+    "Enter your SearXNG server's address, for example http://localhost:8888.".into()
+}
+
+/// The saved SearXNG base address, if the person set one.
+pub fn searxng_url(store: &Store) -> Option<url::Url> {
+    let raw = settings::get::<String>(store, WEB_SEARCH_SEARXNG)
+        .ok()
+        .flatten()?;
+    parse_searxng(&raw).ok().flatten()
+}
+
+/// `Ok(None)` for empty input; else the cleaned address or `Err(msg_bad_searxng())`.
+pub fn parse_searxng(input: &str) -> std::result::Result<Option<url::Url>, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Ok(None);
+    }
+    let mut url = url::Url::parse(input).map_err(|_| msg_bad_searxng())?;
+    let host_ok = url.host_str().is_some_and(|host| !host.is_empty());
+    if !matches!(url.scheme(), "http" | "https")
+        || !host_ok
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(msg_bad_searxng());
+    }
+    if !url.path().ends_with('/') {
+        let path = format!("{}/", url.path());
+        url.set_path(&path);
+    }
+    Ok(Some(url))
 }
 
 /// Whether the model may use tools. On by default.
@@ -172,6 +211,7 @@ pub fn get_view(store: &Store) -> Result<SettingsView> {
         show_advanced: read(store, SHOW_ADVANCED),
         tools_enabled: tools_enabled(store),
         context_override: context_override(store),
+        searxng_url: searxng_url(store).map(|u| u.to_string()),
     })
 }
 
@@ -183,6 +223,10 @@ pub fn apply_patch(store: &Store, patch: &SettingsPatch) -> Result<SettingsView>
     {
         return Err(AppError::Invalid(msg_bad_context()));
     }
+    let searxng = match &patch.searxng_url {
+        Some(input) => Some(parse_searxng(input).map_err(AppError::Invalid)?),
+        None => None,
+    };
     if let Some(v) = patch.theme {
         settings::set(store, THEME, &v)?;
     }
@@ -208,6 +252,15 @@ pub fn apply_patch(store: &Store, patch: &SettingsPatch) -> Result<SettingsView>
                 .execute("DELETE FROM settings WHERE key = ?1", [CONTEXT_OVERRIDE])?;
         }
         Some(n) => settings::set(store, CONTEXT_OVERRIDE, &n)?,
+        None => {}
+    }
+    match searxng {
+        Some(Some(url)) => settings::set(store, WEB_SEARCH_SEARXNG, &url.to_string())?,
+        Some(None) => {
+            store
+                .conn()
+                .execute("DELETE FROM settings WHERE key = ?1", [WEB_SEARCH_SEARXNG])?;
+        }
         None => {}
     }
     get_view(store)
@@ -314,6 +367,7 @@ mod tests {
                 show_advanced: false,
                 tools_enabled: true,
                 context_override: None,
+                searxng_url: None,
             }
         );
     }
@@ -418,6 +472,78 @@ mod tests {
         let v = get_view(&s).unwrap();
         assert_eq!(v.theme, ThemeChoice::System);
         assert_eq!(v.context_override, None);
+    }
+
+    #[test]
+    fn searxng_address_is_cleaned_and_saved() {
+        let (_d, _k, s) = fresh();
+        let v = apply_patch(
+            &s,
+            &SettingsPatch {
+                searxng_url: Some("http://localhost:8888".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(v.searxng_url.as_deref(), Some("http://localhost:8888/"));
+        assert_eq!(
+            searxng_url(&s).map(|u| u.to_string()),
+            Some("http://localhost:8888/".into())
+        );
+        let v = apply_patch(
+            &s,
+            &SettingsPatch {
+                searxng_url: Some("https://s.example/searx".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(v.searxng_url.as_deref(), Some("https://s.example/searx/"));
+    }
+
+    #[test]
+    fn bad_searxng_addresses_are_refused_and_nothing_saves() {
+        let (_d, _k, s) = fresh();
+        for bad in ["ftp://x", "localhost:8888", "http://x/?a=1", "http://x/#f"] {
+            let r = apply_patch(
+                &s,
+                &SettingsPatch {
+                    searxng_url: Some(bad.into()),
+                    tools_enabled: Some(false),
+                    ..Default::default()
+                },
+            );
+            let e = r.unwrap_err();
+            let refused = matches!(&e, AppError::Invalid(m) if m == &msg_bad_searxng());
+            assert!(refused, "{bad}: {e:?}");
+            assert!(tools_enabled(&s), "{bad}");
+            assert_eq!(get_view(&s).unwrap().searxng_url, None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn empty_searxng_clears_it() {
+        let (_d, _k, s) = fresh();
+        apply_patch(
+            &s,
+            &SettingsPatch {
+                searxng_url: Some("http://localhost:8888".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(searxng_url(&s).is_some());
+        let v = apply_patch(
+            &s,
+            &SettingsPatch {
+                searxng_url: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(v.searxng_url, None);
+        assert!(searxng_url(&s).is_none());
+        assert_eq!(get_view(&s).unwrap().searxng_url, None);
     }
 
     #[test]

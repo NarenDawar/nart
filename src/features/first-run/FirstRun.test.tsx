@@ -38,6 +38,7 @@ vi.mock("../../ipc/bindings", () => ({
     listConversations: vi.fn(),
     getThread: vi.fn(),
     pageRoom: vi.fn(),
+    webAvailable: vi.fn(),
     getSettings: vi.fn(),
     availableUpdate: vi.fn(),
   },
@@ -145,6 +146,10 @@ beforeEach(() => {
   vi.mocked(commands.listConversations).mockResolvedValue([]);
   vi.mocked(commands.discardPartialDownload).mockResolvedValue(null);
   vi.mocked(commands.pageRoom).mockResolvedValue({ room: 3000, limit: 3000 });
+  vi.mocked(commands.webAvailable).mockResolvedValue({
+    available: false,
+    provider: "DuckDuckGo",
+  });
   vi.mocked(commands.getSettings).mockResolvedValue({
     theme: "system",
     textSize: "medium",
@@ -153,6 +158,7 @@ beforeEach(() => {
     showAdvanced: false,
     toolsEnabled: true,
     contextOverride: null,
+    searxngUrl: null,
   });
   vi.mocked(commands.availableUpdate).mockResolvedValue(null);
 });

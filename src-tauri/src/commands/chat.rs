@@ -115,20 +115,36 @@ pub async fn send_message(
     Ok(result)
 }
 
+/// What the page's model can do with the web tools, and where web searches go.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebAvailability {
+    pub available: bool,
+    pub provider: String,
+}
+
 /// Whether the model that answers this page (or a new page) can use the web tools.
 #[tauri::command]
 #[specta::specta]
 pub async fn web_available(
     state: State<'_, AppState>,
     conversation_id: Option<ConversationId>,
-) -> Result<bool, AppError> {
+) -> Result<WebAvailability, AppError> {
     let store = state.store()?;
     // Unslotted: asking must never mark the page as writing a reply.
     let engine = state
         .router
         .engine_for_unslotted(&store, conversation_id)
         .await?;
-    Ok(engine.uses_tools().await)
+    let available = engine.uses_tools().await;
+    let provider = match crate::commands::settings::searxng_url(&store) {
+        Some(url) => crate::tools::web::Provider::SearXng(url),
+        None => crate::tools::web::Provider::DuckDuckGo,
+    };
+    Ok(WebAvailability {
+        available,
+        provider: provider.name(),
+    })
 }
 
 /// Write a new reply next to `assistant_message_id` (a new sibling).

@@ -216,7 +216,9 @@ beforeEach(() => {
   summonBus.handler = null;
   vi.mocked(commands.getPageModel).mockReset().mockResolvedValue(pageModel("Qwen3.5 4B", null));
   vi.mocked(commands.setPageModel).mockReset();
-  vi.mocked(commands.webAvailable).mockReset().mockResolvedValue(false);
+  vi.mocked(commands.webAvailable)
+    .mockReset()
+    .mockResolvedValue({ available: false, provider: "DuckDuckGo" });
   vi.mocked(commands.libraryView).mockReset().mockResolvedValue(structuredClone(LIBRARY));
   vi.mocked(commands.listPresets)
     .mockReset()
@@ -844,7 +846,10 @@ test("a page whose model cannot think shows no Think button", async () => {
 
 test("sends web once then clears it", async () => {
   const user = userEvent.setup();
-  vi.mocked(commands.webAvailable).mockResolvedValue(true);
+  vi.mocked(commands.webAvailable).mockResolvedValue({
+    available: true,
+    provider: "DuckDuckGo",
+  });
   vi.mocked(commands.getThread).mockResolvedValue(
     thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
   );
@@ -876,7 +881,10 @@ test("sends web once then clears it", async () => {
 });
 
 test("a page whose model cannot use tools shows no Web button", async () => {
-  vi.mocked(commands.webAvailable).mockResolvedValue(false);
+  vi.mocked(commands.webAvailable).mockResolvedValue({
+    available: false,
+    provider: "DuckDuckGo",
+  });
   vi.mocked(commands.getThread).mockResolvedValue(
     thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
   );

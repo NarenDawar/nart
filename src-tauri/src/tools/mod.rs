@@ -233,7 +233,11 @@ pub async fn run(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolUse {
                 );
             }
             let label = format!("Searched the web for \"{}\"", cut_label(query));
-            match web::search(&web.door, query).await {
+            let provider = match crate::commands::settings::searxng_url(ctx.store) {
+                Some(url) => web::Provider::SearXng(url),
+                None => web::Provider::DuckDuckGo,
+            };
+            match web::search(&web.door, &provider, query).await {
                 Ok(hits) => {
                     let mut allowed = web
                         .allowed
