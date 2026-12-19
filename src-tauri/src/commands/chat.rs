@@ -13,7 +13,6 @@ use crate::AppState;
 use crate::chat::attachments::{self, AttachmentInfo, PageRoom};
 use crate::chat::images;
 use crate::chat::service::{self, ChatStream, PreparedReply, SendResult, Thread};
-use crate::engine::EngineSource;
 use crate::error::AppError;
 use crate::store::Store;
 use crate::store::conversations::{self as saved, ConversationId, MessageId};
@@ -124,8 +123,11 @@ pub async fn web_available(
     conversation_id: Option<ConversationId>,
 ) -> Result<bool, AppError> {
     let store = state.store()?;
-    let engines = state.page_engines(store.clone());
-    let engine = engines.engine_for(conversation_id).await?;
+    // Unslotted: asking must never mark the page as writing a reply.
+    let engine = state
+        .router
+        .engine_for_unslotted(&store, conversation_id)
+        .await?;
     Ok(engine.uses_tools().await)
 }
 

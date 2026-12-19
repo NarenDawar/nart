@@ -6,11 +6,13 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 const MAX_NAME_CHARS: usize = 64;
-const BUILTIN_NAMES: [&str; 4] = [
+const BUILTIN_NAMES: [&str; 6] = [
     "calculate",
     "current_time",
     "list_folder_files",
     "read_folder_file",
+    "web_search",
+    "read_web_page",
 ];
 
 /// Where a connection tool came from.
