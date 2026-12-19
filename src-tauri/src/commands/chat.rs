@@ -73,6 +73,7 @@ pub async fn send_message(
     text: String,
     attachment_ids: Vec<i64>,
     think: bool,
+    web: bool,
     project_id: Option<ProjectId>,
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
@@ -98,6 +99,7 @@ pub async fn send_message(
                 text,
                 &files,
                 think,
+                web,
                 project_id,
                 sources,
             )
@@ -106,10 +108,27 @@ pub async fn send_message(
     })
     .await?;
     let mut p = p;
+    p.attach_door(state.door()?);
     p.add_connections(&store, &state.connections);
     let result = p.result;
     spawn_reply(app, store, p);
     Ok(result)
+}
+
+/// Whether the model that answers this page (or a new page) can use the web tools.
+#[tauri::command]
+#[specta::specta]
+pub async fn web_available(
+    state: State<'_, AppState>,
+    conversation_id: Option<ConversationId>,
+) -> Result<bool, AppError> {
+    let store = state.store()?;
+    // Unslotted: asking must never mark the page as writing a reply.
+    let engine = state
+        .router
+        .engine_for_unslotted(&store, conversation_id)
+        .await?;
+    Ok(engine.uses_tools().await)
 }
 
 /// Write a new reply next to `assistant_message_id` (a new sibling).
@@ -129,6 +148,7 @@ pub async fn regenerate(
         assistant_message_id,
     )
     .await?;
+    p.attach_door(state.door()?);
     p.add_connections(&store, &state.connections);
     let result = p.result;
     spawn_reply(app, store, p);
@@ -191,6 +211,7 @@ pub async fn edit_message(
             .await?
         }
     };
+    p.attach_door(state.door()?);
     p.add_connections(&store, &state.connections);
     let result = p.result;
     spawn_reply(app, store, p);
@@ -413,6 +434,7 @@ mod tests {
                 text,
                 &[],
                 false,
+                false,
                 None,
                 Vec::new(),
             )
@@ -437,6 +459,7 @@ mod tests {
                 text,
                 &[],
                 true,
+                false,
                 None,
                 Vec::new(),
             )
@@ -562,6 +585,7 @@ mod tests {
             None,
             "go",
             &[],
+            false,
             false,
             None,
             Vec::new(),
@@ -841,6 +865,7 @@ mod tests {
                 "go on please",
                 &[],
                 false,
+                false,
                 None,
                 Vec::new(),
             )
@@ -1044,6 +1069,7 @@ mod tests {
             "next",
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -1058,6 +1084,7 @@ mod tests {
             Some(first.assistant_message_id),
             "again",
             &[],
+            false,
             false,
             None,
             Vec::new(),
@@ -1088,6 +1115,7 @@ mod tests {
             None,
             "go",
             &[],
+            false,
             false,
             None,
             Vec::new(),
@@ -1235,6 +1263,7 @@ mod tests {
                 parent,
                 text,
                 files,
+                false,
                 false,
                 None,
                 Vec::new(),
@@ -1675,6 +1704,7 @@ mod tests {
             "more",
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -1872,6 +1902,7 @@ mod tests {
             "go",
             &[],
             true,
+            false,
             None,
             Vec::new(),
         )

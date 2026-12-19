@@ -294,6 +294,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             chat::send_message,
+            chat::web_available,
             chat::regenerate,
             chat::edit_message,
             chat::stop_generation,

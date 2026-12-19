@@ -725,6 +725,7 @@ mod tests {
             "tell me",
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -995,6 +996,7 @@ mod tests {
                 "hello",
                 &[],
                 false,
+                false,
                 None,
                 Vec::new(),
             )
@@ -1015,6 +1017,7 @@ mod tests {
             None,
             "hello",
             &[],
+            false,
             false,
             None,
             Vec::new(),
@@ -1040,6 +1043,7 @@ mod tests {
             "one",
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -1061,6 +1065,7 @@ mod tests {
             None,
             "two",
             &[],
+            false,
             false,
             None,
             Vec::new(),

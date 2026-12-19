@@ -633,6 +633,7 @@ export function useChatStream(
           text,
           files.map((f) => f.id),
           think,
+          false,
           c === null ? (projectRef.current ?? null) : null,
         ),
       );

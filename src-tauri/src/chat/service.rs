@@ -25,6 +25,7 @@ use crate::engine::{
 };
 use crate::error::{AppError, Result};
 use crate::mcp;
+use crate::net::NetDoor;
 use crate::store::Store;
 use crate::store::about;
 use crate::store::conversations::{
@@ -36,7 +37,7 @@ use crate::store::projects::{self, ProjectId};
 use crate::tools::{self, ToolContext, ToolUse};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -76,6 +77,11 @@ pub const MSG_TOOLS_FULL: &str = "This page ran out of memory while using tools.
 pub const MSG_CONNECTIONS_TOO_BIG: &str = "Your connections' tools are too big for this model's memory. Turn some off in Settings → Connections.";
 /// A connection tool's output is cut to this many characters, like built-in tools.
 const MAX_CONNECTION_OUTPUT_CHARS: usize = 12_000;
+pub const WEB_SYSTEM_LINE: &str =
+    "The person turned on web search for this message: search before answering.";
+pub const MSG_NO_WEB: &str = "This model can't search the web.";
+pub const MAX_WEB_CALLS_PER_ROUND: usize = 3;
+pub const MSG_TOO_MANY_WEB: &str = "Too many web requests at once; use the results you have.";
 
 /// Ids of the messages a send created (or, for `regenerate`, reused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
@@ -453,6 +459,10 @@ struct ToolPlan {
     preset_max: Option<u32>,
     /// The connection tools offered this reply, when any fit and were added.
     connections: Option<(Arc<mcp::Manager>, HashMap<String, mcp::tools::ConnTool>)>,
+    /// Whether the usual tools are included.
+    normal: bool,
+    /// The seeded allow-list of URLs on a Web reply.
+    web: Option<HashSet<String>>,
 }
 
 /// A reply that is saved as `Streaming` and ready to be written by `run_reply`.
@@ -469,12 +479,19 @@ pub struct PreparedReply {
     prompt_tokens: u32,
     /// Present when tools are on for this reply.
     tools: Option<ToolPlan>,
+    /// The network door for Web replies; set by the command after preparing.
+    door: Option<Arc<NetDoor>>,
 }
 
 impl PreparedReply {
     /// The longest reply the request allows (`reply_max_tokens`).
     pub fn max_tokens(&self) -> u32 {
         self.request.max_tokens
+    }
+
+    /// Gives the reply the network door its web tools use.
+    pub fn attach_door(&mut self, door: Arc<NetDoor>) {
+        self.door = Some(door);
     }
 
     /// Adds the ready connections' tool definitions to the request, keeping
@@ -489,7 +506,7 @@ impl PreparedReply {
         let Some(plan) = self.tools.as_mut() else {
             return;
         };
-        if defs.definitions.is_empty() {
+        if !plan.normal || defs.definitions.is_empty() {
             return;
         }
         let ctx = self.engine.context_size();
@@ -584,6 +601,41 @@ fn existing_path(store: &Store, base: Option<MessageId>) -> Result<Vec<Message>>
     }
 }
 
+fn scan_urls(text: &str, out: &mut HashSet<String>) {
+    let mut i = 0;
+    while let Some(rel) = text[i..].find("http") {
+        let start = i + rel;
+        let tail = &text[start..];
+        if !(tail.starts_with("http://") || tail.starts_with("https://")) {
+            i = start + 4;
+            continue;
+        }
+        let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+        let raw = tail[..end].trim_end_matches(|c: char| ".,;:!?)]}>'\"".contains(c));
+        if let Some(url) = tools::web::normalize_url(raw) {
+            out.insert(url);
+        }
+        i = start + end;
+    }
+}
+
+/// The URLs a Web reply may open: every URL in the branch's user messages,
+/// and every URL in earlier `web_search` outputs on the branch.
+pub(crate) fn allowed_urls(path: &[Message]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for m in path {
+        if m.role == Role::User {
+            scan_urls(&m.content, &mut out);
+        }
+        for u in &m.tool_uses {
+            if u.name == "web_search" {
+                scan_urls(&u.output, &mut out);
+            }
+        }
+    }
+    out
+}
+
 async fn measure_branch(
     store: &Store,
     engine: &dyn Engine,
@@ -645,6 +697,7 @@ enum Ask {
         text: String,
         attachments: Vec<NewAttachment>,
         think: bool,
+        web: bool,
         /// The folder excerpts found for this message, sent with it and saved.
         sources: Vec<Source>,
         /// The project a page created by this send goes in (ignored when
@@ -652,7 +705,11 @@ enum Ask {
         project: Option<ProjectId>,
     },
     /// Another reply to this existing user message.
-    Again { user: Message, think: bool },
+    Again {
+        user: Message,
+        think: bool,
+        web: bool,
+    },
 }
 
 /// Memory check, condensing, inserts and the reply request (see module docs).
@@ -662,15 +719,22 @@ async fn prepare(
     streams: &Arc<ActiveStreams>,
     ask: Ask,
 ) -> Result<PreparedReply> {
-    let (conversation, base, think, new_project) = match &ask {
+    let (conversation, base, think, web, new_project) = match &ask {
         Ask::New {
             conversation,
             parent,
             think,
+            web,
             project,
             ..
-        } => (*conversation, *parent, *think, *project),
-        Ask::Again { user, think } => (Some(user.conversation_id), Some(user.id), *think, None),
+        } => (*conversation, *parent, *think, *web, *project),
+        Ask::Again { user, think, web } => (
+            Some(user.conversation_id),
+            Some(user.id),
+            *think,
+            *web,
+            None,
+        ),
     };
     let project = match conversation {
         Some(_) => page_project(store, conversation),
@@ -693,6 +757,10 @@ async fn prepare(
         && !engine.sees_pictures()
     {
         return Err(AppError::Invalid(MSG_CANT_SEE.into()));
+    }
+    let engine_uses_tools = engine.uses_tools().await;
+    if web && !engine_uses_tools {
+        return Err(AppError::Invalid(MSG_NO_WEB.into()));
     }
 
     // The excerpts sent with this message: fitted for a new one, reused as
@@ -718,16 +786,34 @@ async fn prepare(
     // The page's preset gives its system prompt and sampling. A page not
     // created yet uses Balanced.
     let preset = presets::for_page(store, conversation)?;
-    let system = system_for(store, &preset, project);
+    let mut system = system_for(store, &preset, project);
+    if web {
+        system = if system.trim().is_empty() {
+            WEB_SYSTEM_LINE.to_string()
+        } else {
+            format!("{system}\n\n{WEB_SYSTEM_LINE}")
+        };
+    }
     // Tools are on when the setting is on and the model supports them. The
     // folder tools are only offered on a page whose project has an indexed folder.
     let folder_project = project
         .and_then(|id| projects::get(store, id).ok())
         .filter(|p| p.folder.is_some() && p.indexed_at.is_some())
         .map(|p| p.id);
-    let tools_on = settings::tools_enabled(store) && engine.uses_tools().await;
-    let tool_plan = if tools_on {
-        let definitions = tools::definitions(folder_project.is_some());
+    let normal = settings::tools_enabled(store) && engine_uses_tools;
+    let tools_on = normal || web;
+    let mut tool_plan = if tools_on {
+        let mut definitions = if normal {
+            tools::definitions(folder_project.is_some())
+        } else {
+            Value::Array(Vec::new())
+        };
+        if web
+            && let (Value::Array(list), Value::Array(extra)) =
+                (&mut definitions, tools::web::definitions())
+        {
+            list.extend(extra);
+        }
         let overhead = engine
             .count_tokens(&definitions.to_string())
             .await?
@@ -738,6 +824,8 @@ async fn prepare(
             folder_project,
             preset_max: preset.max_tokens,
             connections: None,
+            normal,
+            web: None,
         })
     } else {
         None
@@ -865,6 +953,9 @@ async fn prepare(
 
     let finish = async {
         let path = tree::path_to(store, user_id)?;
+        if web && let Some(plan) = tool_plan.as_mut() {
+            plan.web = Some(allowed_urls(&path));
+        }
         let conds = conversations::condensations_for(store, c)?;
         let files = attachments::files_for(store, &path)?;
         let messages = prompt::assemble(&path, &conds, &system, &files, Some((user_id, &sources)));
@@ -930,6 +1021,7 @@ async fn prepare(
             title_source,
             prompt_tokens,
             tools,
+            door: None,
         }),
         Err(e) => {
             // Never leave a reply slot "streaming" with nothing writing it.
@@ -960,6 +1052,7 @@ pub async fn send_message(
     text: &str,
     attachments: &[NewAttachment],
     think: bool,
+    web: bool,
     project: Option<ProjectId>,
     sources: Vec<Source>,
 ) -> Result<PreparedReply> {
@@ -1002,6 +1095,7 @@ pub async fn send_message(
             text: text.to_string(),
             attachments: attachments.to_vec(),
             think,
+            web,
             sources,
             project,
         },
@@ -1038,6 +1132,10 @@ pub async fn regenerate(
             "Only a reply to your message can be written again.".into(),
         ));
     }
+    let web = reply
+        .tool_uses
+        .iter()
+        .any(|u| u.name == "web_search" || u.name == "read_web_page");
     prepare(
         store,
         engines,
@@ -1045,6 +1143,7 @@ pub async fn regenerate(
         Ask::Again {
             user,
             think: reply.reasoning.is_some(),
+            web,
         },
     )
     .await
@@ -1096,6 +1195,7 @@ pub async fn edit_message(
             text: text.to_string(),
             attachments: files,
             think: false,
+            web: false,
             sources,
             project: None,
         },
@@ -1331,9 +1431,17 @@ pub async fn run_reply(
         guard,
         title_source,
         prompt_tokens,
-        tools: tool_plan,
+        tools: mut tool_plan,
+        door,
     } = prepared;
     let mut request = request;
+    let web_ctx = match (tool_plan.as_mut().and_then(|plan| plan.web.take()), door) {
+        (Some(allowed), Some(door)) => Some(tools::web::WebContext {
+            door,
+            allowed: Mutex::new(allowed),
+        }),
+        _ => None,
+    };
     let id = result.assistant_message_id;
     for (kind, text) in notices {
         emit(ChatStream::new(id, kind, Some(text)));
@@ -1372,11 +1480,23 @@ pub async fn run_reply(
             break 'rounds (done, failure, stream_error);
         };
         let mut round_results = Vec::new();
+        let mut web_calls = 0usize;
         for call in &round.calls {
             if cancel.is_cancelled() {
                 break 'rounds (None, None, stream_error);
             }
-            let used = if let Some((conns, names)) = &plan.connections
+            let is_web = matches!(call.name.as_str(), "web_search" | "read_web_page");
+            if is_web {
+                web_calls += 1;
+            }
+            let used = if is_web && web_calls > MAX_WEB_CALLS_PER_ROUND {
+                ToolUse {
+                    name: call.name.clone(),
+                    label: format!("Tried to use {}", call.name),
+                    output: MSG_TOO_MANY_WEB.into(),
+                    ok: false,
+                }
+            } else if let Some((conns, names)) = &plan.connections
                 && let Some(conn) = names.get(&call.name)
             {
                 let conns = Arc::clone(conns);
@@ -1404,7 +1524,7 @@ pub async fn run_reply(
                         store,
                         folder_project: plan.folder_project,
                         context_size: engine.context_size(),
-                        web: None,
+                        web: web_ctx.as_ref(),
                     },
                     call,
                 )
@@ -1739,6 +1859,7 @@ mod tests {
             "what?",
             &[],
             false,
+            false,
             None,
             sources.clone(),
         )
@@ -1811,6 +1932,7 @@ mod tests {
             "hi",
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -1830,6 +1952,7 @@ mod tests {
             Some(first.assistant_message_id),
             "I'm vegetarian, what should I cook?",
             &[],
+            false,
             false,
             None,
             Vec::new(),
@@ -1870,6 +1993,7 @@ mod tests {
             None,
             "hi",
             &[],
+            false,
             false,
             Some(p.id),
             Vec::new(),
@@ -1934,6 +2058,7 @@ mod tests {
             "6*7?",
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -1991,6 +2116,7 @@ mod tests {
             "hi",
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -2011,6 +2137,7 @@ mod tests {
             None,
             "hi",
             &[],
+            false,
             false,
             None,
             Vec::new(),
@@ -2039,6 +2166,7 @@ mod tests {
             None,
             "go",
             &[],
+            false,
             false,
             None,
             Vec::new(),
@@ -2076,6 +2204,7 @@ mod tests {
             "go",
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -2111,6 +2240,7 @@ Done."
             "6*7?",
             &[],
             true,
+            false,
             None,
             Vec::new(),
         )
@@ -2138,6 +2268,7 @@ Done."
             "hi",
             &[],
             false,
+            false,
             Some(p.id),
             Vec::new(),
         )
@@ -2161,6 +2292,7 @@ Done."
             None,
             "hi",
             &[],
+            false,
             false,
             Some(ProjectId(999)),
             Vec::new(),
@@ -2207,6 +2339,7 @@ Done."
             "",
             &[picture_file("cat.png", 12)],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -2245,6 +2378,7 @@ Done."
             None,
             "look",
             &[picture_file("cat.png", 12)],
+            false,
             false,
             None,
             Vec::new(),
@@ -2310,6 +2444,7 @@ Done."
             "hi",
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -2363,6 +2498,7 @@ Done."
             None,
             "hi",
             &[],
+            false,
             false,
             None,
             Vec::new(),
@@ -2558,6 +2694,7 @@ Done."
             "go",
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -2599,5 +2736,321 @@ Done."
                 .iter()
                 .all(|e| e.kind != StreamKind::Tool)
         );
+    }
+
+    fn tool_names(value: &Value) -> Vec<String> {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn test_message(role: Role, content: &str, tool_uses: Vec<ToolUse>) -> Message {
+        Message {
+            id: MessageId(1),
+            conversation_id: ConversationId(1),
+            parent_id: None,
+            role,
+            content: content.into(),
+            status: MessageStatus::Complete,
+            model_id: None,
+            token_count: None,
+            created_at: 0,
+            marker: None,
+            reasoning: None,
+            thought_ms: None,
+            tool_uses,
+        }
+    }
+
+    #[tokio::test]
+    async fn web_reply_offers_web_tools_and_the_system_line() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        engine.push_reply("ok");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "hi",
+            &[],
+            false,
+            true,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        run_reply(&store, prepared, &|_| {}).await;
+        let req = &engine.requests()[0];
+        let names = tool_names(req.tools.as_ref().unwrap());
+        assert!(names.contains(&"web_search".to_string()));
+        assert!(names.contains(&"read_web_page".to_string()));
+        assert!(names.contains(&"calculate".to_string()));
+        assert_eq!(req.messages[0].role, Role::System);
+        assert!(req.messages[0].content.ends_with(WEB_SYSTEM_LINE));
+    }
+
+    #[tokio::test]
+    async fn plain_reply_never_has_web_tools() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        engine.push_reply("ok");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "hi",
+            &[],
+            false,
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        run_reply(&store, prepared, &|_| {}).await;
+        let req = &engine.requests()[0];
+        let names = tool_names(req.tools.as_ref().unwrap());
+        assert!(!names.contains(&"web_search".to_string()));
+        assert!(!names.contains(&"read_web_page".to_string()));
+        assert!(
+            req.messages
+                .iter()
+                .all(|m| !m.content.contains(WEB_SYSTEM_LINE))
+        );
+    }
+
+    #[tokio::test]
+    async fn web_reply_works_with_tools_setting_off() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        crate::store::settings::set(&store, settings::TOOLS_ENABLED, &false).unwrap();
+        let c = titled_page(&store);
+        engine.push_reply("ok");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "hi",
+            &[],
+            false,
+            true,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        run_reply(&store, prepared, &|_| {}).await;
+        let req = &engine.requests()[0];
+        assert_eq!(
+            tool_names(req.tools.as_ref().unwrap()),
+            vec!["web_search".to_string(), "read_web_page".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn cannot_search_without_tool_support() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let streams = Arc::new(ActiveStreams::default());
+        let err = send_message(
+            &store,
+            &engine,
+            &streams,
+            None,
+            None,
+            "hi",
+            &[],
+            false,
+            true,
+            None,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(err, AppError::Invalid(ref m) if m == MSG_NO_WEB));
+        let n: i64 = store
+            .conn()
+            .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        assert!(
+            conversations::list_conversations(&store, None)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn search_results_unlock_their_pages() {
+        let path = vec![
+            test_message(Role::User, "look at https://a.example/x.", Vec::new()),
+            test_message(
+                Role::Assistant,
+                "",
+                vec![ToolUse {
+                    name: "web_search".into(),
+                    label: "Searched".into(),
+                    output: "1. T\n   https://b.example/page#frag\n   s".into(),
+                    ok: true,
+                }],
+            ),
+        ];
+        let allowed = allowed_urls(&path);
+        assert!(allowed.contains("https://a.example/x"));
+        assert!(allowed.contains("https://b.example/page"));
+        assert_eq!(allowed.len(), 2);
+    }
+
+    #[test]
+    fn earlier_results_on_the_branch_are_openable() {
+        let path = vec![
+            test_message(Role::User, "first", Vec::new()),
+            test_message(
+                Role::Assistant,
+                "",
+                vec![
+                    ToolUse {
+                        name: "web_search".into(),
+                        label: "Searched".into(),
+                        output: "https://early.example/a".into(),
+                        ok: true,
+                    },
+                    ToolUse {
+                        name: "read_folder_file".into(),
+                        label: "Read file".into(),
+                        output: "see https://file.example/b".into(),
+                        ok: true,
+                    },
+                ],
+            ),
+            test_message(Role::User, "second", Vec::new()),
+            test_message(Role::Assistant, "https://assistant.example/c", Vec::new()),
+        ];
+        let allowed = allowed_urls(&path);
+        assert!(allowed.contains("https://early.example/a"));
+        assert!(!allowed.contains("https://file.example/b"));
+        assert!(!allowed.contains("https://assistant.example/c"));
+        assert_eq!(allowed.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn fourth_web_call_in_a_round_is_refused() {
+        let (_d, store, door) = crate::net::tests::door();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        let calls = (1..=4)
+            .map(|i| ToolCall {
+                id: format!("c{i}"),
+                name: "read_web_page".into(),
+                arguments: format!(r#"{{"url":"https://unlisted.example/{i}"}}"#),
+            })
+            .collect();
+        engine
+            .push_script(vec![
+                StreamEvent::ToolCalls(calls),
+                StreamEvent::Done {
+                    completion_tokens: 1,
+                    length_limited: false,
+                },
+            ])
+            .push_reply("done");
+        let mut prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "go",
+            &[],
+            false,
+            true,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        prepared.attach_door(Arc::new(door));
+        let reply_id = prepared.result.assistant_message_id;
+        run_reply(&store, prepared, &|_| {}).await;
+        let saved = conversations::get_message(&store, reply_id).unwrap();
+        assert_eq!(saved.tool_uses.len(), 4);
+        for used in &saved.tool_uses[..3] {
+            assert_eq!(used.output, tools::web::NOT_LISTED);
+            assert!(!used.ok);
+        }
+        assert_eq!(saved.tool_uses[3].output, MSG_TOO_MANY_WEB);
+        assert_eq!(saved.tool_uses[3].label, "Tried to use read_web_page");
+        assert!(!saved.tool_uses[3].ok);
+        assert!(
+            crate::store::network_log::list(&store, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    fn saved_exchange(store: &Store, text: &str) -> (ConversationId, MessageId) {
+        let c = titled_page(store);
+        let u = conversations::insert_message(store, NewMessage::user(c, None, text)).unwrap();
+        let mut reply = NewMessage::user(c, Some(u), "");
+        reply.role = Role::Assistant;
+        let a = conversations::insert_message(store, reply).unwrap();
+        (c, a)
+    }
+
+    #[tokio::test]
+    async fn regenerate_repeats_web() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let (_c, reply_id) = saved_exchange(&store, "q");
+        conversations::update_message_tool_uses(
+            &store,
+            reply_id,
+            &[ToolUse {
+                name: "web_search".into(),
+                label: "Searched".into(),
+                output: "https://a.example/x".into(),
+                ok: true,
+            }],
+        )
+        .unwrap();
+        engine.push_reply("a2");
+        let p = regenerate(&store, &engine, &streams, reply_id)
+            .await
+            .unwrap();
+        run_reply(&store, p, &|_| {}).await;
+        let req = engine.requests().last().unwrap().clone();
+        let names = tool_names(req.tools.as_ref().unwrap());
+        assert!(names.contains(&"web_search".to_string()));
+
+        let (_c2, plain_id) = saved_exchange(&store, "q2");
+        engine.push_reply("p2");
+        let p = regenerate(&store, &engine, &streams, plain_id)
+            .await
+            .unwrap();
+        run_reply(&store, p, &|_| {}).await;
+        let req = engine.requests().last().unwrap().clone();
+        if let Some(tools) = &req.tools {
+            let names = tool_names(tools);
+            assert!(!names.contains(&"web_search".to_string()));
+            assert!(!names.contains(&"read_web_page".to_string()));
+        }
     }
 }
