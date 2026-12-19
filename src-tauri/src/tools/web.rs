@@ -1,4 +1,11 @@
-pub const SEARCH_FAILED: &str = "Web search isn't working right now. DuckDuckGo didn't answer normally.";
+use crate::error::AppError;
+use crate::net::{NetDoor, Purpose};
+use dom_query::{Document, NodeRef};
+use serde_json::{Value, json};
+use url::Url;
+
+pub const SEARCH_FAILED: &str =
+    "Web search isn't working right now. DuckDuckGo didn't answer normally.";
 pub const NOT_LISTED: &str = "Only pages from the search results or your messages can be opened.";
 pub const NOT_A_PAGE: &str = "Only web pages can be read.";
 pub const MAX_HITS: usize = 5;
@@ -15,47 +22,309 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
-pub fn parse_results(_html: &str) -> Result<Vec<SearchHit>, String> {
-    unimplemented!()
+fn clip_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let end = s.char_indices().nth(max).map_or(s.len(), |(i, _)| i);
+    s[..end].to_string()
 }
 
-pub fn format_hits(_hits: &[SearchHit]) -> String {
-    unimplemented!()
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn page_text(_html: &str, _max_chars: usize) -> String {
-    unimplemented!()
+fn resolve_href(href: &str) -> Option<String> {
+    let href = href.trim();
+    if href.contains("duckduckgo.com/l/") {
+        let full = if href.starts_with("//") {
+            format!("https:{href}")
+        } else {
+            href.to_string()
+        };
+        let url = Url::parse(&full).ok()?;
+        let target = url
+            .query_pairs()
+            .find(|(key, _)| key == "uddg")
+            .map(|(_, value)| value.into_owned())?;
+        return normalize_url(&target);
+    }
+    if let Some(rest) = href.strip_prefix("//") {
+        return normalize_url(&format!("https://{rest}"));
+    }
+    normalize_url(href)
 }
 
-pub fn plain_text(_text: &str, _max_chars: usize) -> String {
-    unimplemented!()
+pub fn parse_results(html: &str) -> Result<Vec<SearchHit>, String> {
+    let doc = Document::from(html);
+    let mut hits = Vec::new();
+    for result in doc.select("div.result").iter() {
+        if hits.len() >= MAX_HITS {
+            break;
+        }
+        if result.has_class("result--ad") || result.has_class("result--no-result") {
+            continue;
+        }
+        let link = result.select("a.result__a");
+        let Some(href) = link.attr("href") else {
+            continue;
+        };
+        let Some(url) = resolve_href(&href) else {
+            continue;
+        };
+        let title = link.text().trim().to_string();
+        let snippet = collapse_ws(&result.select(".result__snippet").text());
+        let snippet = clip_chars(&snippet, SNIPPET_CHARS);
+        hits.push(SearchHit {
+            title,
+            url,
+            snippet,
+        });
+    }
+    if hits.is_empty() {
+        if doc.select(".no-results").exists() {
+            return Ok(hits);
+        }
+        return Err(SEARCH_FAILED.to_string());
+    }
+    Ok(hits)
 }
 
-pub fn normalize_url(_s: &str) -> Option<String> {
-    unimplemented!()
+pub fn format_hits(hits: &[SearchHit]) -> String {
+    if hits.is_empty() {
+        return "No results.".to_string();
+    }
+    hits.iter()
+        .enumerate()
+        .map(|(i, hit)| {
+            let mut out = format!("{}. {}\n   {}", i + 1, hit.title, hit.url);
+            if !hit.snippet.is_empty() {
+                out.push_str("\n   ");
+                out.push_str(&hit.snippet);
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
-pub fn definitions() -> serde_json::Value {
-    unimplemented!()
+const BLOCK_TAGS: &[&str] = &[
+    "p",
+    "div",
+    "li",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "br",
+    "tr",
+    "section",
+    "pre",
+    "blockquote",
+    "ul",
+    "ol",
+    "table",
+    "article",
+    "main",
+];
+
+fn walk_text(node: NodeRef<'_>, raw: &mut Vec<String>, current: &mut String) {
+    if node.is_text() {
+        current.push_str(&node.text());
+        return;
+    }
+    let is_block = node
+        .node_name()
+        .is_some_and(|name| BLOCK_TAGS.contains(&name.to_string().as_str()));
+    for child in node.children() {
+        walk_text(child, raw, current);
+    }
+    if is_block {
+        raw.push(std::mem::take(current));
+    }
 }
 
-pub async fn search(
-    _door: &crate::net::NetDoor,
-    _query: &str,
-) -> Result<Vec<SearchHit>, String> {
-    unimplemented!()
+fn tidy_lines(lines: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in lines {
+        let clean = collapse_ws(&line);
+        if clean.is_empty() {
+            if out.last().is_some_and(|last| !last.is_empty()) {
+                out.push(String::new());
+            }
+        } else {
+            out.push(clean);
+        }
+    }
+    while out.last().is_some_and(|last| last.is_empty()) {
+        out.pop();
+    }
+    out
 }
 
-pub async fn read_page(
-    _door: &crate::net::NetDoor,
-    _url: &str,
-    _max_chars: usize,
-) -> Result<String, String> {
-    unimplemented!()
+fn cut_text(text: String, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text;
+    }
+    let end = text
+        .char_indices()
+        .nth(max_chars)
+        .map_or(text.len(), |(i, _)| i);
+    let mut out = text;
+    out.truncate(end);
+    out.push_str(CUT_MARKER);
+    out
+}
+
+pub fn page_text(html: &str, max_chars: usize) -> String {
+    let doc = Document::from(html);
+    let title = doc
+        .select("title")
+        .nodes()
+        .first()
+        .map(|node| node.text().trim().to_string())
+        .unwrap_or_default();
+    doc.select("script, style, noscript, svg, nav, header, footer, aside, form, iframe, template")
+        .remove();
+    let root = doc
+        .select("article")
+        .nodes()
+        .first()
+        .copied()
+        .or_else(|| doc.select("main").nodes().first().copied())
+        .or_else(|| doc.body())
+        .unwrap_or_else(|| doc.root());
+    let mut raw = Vec::new();
+    let mut current = String::new();
+    walk_text(root, &mut raw, &mut current);
+    if !current.is_empty() {
+        raw.push(current);
+    }
+    let body = tidy_lines(raw);
+    let mut lines: Vec<String> = Vec::new();
+    if !title.is_empty() {
+        lines.push(title);
+        lines.push(String::new());
+    }
+    lines.extend(body);
+    cut_text(lines.join("\n"), max_chars)
+}
+
+pub fn plain_text(text: &str, max_chars: usize) -> String {
+    let lines = tidy_lines(text.lines().map(str::to_string));
+    cut_text(lines.join("\n"), max_chars)
+}
+
+pub fn normalize_url(s: &str) -> Option<String> {
+    let mut url = Url::parse(s.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    url.set_fragment(None);
+    Some(url.to_string())
+}
+
+pub fn definitions() -> Value {
+    json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the web. Use short keyword queries.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_web_page",
+                "description": "Read a web page from the search results or the person's message.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"}
+                    },
+                    "required": ["url"]
+                }
+            }
+        }
+    ])
+}
+
+pub async fn search(door: &NetDoor, query: &str) -> Result<Vec<SearchHit>, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err("Give something to search for.".to_string());
+    }
+    let query = clip_chars(query, QUERY_CHARS);
+    let mut url =
+        Url::parse("https://html.duckduckgo.com/html/").map_err(|_| SEARCH_FAILED.to_string())?;
+    url.query_pairs_mut().append_pair("q", &query);
+    match door
+        .get_limited(&url, Purpose::WebSearch, SEARCH_MAX_BYTES)
+        .await
+    {
+        Ok((200, body)) => {
+            let html = String::from_utf8_lossy(&body);
+            parse_results(&html)
+        }
+        Ok(_) => Err(SEARCH_FAILED.to_string()),
+        Err(AppError::Network(m)) => Err(m),
+        Err(_) => Err(SEARCH_FAILED.to_string()),
+    }
+}
+
+pub async fn read_page(door: &NetDoor, url: &str, max_chars: usize) -> Result<String, String> {
+    let normalized = normalize_url(url).ok_or_else(|| "That is not a web address.".to_string())?;
+    let parsed = Url::parse(&normalized).map_err(|_| "That is not a web address.".to_string())?;
+    let page = match door
+        .get_public_limited(&parsed, Purpose::WebPage, PAGE_MAX_BYTES)
+        .await
+    {
+        Ok(page) => page,
+        Err(AppError::Network(m)) => return Err(m),
+        Err(_) => return Err("The page could not be read.".to_string()),
+    };
+    if !(200..=299).contains(&page.status) {
+        return Err(format!("The page answered with error {}.", page.status));
+    }
+    let is_plain = match page.content_type.as_deref() {
+        None => false,
+        Some(raw) => match raw
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase()
+            .as_str()
+        {
+            "text/html" | "application/xhtml+xml" => false,
+            "text/plain" => true,
+            _ => return Err(NOT_A_PAGE.to_string()),
+        },
+    };
+    let body = String::from_utf8_lossy(&page.body).into_owned();
+    tokio::task::spawn_blocking(move || {
+        if is_plain {
+            plain_text(&body, max_chars)
+        } else {
+            page_text(&body, max_chars)
+        }
+    })
+    .await
+    .map_err(|_| "The page could not be read.".to_string())
 }
 
 pub struct WebContext {
-    pub door: std::sync::Arc<crate::net::NetDoor>,
+    pub door: std::sync::Arc<NetDoor>,
     pub allowed: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
@@ -134,10 +403,7 @@ mod tests {
         assert_eq!(lines.next(), Some(""));
         assert!(text.contains("How tide pools work"), "{text}");
         assert!(text.contains("Hermit crabs"), "{text}");
-        assert!(
-            text.contains("These pools become small worlds"),
-            "{text}"
-        );
+        assert!(text.contains("These pools become small worlds"), "{text}");
         assert!(!text.contains("MUST-NOT-APPEAR"), "{text}");
         let anemones = text.lines().position(|l| l.contains("Anemones"));
         let crabs = text.lines().position(|l| l.contains("Hermit crabs"));

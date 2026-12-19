@@ -120,6 +120,23 @@ fn no_such_tool(call: &ToolCall) -> ToolUse {
     )
 }
 
+fn web_label_url(raw: &str) -> String {
+    let Some(normalized) = web::normalize_url(raw) else {
+        return raw.to_string();
+    };
+    let Ok(url) = url::Url::parse(&normalized) else {
+        return raw.to_string();
+    };
+    let host = url.host_str().unwrap_or("");
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let path = url.path();
+    if path == "/" {
+        format!("{host}{port}")
+    } else {
+        format!("{host}{port}{path}")
+    }
+}
+
 pub async fn run(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolUse {
     let args: Value = if call.arguments.trim().is_empty() {
         json!({})
@@ -198,6 +215,69 @@ pub async fn run(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolUse {
                 }
             }
         },
+        "web_search" => {
+            let Some(web) = ctx.web else {
+                return no_such_tool(call);
+            };
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if query.is_empty() {
+                return tool_use(
+                    &call.name,
+                    format!("Tried to use {}", call.name),
+                    "Give something to search for.".into(),
+                    false,
+                );
+            }
+            let label = format!("Searched the web for \"{}\"", cut_label(query));
+            match web::search(&web.door, query).await {
+                Ok(hits) => {
+                    let mut allowed = web
+                        .allowed
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    for hit in &hits {
+                        allowed.insert(hit.url.clone());
+                    }
+                    tool_use(&call.name, label, web::format_hits(&hits), true)
+                }
+                Err(m) => tool_use(&call.name, label, m, false),
+            }
+        }
+        "read_web_page" => {
+            let Some(web) = ctx.web else {
+                return no_such_tool(call);
+            };
+            let Some(url) = args.get("url").and_then(Value::as_str) else {
+                return tool_use(
+                    &call.name,
+                    format!("Tried to use {}", call.name),
+                    "Give the page's address.".into(),
+                    false,
+                );
+            };
+            let shown = web_label_url(url);
+            let label = format!("Read {}", cut_label(&shown));
+            let Some(normalized) = web::normalize_url(url) else {
+                return tool_use(&call.name, label, web::NOT_LISTED.into(), false);
+            };
+            let listed = web
+                .allowed
+                .lock()
+                .map(|set| set.contains(&normalized))
+                .unwrap_or(false);
+            if !listed {
+                return tool_use(&call.name, label, web::NOT_LISTED.into(), false);
+            }
+            let max_chars = crate::chat::service::excerpt_budget_chars(ctx.context_size);
+            match web::read_page(&web.door, url, max_chars).await {
+                Ok(output) => tool_use(&call.name, label, output, true),
+                Err(m) => tool_use(&call.name, label, m, false),
+            }
+        }
         _ => no_such_tool(call),
     }
 }
