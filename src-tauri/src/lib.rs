@@ -10,6 +10,7 @@ pub mod error;
 pub mod hardware;
 pub mod library;
 pub mod logging;
+pub mod mcp;
 pub mod net;
 pub mod rag;
 pub mod store;
@@ -105,6 +106,8 @@ pub struct AppState {
     pub indexing: rag::Indexing,
     /// The search engine (search model in embedding mode), started on demand.
     pub embedder: rag::embedder::Embedder,
+    /// Local MCP connection processes and their status.
+    pub connections: Arc<mcp::Manager>,
 }
 
 impl Default for AppState {
@@ -134,6 +137,7 @@ impl Default for AppState {
             picture_addon_download: Mutex::default(),
             indexing: rag::Indexing::default(),
             embedder: rag::embedder::Embedder::default(),
+            connections: Arc::default(),
         }
     }
 }
