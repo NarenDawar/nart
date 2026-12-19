@@ -4,6 +4,7 @@
 pub mod about;
 pub mod chat;
 pub mod compare;
+pub mod connections;
 pub mod conversations;
 pub mod faster_engine;
 pub mod first_run;

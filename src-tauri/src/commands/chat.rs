@@ -105,6 +105,8 @@ pub async fn send_message(
         }
     })
     .await?;
+    let mut p = p;
+    p.add_connections(&store, &state.connections);
     let result = p.result;
     spawn_reply(app, store, p);
     Ok(result)
@@ -120,13 +122,14 @@ pub async fn regenerate(
 ) -> Result<SendResult, AppError> {
     let store = state.store()?;
     let engines = state.page_engines(store.clone());
-    let p = service::regenerate(
+    let mut p = service::regenerate(
         &store,
         &engines,
         &state.active_streams,
         assistant_message_id,
     )
     .await?;
+    p.add_connections(&store, &state.connections);
     let result = p.result;
     spawn_reply(app, store, p);
     Ok(result)
@@ -154,7 +157,7 @@ pub async fn edit_message(
         });
     let sources = crate::rag::retrieve::retrieve(&app, &store, project, &text).await;
     let engines = state.page_engines(store.clone());
-    let p = match attachment_ids {
+    let mut p = match attachment_ids {
         None => {
             service::edit_message(
                 &store,
@@ -188,6 +191,7 @@ pub async fn edit_message(
             .await?
         }
     };
+    p.add_connections(&store, &state.connections);
     let result = p.result;
     spawn_reply(app, store, p);
     Ok(result)

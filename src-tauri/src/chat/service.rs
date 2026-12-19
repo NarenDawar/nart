@@ -21,9 +21,10 @@ use crate::chat::titles::{self, DEFAULT_TITLE};
 use crate::chat::{about_suggest, prompt, tree};
 use crate::commands::settings;
 use crate::engine::{
-    ChatMessage, ChatRequest, Engine, EngineSource, MSG_INTERRUPTED, Role, StreamEvent,
+    ChatMessage, ChatRequest, Engine, EngineSource, MSG_INTERRUPTED, Role, StreamEvent, ToolCall,
 };
 use crate::error::{AppError, Result};
+use crate::mcp;
 use crate::store::Store;
 use crate::store::about;
 use crate::store::conversations::{
@@ -71,6 +72,10 @@ const TOOL_PREAMBLE_TOKENS: u32 = 200;
 const MIN_ROUND_ROOM: u32 = 64;
 /// Said when a reply cannot continue using tools for lack of room.
 pub const MSG_TOOLS_FULL: &str = "This page ran out of memory while using tools. Start a new page.";
+/// Said when the connections' tool definitions are too big to send with a reply.
+pub const MSG_CONNECTIONS_TOO_BIG: &str = "Your connections' tools are too big for this model's memory. Turn some off in Settings → Connections.";
+/// A connection tool's output is cut to this many characters, like built-in tools.
+const MAX_CONNECTION_OUTPUT_CHARS: usize = 12_000;
 
 /// Ids of the messages a send created (or, for `regenerate`, reused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
@@ -91,6 +96,8 @@ pub enum StreamKind {
     Thinking,
     /// A tool was used; `text` is the ToolUse as JSON. Comes between tokens.
     Tool,
+    /// A connection tool wants to run; `text` is JSON {callId, server, tool, arguments}. Answer with answer_tool_ask.
+    ToolAsk,
     /// The reply is complete.
     Done,
     /// The user stopped the reply; the partial text is kept.
@@ -444,6 +451,8 @@ struct ToolPlan {
     overhead: u32,
     folder_project: Option<ProjectId>,
     preset_max: Option<u32>,
+    /// The connection tools offered this reply, when any fit and were added.
+    connections: Option<(Arc<mcp::Manager>, HashMap<String, mcp::tools::ConnTool>)>,
 }
 
 /// A reply that is saved as `Streaming` and ready to be written by `run_reply`.
@@ -466,6 +475,53 @@ impl PreparedReply {
     /// The longest reply the request allows (`reply_max_tokens`).
     pub fn max_tokens(&self) -> u32 {
         self.request.max_tokens
+    }
+
+    /// Adds the ready connections' tool definitions to the request, keeping
+    /// the reply within the model's memory. Does nothing when tools are off or
+    /// there are no connection tools.
+    pub fn add_connections(&mut self, store: &Store, conns: &Arc<mcp::Manager>) {
+        let defs = conns.definitions(store);
+        self.add_connection_defs(defs, conns);
+    }
+
+    fn add_connection_defs(&mut self, defs: mcp::tools::ConnDefs, conns: &Arc<mcp::Manager>) {
+        let Some(plan) = self.tools.as_mut() else {
+            return;
+        };
+        if defs.definitions.is_empty() {
+            return;
+        }
+        let ctx = self.engine.context_size();
+        let extra = mcp::tools::tokens_estimate(defs.chars);
+        let needed = self
+            .prompt_tokens
+            .saturating_add(plan.overhead)
+            .saturating_add(extra);
+        if extra > ctx / 3 || ctx.saturating_sub(needed) < 2 * MIN_ROUND_ROOM {
+            self.notices
+                .push((StreamKind::Warning, MSG_CONNECTIONS_TOO_BIG.to_string()));
+            return;
+        }
+        if let Some(Value::Array(tools)) = self.request.tools.as_mut() {
+            tools.extend(defs.definitions);
+        }
+        plan.overhead = plan.overhead.saturating_add(extra);
+        plan.connections = Some((Arc::clone(conns), defs.names));
+        let prompt_tokens = self.prompt_tokens.saturating_add(plan.overhead);
+        let think = self.request.thinking_budget.is_some();
+        let mut max_tokens = if think {
+            thought_reply_max_tokens(ctx, prompt_tokens)
+        } else {
+            reply_max_tokens(ctx, prompt_tokens)
+        };
+        if let Some(m) = plan.preset_max {
+            max_tokens = max_tokens.min(m).max(16);
+        }
+        self.request.max_tokens = max_tokens;
+        if think {
+            self.request.thinking_budget = Some(thinking_budget(max_tokens));
+        }
     }
 }
 
@@ -681,6 +737,7 @@ async fn prepare(
             overhead,
             folder_project,
             preset_max: preset.max_tokens,
+            connections: None,
         })
     } else {
         None
@@ -1168,6 +1225,94 @@ impl<'a> ReplyAccum<'a> {
     }
 }
 
+fn clip_output(s: &str) -> String {
+    if s.chars().count() <= MAX_CONNECTION_OUTPUT_CHARS {
+        s.to_string()
+    } else {
+        s.chars().take(MAX_CONNECTION_OUTPUT_CHARS).collect()
+    }
+}
+
+fn pretty_arguments(raw: &str) -> String {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| raw.to_string()),
+        Err(_) => raw.to_string(),
+    }
+}
+
+fn call_arguments(raw: &str) -> Value {
+    if raw.trim().is_empty() {
+        return serde_json::json!({});
+    }
+    serde_json::from_str(raw).unwrap_or_else(|_| serde_json::json!({}))
+}
+
+/// Asks the person (unless this tool is always allowed), then runs one
+/// connection tool. Returns `None` when the reply was stopped while waiting.
+/// `call_tool` performs the actual MCP call, so tests can substitute it.
+#[allow(clippy::too_many_arguments)]
+async fn run_connection_tool<F, Fut>(
+    store: &Store,
+    conns: &Arc<mcp::Manager>,
+    reply_id: MessageId,
+    call: &ToolCall,
+    conn: &mcp::tools::ConnTool,
+    cancel: &CancellationToken,
+    emit: &(dyn Fn(ChatStream) + Send + Sync),
+    call_tool: F,
+) -> Option<ToolUse>
+where
+    F: FnOnce(i64, String, Value) -> Fut,
+    Fut: std::future::Future<Output = (String, bool)>,
+{
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let always_allowed = mcp::store::get(store, conn.server_id)
+        .map(|row| row.always_allow.iter().any(|t| t == &conn.tool))
+        .unwrap_or(false);
+    if !always_allowed {
+        let ask = serde_json::json!({
+            "callId": call.id,
+            "server": conn.server,
+            "tool": conn.tool,
+            "arguments": pretty_arguments(&call.arguments),
+        });
+        let rx = conns.ask(reply_id.0, &call.id);
+        emit(ChatStream::new(
+            reply_id,
+            StreamKind::ToolAsk,
+            Some(ask.to_string()),
+        ));
+        let decision = tokio::select! {
+            _ = cancel.cancelled() => return None,
+            d = rx => d.unwrap_or(mcp::asks::Decision::Deny),
+        };
+        match decision {
+            mcp::asks::Decision::Always => {
+                let _ = mcp::store::set_always_allow(store, conn.server_id, &conn.tool, true);
+            }
+            mcp::asks::Decision::Once => {}
+            mcp::asks::Decision::Deny => {
+                return Some(ToolUse {
+                    name: call.name.clone(),
+                    label: format!("Didn't allow {} ({})", conn.tool, conn.server),
+                    output: "The person didn't allow this.".to_string(),
+                    ok: false,
+                });
+            }
+        }
+    }
+    let args = call_arguments(&call.arguments);
+    let (text, ok) = call_tool(conn.server_id, conn.tool.clone(), args).await;
+    Some(ToolUse {
+        name: call.name.clone(),
+        label: format!("Used {} ({})", conn.tool, conn.server),
+        output: clip_output(&text),
+        ok,
+    })
+}
+
 /// Write the reply: emit notices, stream tokens, save every `FLUSH_EVERY`,
 /// set the final status (with a last save, so no tail is lost), then free the
 /// conversation and, after its first finished reply, give it a title.
@@ -1229,15 +1374,39 @@ pub async fn run_reply(
             if cancel.is_cancelled() {
                 break 'rounds (None, None, stream_error);
             }
-            let used = tools::run(
-                &ToolContext {
+            let used = if let Some((conns, names)) = &plan.connections
+                && let Some(conn) = names.get(&call.name)
+            {
+                let conns = Arc::clone(conns);
+                let Some(used) = run_connection_tool(
                     store,
-                    folder_project: plan.folder_project,
-                    context_size: engine.context_size(),
-                },
-                call,
-            )
-            .await;
+                    &conns,
+                    id,
+                    call,
+                    conn,
+                    &cancel,
+                    emit,
+                    |server_id, tool, args| {
+                        let conns = Arc::clone(&conns);
+                        async move { conns.call(server_id, &tool, args).await }
+                    },
+                )
+                .await
+                else {
+                    break 'rounds (None, None, stream_error);
+                };
+                used
+            } else {
+                tools::run(
+                    &ToolContext {
+                        store,
+                        folder_project: plan.folder_project,
+                        context_size: engine.context_size(),
+                    },
+                    call,
+                )
+                .await
+            };
             tool_uses.push(used.clone());
             let _ = conversations::update_message_tool_uses(store, id, &tool_uses);
             emit(ChatStream::new(
@@ -1296,6 +1465,11 @@ pub async fn run_reply(
         }
     };
 
+    if let Some(plan) = &tool_plan
+        && let Some((conns, _)) = &plan.connections
+    {
+        conns.drop_asks(id.0);
+    }
     let content = acc.content;
     let reasoning = acc.reasoning;
     let first_thought = acc.first_thought;
@@ -2084,5 +2258,340 @@ Done."
             assert_eq!(n, 0, "{table}");
         }
         assert!(engine.requests().is_empty());
+    }
+
+    fn connection_row(store: &Store) -> crate::mcp::store::ServerRow {
+        crate::mcp::store::add(
+            store,
+            &crate::mcp::config::ServerSpec {
+                name: "files".into(),
+                command: "tool".into(),
+                args: Vec::new(),
+                env: std::collections::BTreeMap::new(),
+            },
+        )
+        .unwrap()
+    }
+
+    fn fake_defs(server: &str, tool: &str, server_id: i64) -> mcp::tools::ConnDefs {
+        let name = format!("{server}__{tool}");
+        let def = serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": format!("({server}) Does {tool}"),
+                "parameters": {"type": "object", "properties": {}}
+            }
+        });
+        let source = mcp::tools::ConnTool {
+            server_id,
+            server: server.into(),
+            tool: tool.into(),
+        };
+        mcp::tools::ConnDefs::for_test(vec![def], HashMap::from([(name, source)]))
+    }
+
+    #[tokio::test]
+    async fn add_connections_too_big_warns_and_leaves_tools_alone() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        let row = connection_row(&store);
+        let mut prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "hi",
+            &[],
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let before = prepared.request.tools.clone();
+        let before_max = prepared.request.max_tokens;
+
+        // 6,000 characters is about 1,500 tokens, more than a third of 4096.
+        let huge = serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "files__read",
+                "description": "x".repeat(6000),
+                "parameters": {"type": "object", "properties": {}}
+            }
+        });
+        let source = mcp::tools::ConnTool {
+            server_id: row.id,
+            server: "files".into(),
+            tool: "read".into(),
+        };
+        let defs = mcp::tools::ConnDefs::for_test(
+            vec![huge],
+            HashMap::from([("files__read".to_string(), source)]),
+        );
+        let conns = Arc::new(mcp::Manager::default());
+        prepared.add_connection_defs(defs, &conns);
+
+        assert_eq!(prepared.request.tools, before);
+        assert_eq!(prepared.request.max_tokens, before_max);
+        assert!(prepared.tools.as_ref().unwrap().connections.is_none());
+        assert_eq!(
+            prepared.notices.last(),
+            Some(&(StreamKind::Warning, MSG_CONNECTIONS_TOO_BIG.to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn add_connections_appends_definitions_and_recomputes_reply_room() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        let row = connection_row(&store);
+        let mut prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "hi",
+            &[],
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let before_overhead = prepared.tools.as_ref().unwrap().overhead;
+        let before_len = prepared
+            .request
+            .tools
+            .as_ref()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len();
+        let defs = fake_defs("files", "read", row.id);
+        let extra = mcp::tools::tokens_estimate(defs.chars);
+        let conns = Arc::new(mcp::Manager::default());
+        prepared.add_connection_defs(defs, &conns);
+
+        assert!(prepared.notices.is_empty());
+        let plan = prepared.tools.as_ref().unwrap();
+        assert_eq!(plan.overhead, before_overhead.saturating_add(extra));
+        assert!(plan.connections.is_some());
+        assert_eq!(
+            prepared
+                .request
+                .tools
+                .as_ref()
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            before_len + 1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_denied_connection_call_is_not_run() {
+        let (_d, _k, store) = fresh();
+        let row = connection_row(&store);
+        let conns = Arc::new(mcp::Manager::default());
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "files__read".into(),
+            arguments: r#"{"path":"a.txt"}"#.into(),
+        };
+        let conn = mcp::tools::ConnTool {
+            server_id: row.id,
+            server: "files".into(),
+            tool: "read".into(),
+        };
+        let events: Arc<Mutex<Vec<ChatStream>>> = Arc::default();
+        let emit = {
+            let events = events.clone();
+            move |e: ChatStream| events.lock().unwrap().push(e)
+        };
+        let called = Arc::new(Mutex::new(false));
+        let called2 = called.clone();
+        let answer = {
+            let conns = conns.clone();
+            let events = events.clone();
+            async move {
+                loop {
+                    if events
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e.kind == StreamKind::ToolAsk)
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                let ask = events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|e| e.kind == StreamKind::ToolAsk)
+                    .unwrap()
+                    .text
+                    .clone()
+                    .unwrap();
+                let v: Value = serde_json::from_str(&ask).unwrap();
+                assert_eq!(v["callId"], "c1");
+                assert_eq!(v["server"], "files");
+                assert_eq!(v["tool"], "read");
+                assert_eq!(v["arguments"], "{\n  \"path\": \"a.txt\"\n}");
+                assert!(conns.answer(42, "c1", mcp::asks::Decision::Deny));
+            }
+        };
+        let cancel = CancellationToken::new();
+        let (used, ()) = tokio::join!(
+            run_connection_tool(
+                &store,
+                &conns,
+                MessageId(42),
+                &call,
+                &conn,
+                &cancel,
+                &emit,
+                move |_, _, _| {
+                    *called2.lock().unwrap() = true;
+                    async { ("ran".to_string(), true) }
+                },
+            ),
+            answer,
+        );
+        let used = used.unwrap();
+        assert!(!*called.lock().unwrap());
+        assert_eq!(used.name, "files__read");
+        assert_eq!(used.label, "Didn't allow read (files)");
+        assert_eq!(used.output, "The person didn't allow this.");
+        assert!(!used.ok);
+    }
+
+    #[tokio::test]
+    async fn an_always_allowed_connection_tool_skips_the_ask() {
+        let (_d, _k, store) = fresh();
+        let row = connection_row(&store);
+        mcp::store::set_always_allow(&store, row.id, "read", true).unwrap();
+        let conns = Arc::new(mcp::Manager::default());
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "files__read".into(),
+            arguments: r#"{"path":"a.txt"}"#.into(),
+        };
+        let conn = mcp::tools::ConnTool {
+            server_id: row.id,
+            server: "files".into(),
+            tool: "read".into(),
+        };
+        let events: Arc<Mutex<Vec<ChatStream>>> = Arc::default();
+        let emit = {
+            let events = events.clone();
+            move |e: ChatStream| events.lock().unwrap().push(e)
+        };
+        let used = run_connection_tool(
+            &store,
+            &conns,
+            MessageId(1),
+            &call,
+            &conn,
+            &CancellationToken::new(),
+            &emit,
+            |_, _, args| async move {
+                assert_eq!(args, serde_json::json!({"path": "a.txt"}));
+                ("hello".to_string(), true)
+            },
+        )
+        .await
+        .unwrap();
+        assert!(events.lock().unwrap().is_empty());
+        assert_eq!(used.name, "files__read");
+        assert_eq!(used.label, "Used read (files)");
+        assert_eq!(used.output, "hello");
+        assert!(used.ok);
+    }
+
+    #[tokio::test]
+    async fn stop_while_asking_ends_stopped() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        let row = connection_row(&store);
+        let conns = Arc::new(mcp::Manager::default());
+        engine.push_script(vec![
+            StreamEvent::ToolCalls(vec![ToolCall {
+                id: "c1".into(),
+                name: "files__read".into(),
+                arguments: "{}".into(),
+            }]),
+            StreamEvent::Done {
+                completion_tokens: 1,
+                length_limited: false,
+            },
+        ]);
+        let events: Arc<Mutex<Vec<ChatStream>>> = Arc::default();
+        let emit = {
+            let events = events.clone();
+            move |e: ChatStream| events.lock().unwrap().push(e)
+        };
+        let mut prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "go",
+            &[],
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let reply_id = prepared.result.assistant_message_id;
+        prepared.add_connection_defs(fake_defs("files", "read", row.id), &conns);
+
+        let stopper = {
+            let events = events.clone();
+            let streams = streams.clone();
+            async move {
+                loop {
+                    if events.lock().unwrap().iter().any(|e| {
+                        e.assistant_message_id == reply_id && e.kind == StreamKind::ToolAsk
+                    }) {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                stop_generation(&streams, reply_id);
+            }
+        };
+        let (out, ()) = tokio::join!(run_reply(&store, prepared, &emit), stopper);
+        assert_eq!(out.status, MessageStatus::Stopped);
+        assert_eq!(
+            conversations::get_message(&store, reply_id).unwrap().status,
+            MessageStatus::Stopped
+        );
+        assert_eq!(
+            events.lock().unwrap().last().unwrap().kind,
+            StreamKind::Stopped
+        );
+        assert!(!conns.answer(reply_id.0, "c1", mcp::asks::Decision::Deny));
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|e| e.kind != StreamKind::Tool)
+        );
     }
 }
