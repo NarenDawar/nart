@@ -216,7 +216,7 @@ function SearxngField({
       <div className="advanced-field__row">
         <input
           id={inputId}
-          className="fresh__input advanced-field__input"
+          className="fresh__input advanced-field__input advanced-field__input--address"
           type="url"
           placeholder="http://localhost:8888"
           aria-describedby={helpId}

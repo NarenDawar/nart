@@ -128,3 +128,4 @@ Owner approved after DuckDuckGo started bot-blocking. Small change, one DeepSeek
   - Unreadable JSON: "Your SearXNG server sent an answer Nart could not read."
 - **Composer:** `web_available` returns `{ available, provider }`. The provider is "DuckDuckGo" or the server's host[:port]. The tooltip and hint name it.
 - **Not included:** a Test button, or falling back to DuckDuckGo.
+- **Live check (2026-12-19, debug build, stand-in SearXNG JSON server on 127.0.0.1:8899):** the address saved as `http://127.0.0.1:8899/`. The composer named "127.0.0.1:8899". A Web message searched it (`/search?q=…&format=json`), opened the Wikipedia hit it returned and answered correctly. The network log showed "Web search" 200 then "Reading a web page" 200. "Use DuckDuckGo" cleared the address. Not tried against a real SearXNG instance.

@@ -273,6 +273,11 @@
   letter-spacing: normal;
 }
 
+/* A web address needs room to be read whole. */
+.advanced-field__input--address {
+  width: min(18rem, 100%);
+}
+
 /* Buttons that sit among settings */
 
 .settings-danger {
