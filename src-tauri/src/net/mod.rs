@@ -3,6 +3,7 @@
 //! `scripts/check-no-direct-http.ps1` fails CI if `reqwest::` is used anywhere else.
 
 pub mod download;
+pub mod guard;
 pub mod remote;
 pub mod secret;
 
@@ -32,6 +33,10 @@ pub enum Purpose {
     SearchModelDownload,
     /// Every request to a remote engine (props, tokenize, chat).
     RemoteEngine,
+    /// A web search the model ran on a message the person sent with Web on.
+    WebSearch,
+    /// A web page the model read on a message the person sent with Web on.
+    WebPage,
 }
 
 impl Purpose {
@@ -45,6 +50,8 @@ impl Purpose {
             Purpose::EngineDownload => "Downloading the faster engine",
             Purpose::SearchModelDownload => "Downloading the search model",
             Purpose::RemoteEngine => "Remote engine",
+            Purpose::WebSearch => "Web search",
+            Purpose::WebPage => "Reading a web page",
         }
     }
 }
@@ -152,30 +159,51 @@ impl NetDoor {
         if !resp.status().is_success() {
             return Ok((status, Vec::new()));
         }
-        let host = url.host_str().unwrap_or("unknown").to_string();
-        let too_big = || {
-            AppError::Network(format!(
-                "{host} sent far more data than expected, so the app stopped reading it. Try again later."
-            ))
-        };
-        if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
-            return Err(too_big());
-        }
-        let mut body = Vec::new();
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| {
-                crate::log_error!("answer from {host} dropped: {}", e.without_url());
-                AppError::Network(format!(
-                    "The connection to {host} dropped. Check the internet connection and try again."
-                ))
-            })?;
-            if body.len().saturating_add(chunk.len()) > max_bytes {
-                return Err(too_big());
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body = read_limited(resp, max_bytes).await?;
         Ok((status, body))
+    }
+
+    /// Like `get_limited`, for an address the model chose (a web page).
+    /// Every hop, the first included, must pass `guard::public_url`, so a
+    /// page can never point the app at this computer or the local network.
+    pub async fn get_public_limited(
+        &self,
+        url: &Url,
+        purpose: Purpose,
+        max_bytes: usize,
+    ) -> Result<PublicPage> {
+        self.get_checked_limited(url, purpose, max_bytes, &|u: Url| {
+            Box::pin(async move { guard::public_url(&u).await })
+        })
+        .await
+    }
+
+    async fn get_checked_limited(
+        &self,
+        url: &Url,
+        purpose: Purpose,
+        max_bytes: usize,
+        check: &HopCheck,
+    ) -> Result<PublicPage> {
+        let (resp, _guard) = self
+            .get_ranged_checked(url, purpose, None, Some(check))
+            .await?;
+        let status = resp.status().as_u16();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body = if resp.status().is_success() {
+            read_limited(resp, max_bytes).await?
+        } else {
+            Vec::new()
+        };
+        Ok(PublicPage {
+            status,
+            content_type,
+            body,
+        })
     }
 
     /// A logged GET, optionally resuming from byte `range_from`. Redirects are
@@ -188,9 +216,28 @@ impl NetDoor {
         purpose: Purpose,
         range_from: Option<u64>,
     ) -> Result<(reqwest::Response, ActivityGuard)> {
+        self.get_ranged_checked(url, purpose, range_from, None)
+            .await
+    }
+
+    /// `get_ranged`, with an optional `check` run before every request
+    /// (hop 0 and each redirect). A refused hop is never sent.
+    async fn get_ranged_checked(
+        &self,
+        url: &Url,
+        purpose: Purpose,
+        range_from: Option<u64>,
+        check: Option<&HopCheck>,
+    ) -> Result<(reqwest::Response, ActivityGuard)> {
         let mut current = url.clone();
         for _ in 0..=MAX_REDIRECTS {
             let host = current.host_str().unwrap_or("unknown").to_string();
+            if let Some(check) = check
+                && let Err(why) = check(current.clone()).await
+            {
+                crate::log_error!("refused to open an address on {host}: {why}");
+                return Err(AppError::Network(why));
+            }
             // Counted before the event goes out, so a listener that reads the
             // count on `Started` never sees zero.
             self.active.fetch_add(1, Ordering::SeqCst);
@@ -283,34 +330,48 @@ fn hop_allowed(start: &Url, prev: &Url, next: &Url) -> std::result::Result<(), &
     Ok(())
 }
 
-/// Loopback, private, link-local or unspecified addresses, and `localhost`.
-fn is_local_host(u: &Url) -> bool {
-    fn v4(ip: std::net::Ipv4Addr) -> bool {
-        let o = ip.octets();
-        ip.is_loopback()
-            || ip.is_private()
-            || ip.is_link_local()
-            || ip.is_unspecified()
-            || ip.is_broadcast()
-            // 100.64.0.0/10, shared address space
-            || (o[0] == 100 && (o[1] & 0xc0) == 64)
+use guard::is_local_host;
+
+/// Checks an address before a request goes out (see `get_ranged_checked`).
+type HopCheck = dyn Fn(Url) -> futures_util::future::BoxFuture<'static, std::result::Result<(), String>>
+    + Send
+    + Sync;
+
+/// What `get_public_limited` read. `body` is empty unless `status` is a success.
+#[derive(Debug)]
+pub struct PublicPage {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// Reads a whole body, failing once it passes `max_bytes`, so a server cannot
+/// make the app hold an endless answer in memory.
+async fn read_limited(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+    let host = resp.url().host_str().unwrap_or("unknown").to_string();
+    let too_big = || {
+        AppError::Network(format!(
+            "{host} sent far more data than expected, so the app stopped reading it. Try again later."
+        ))
+    };
+    if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+        return Err(too_big());
     }
-    match u.host() {
-        Some(url::Host::Domain(d)) => {
-            let d = d.trim_end_matches('.').to_ascii_lowercase();
-            d == "localhost" || d.ends_with(".localhost")
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| {
+            crate::log_error!("answer from {host} dropped: {}", e.without_url());
+            AppError::Network(format!(
+                "The connection to {host} dropped. Check the internet connection and try again."
+            ))
+        })?;
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(too_big());
         }
-        Some(url::Host::Ipv4(ip)) => v4(ip),
-        Some(url::Host::Ipv6(ip)) => {
-            let first = ip.segments()[0];
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || (first & 0xfe00) == 0xfc00 // unique local
-                || (first & 0xffc0) == 0xfe80 // link-local
-                || ip.to_ipv4_mapped().is_some_and(v4)
-        }
-        None => true,
+        body.extend_from_slice(&chunk);
     }
+    Ok(body)
 }
 
 #[cfg(test)]
@@ -543,5 +604,104 @@ pub(crate) mod tests {
         assert_eq!(rows[0].status, 200);
         assert_eq!(rows[1].host, "127.0.0.1");
         assert_eq!(rows[1].status, 302);
+    }
+
+    /// Allows the mock server (127.0.0.1) and refuses everything else the way
+    /// `guard::public_url` refuses a local address.
+    fn only_mock(
+        u: Url,
+    ) -> futures_util::future::BoxFuture<'static, std::result::Result<(), String>> {
+        Box::pin(async move {
+            if u.host_str() == Some("127.0.0.1") {
+                Ok(())
+            } else {
+                Err(guard::MSG_LOCAL.to_string())
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn redirect_to_local_is_refused() {
+        let (_d, store, door) = door();
+        let server = MockServer::start_async().await;
+        let hop = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/page");
+                then.status(302)
+                    .header("location", "http://192.168.1.1/admin");
+            })
+            .await;
+        let url = Url::parse(&server.url("/page")).unwrap();
+        let err = door
+            .get_checked_limited(&url, Purpose::WebPage, 1000, &only_mock)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Network(m) if m == guard::MSG_LOCAL),
+            "{err:?}"
+        );
+        hop.assert_async().await;
+        // Only the first hop went out.
+        assert_eq!(network_log::list(&store, 10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_first_address_is_checked_too() {
+        let (_d, store, door) = door();
+        let url = Url::parse("http://192.168.1.1/").unwrap();
+        let err = door
+            .get_checked_limited(&url, Purpose::WebPage, 1000, &only_mock)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Network(m) if m == guard::MSG_LOCAL),
+            "{err:?}"
+        );
+        assert!(network_log::list(&store, 10).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_real_guard_refuses_the_mock_server() {
+        let (_d, store, door) = door();
+        let server = MockServer::start_async().await;
+        let url = Url::parse(&server.url("/x")).unwrap();
+        let err = door
+            .get_public_limited(&url, Purpose::WebPage, 1000)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Network(m) if m == guard::MSG_LOCAL),
+            "{err:?}"
+        );
+        assert!(network_log::list(&store, 10).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_checked_page_returns_its_type_and_body() {
+        let (_d, store, door) = door();
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/a");
+                then.status(200)
+                    .header("content-type", "text/html; charset=utf-8")
+                    .body("<p>hi</p>");
+            })
+            .await;
+        let url = Url::parse(&server.url("/a")).unwrap();
+        let page = door
+            .get_checked_limited(&url, Purpose::WebPage, 1000, &only_mock)
+            .await
+            .unwrap();
+        assert_eq!(page.status, 200);
+        assert_eq!(
+            page.content_type.as_deref(),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(page.body, b"<p>hi</p>");
+        assert_eq!(
+            network_log::list(&store, 10).unwrap()[0].purpose,
+            "Reading a web page"
+        );
     }
 }
