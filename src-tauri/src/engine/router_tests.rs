@@ -207,6 +207,7 @@ impl Rig {
             text,
             &[],
             false,
+            false,
             None,
             Vec::new(),
         )
@@ -274,6 +275,7 @@ async fn page_with_missing_model_offers_choice() {
             parent,
             "more",
             &[],
+            false,
             false,
             None,
             Vec::new()
@@ -393,6 +395,7 @@ async fn switch_refused_while_other_page_streams() {
             None,
             "hi",
             &[],
+            false,
             false,
             None,
             Vec::new()
@@ -555,6 +558,7 @@ async fn marker_added_on_model_switch() {
         Some(leaf),
         "next",
         &[],
+        false,
         false,
         None,
         Vec::new(),
@@ -978,6 +982,7 @@ async fn a_page_never_unloads_the_model_a_comparison_is_writing_with() {
             "hi",
             &[],
             false,
+            false,
             None,
             Vec::new()
         )
@@ -1266,6 +1271,7 @@ mod remote {
                 text,
                 &[],
                 false,
+                false,
                 None,
                 Vec::new(),
             )
@@ -1498,6 +1504,7 @@ mod remote {
             parent,
             "more",
             &[],
+            false,
             false,
             None,
             Vec::new(),

@@ -14,7 +14,9 @@ export const commands = {
 	 *  `attachment_ids` are files picked with `attach_file`; each can be sent once.
 	 *  An unknown or already used id is refused before anything is saved.
 	 */
-	sendMessage: (conversationId: ConversationId | null, parentId: MessageId | null, text: string, attachmentIds: number[], think: boolean, projectId: ProjectId | null, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("send_message", { conversationId, parentId, text, attachmentIds, think, projectId }, options),
+	sendMessage: (conversationId: ConversationId | null, parentId: MessageId | null, text: string, attachmentIds: number[], think: boolean, web: boolean, projectId: ProjectId | null, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("send_message", { conversationId, parentId, text, attachmentIds, think, web, projectId }, options),
+	/**  Whether the model that answers this page (or a new page) can use the web tools. */
+	webAvailable: (conversationId: ConversationId | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("web_available", { conversationId }, options),
 	/**  Write a new reply next to `assistant_message_id` (a new sibling). */
 	regenerate: (assistantMessageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("regenerate", { assistantMessageId }, options),
 	/**

@@ -171,6 +171,7 @@ async fn chat_service_sends_and_titles() {
         "Name three colors.",
         &[],
         false,
+        false,
         None,
         Vec::new(),
     )
