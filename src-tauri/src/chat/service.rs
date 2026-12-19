@@ -1404,6 +1404,7 @@ pub async fn run_reply(
                         store,
                         folder_project: plan.folder_project,
                         context_size: engine.context_size(),
+                        web: None,
                     },
                     call,
                 )

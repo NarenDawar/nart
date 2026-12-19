@@ -1,6 +1,7 @@
 pub mod calc;
 pub mod clock;
 pub mod folder;
+pub mod web;
 
 use crate::store::Store;
 use crate::store::projects::ProjectId;
@@ -29,6 +30,7 @@ pub struct ToolContext<'a> {
     pub store: &'a Store,
     pub folder_project: Option<ProjectId>,
     pub context_size: u32,
+    pub web: Option<&'a web::WebContext>,
 }
 
 pub fn definitions(with_folder: bool) -> Value {
@@ -235,6 +237,7 @@ mod tests {
             store: &store,
             folder_project: None,
             context_size: 4096,
+            web: None,
         };
         let call = ToolCall {
             id: "1".into(),
@@ -255,6 +258,7 @@ mod tests {
             store: &store,
             folder_project: None,
             context_size: 4096,
+            web: None,
         };
         let call = ToolCall {
             id: "1".into(),
@@ -274,6 +278,7 @@ mod tests {
             store: &store,
             folder_project: None,
             context_size: 4096,
+            web: None,
         };
         let call = ToolCall {
             id: "1".into(),
@@ -284,5 +289,55 @@ mod tests {
         assert!(!used.ok);
         assert_eq!(used.output, "There is no tool called read_folder_file.");
         assert_eq!(used.label, "Tried to use read_folder_file");
+    }
+
+    #[tokio::test]
+    async fn web_tools_are_unknown_without_web_context() {
+        let (_d, _k, store) = fresh();
+        let ctx = ToolContext {
+            store: &store,
+            folder_project: None,
+            context_size: 4096,
+            web: None,
+        };
+        for name in ["web_search", "read_web_page"] {
+            let call = ToolCall {
+                id: "1".into(),
+                name: name.into(),
+                arguments: "{}".into(),
+            };
+            let used = run(&ctx, &call).await;
+            assert!(!used.ok);
+            assert_eq!(used.output, format!("There is no tool called {name}."));
+        }
+    }
+
+    #[tokio::test]
+    async fn unlisted_url_is_refused() {
+        let (_d, store, door) = crate::net::tests::door();
+        let web_ctx = web::WebContext {
+            door: std::sync::Arc::new(door),
+            allowed: std::sync::Mutex::new(std::collections::HashSet::new()),
+        };
+        let ctx = ToolContext {
+            store: &store,
+            folder_project: None,
+            context_size: 4096,
+            web: Some(&web_ctx),
+        };
+        let call = ToolCall {
+            id: "1".into(),
+            name: "read_web_page".into(),
+            arguments: r#"{"url":"https://example.com/x"}"#.into(),
+        };
+        let used = run(&ctx, &call).await;
+        assert!(!used.ok);
+        assert_eq!(used.output, web::NOT_LISTED);
+        assert_eq!(used.label, "Read example.com/x");
+        assert!(
+            crate::store::network_log::list(&store, 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
