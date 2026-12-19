@@ -35,6 +35,7 @@ vi.mock("../../ipc/bindings", () => ({
     pageRoom: vi.fn(),
     getPageModel: vi.fn(),
     setPageModel: vi.fn(),
+    webAvailable: vi.fn(),
     libraryView: vi.fn(),
     listPresets: vi.fn(),
     getPagePreset: vi.fn(),
@@ -215,6 +216,7 @@ beforeEach(() => {
   summonBus.handler = null;
   vi.mocked(commands.getPageModel).mockReset().mockResolvedValue(pageModel("Qwen3.5 4B", null));
   vi.mocked(commands.setPageModel).mockReset();
+  vi.mocked(commands.webAvailable).mockReset().mockResolvedValue(false);
   vi.mocked(commands.libraryView).mockReset().mockResolvedValue(structuredClone(LIBRARY));
   vi.mocked(commands.listPresets)
     .mockReset()
@@ -252,7 +254,7 @@ test("streaming tokens append to the last assistant message", async () => {
     ]),
   );
   await user.type(screen.getByRole("textbox", { name: "Message" }), "Any towns?{Enter}");
-  expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "Any towns?", [], false, null);
+  expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "Any towns?", [], false, false, null);
   expect(screen.getByText("Any towns?")).toBeInTheDocument();
 
   emit({ assistantMessageId: 4, kind: "token", text: " towns" });
@@ -616,7 +618,7 @@ test("send waits while a file is being read and the chip says so", async () => {
   expect(await screen.findByText("800 tokens")).toBeInTheDocument();
   expect(screen.queryByText(/Reading/)).not.toBeInTheDocument();
   await user.keyboard("{Enter}");
-  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "Summarize", [9], false, null);
+  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "Summarize", [9], false, false, null);
 });
 
 test("a picked file shows its tokens, is sent by id and then clears", async () => {
@@ -648,7 +650,15 @@ test("a picked file shows its tokens, is sent by id and then clears", async () =
   };
   vi.mocked(commands.getThread).mockResolvedValue(saved);
   await user.type(screen.getByRole("textbox", { name: "Message" }), "What is due?{Enter}");
-  expect(commands.sendMessage).toHaveBeenCalledWith(1, null, "What is due?", [7], false, null);
+  expect(commands.sendMessage).toHaveBeenCalledWith(
+    1,
+    null,
+    "What is due?",
+    [7],
+    false,
+    false,
+    null,
+  );
   // The row empties and the sent message names its file.
   await waitFor(() => {
     expect(screen.queryByLabelText("Files for this message")).not.toBeInTheDocument();
@@ -804,7 +814,7 @@ test("Think applies to the next message only", async () => {
 
   await user.type(screen.getByRole("textbox", { name: "Message" }), "hard question{Enter}");
   await waitFor(() => {
-    expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "hard question", [], true, null);
+    expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "hard question", [], true, false, null);
   });
   expect(screen.getByRole("button", { name: "Think" })).toHaveAttribute("aria-pressed", "false");
 
@@ -813,7 +823,7 @@ test("Think applies to the next message only", async () => {
 
   await user.type(screen.getByRole("textbox", { name: "Message" }), "next{Enter}");
   await waitFor(() => {
-    expect(commands.sendMessage).toHaveBeenLastCalledWith(1, 2, "next", [], false, null);
+    expect(commands.sendMessage).toHaveBeenLastCalledWith(1, 2, "next", [], false, false, null);
   });
 });
 
@@ -829,6 +839,51 @@ test("a page whose model cannot think shows no Think button", async () => {
   await screen.findByText("Hi there.");
   await waitFor(() => {
     expect(screen.queryByRole("button", { name: "Think" })).not.toBeInTheDocument();
+  });
+});
+
+test("sends web once then clears it", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.webAvailable).mockResolvedValue(true);
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  vi.mocked(commands.sendMessage).mockResolvedValue({
+    conversationId: 1,
+    userMessageId: 3,
+    assistantMessageId: 4,
+  });
+  render(<ChatView conversationId={1} />);
+  await screen.findByText("Hi there.");
+  const web = await screen.findByRole("button", { name: "Web" });
+  expect(web).toHaveAttribute("aria-pressed", "false");
+  await user.click(web);
+  expect(screen.getByRole("button", { name: "Web" })).toHaveAttribute("aria-pressed", "true");
+
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "look it up{Enter}");
+  await waitFor(() => {
+    expect(commands.sendMessage).toHaveBeenCalledWith(1, 2, "look it up", [], false, true, null);
+  });
+  expect(screen.getByRole("button", { name: "Web" })).toHaveAttribute("aria-pressed", "false");
+
+  emit({ assistantMessageId: 4, kind: "done", text: null });
+  await screen.findByRole("button", { name: "Send" });
+
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "next{Enter}");
+  await waitFor(() => {
+    expect(commands.sendMessage).toHaveBeenLastCalledWith(1, 2, "next", [], false, false, null);
+  });
+});
+
+test("a page whose model cannot use tools shows no Web button", async () => {
+  vi.mocked(commands.webAvailable).mockResolvedValue(false);
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  render(<ChatView conversationId={1} />);
+  await screen.findByText("Hi there.");
+  await waitFor(() => {
+    expect(screen.queryByRole("button", { name: "Web" })).not.toBeInTheDocument();
   });
 });
 
@@ -1186,5 +1241,5 @@ test("a first send on a blank project page goes into the project and says so", a
 
   await user.type(screen.getByRole("textbox", { name: "Message" }), "Hello{Enter}");
 
-  expect(commands.sendMessage).toHaveBeenCalledWith(null, null, "Hello", [], false, 3);
+  expect(commands.sendMessage).toHaveBeenCalledWith(null, null, "Hello", [], false, false, 3);
 });

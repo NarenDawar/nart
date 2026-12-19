@@ -146,6 +146,8 @@ export function ChatView({
   const [draft, setDraft] = useState("");
   const [chipText, setChipText] = useState<string | null>(null);
   const [think, setThink] = useState(false);
+  const [web, setWeb] = useState(false);
+  const [canUseWeb, setCanUseWeb] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -225,6 +227,7 @@ export function ChatView({
     setChipText(null);
     setSwitchError(null);
     setThink(false);
+    setWeb(false);
     if (conversationId === null) input.current?.focus();
   }, [conversationId]);
 
@@ -258,9 +261,11 @@ export function ChatView({
       stick.current = true;
       const chips = takeFiles();
       const useThink = think;
-      // The Think choice is for this message only.
+      const useWeb = web;
+      // The Think and Web choices are for this message only.
       setThink(false);
-      void sendText(text, chips, useThink).then((ok) => {
+      setWeb(false);
+      void sendText(text, chips, useThink, useWeb).then((ok) => {
         // Refused: give the words and the files back.
         if (!ok) {
           setDraft((d) => (d === "" ? text : d));
@@ -268,7 +273,7 @@ export function ChatView({
         }
       });
     },
-    [sendText, takeFiles, restoreFiles, think],
+    [sendText, takeFiles, restoreFiles, think, web],
   );
 
   const pick = (text: string) => {
@@ -283,6 +288,23 @@ export function ChatView({
   };
 
   const pageModel = setup.model;
+  useEffect(() => {
+    let cancelled = false;
+    // Starting a new model: keep Web off until this page's model says it can use it.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset before asking which model this page uses
+    setCanUseWeb(false);
+    commands.webAvailable(conversationId ?? null).then(
+      (ok) => {
+        if (!cancelled) setCanUseWeb(ok);
+      },
+      () => {
+        // On error Web stays off.
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, pageModel?.modelId, pageModel?.name]);
   const readOnly = pageModel !== null && !pageModel.available;
   const refreshPage = chat.refresh;
   const switched = useCallback(() => {
@@ -549,6 +571,9 @@ export function ChatView({
           think={think}
           onThinkChange={setThink}
           canThink={pageModel === null ? true : pageModel.thinks}
+          web={web}
+          onWebChange={setWeb}
+          canUseWeb={canUseWeb}
         />
       </div>
     </div>
