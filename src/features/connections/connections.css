@@ -1,0 +1,235 @@
+/* Settings, Connections: rows for MCP programs, plus their dialogs. */
+
+.connections {
+  margin-top: var(--space-3);
+}
+
+.conn-empty {
+  margin-top: var(--space-4);
+  color: var(--ink-2);
+}
+
+.connections__add {
+  margin-top: var(--space-4);
+}
+
+.conn {
+  margin-top: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+}
+
+.conn__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.conn__name {
+  font-weight: var(--weight-medium);
+}
+
+.conn__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+.conn__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+
+.conn__status[data-kind="ready"] .conn__dot {
+  background: var(--accent);
+}
+
+.conn__status[data-kind="starting"] .conn__dot {
+  background: var(--warning);
+}
+
+.conn__status[data-kind="failed"] .conn__dot {
+  background: var(--danger);
+}
+
+.conn__status[data-kind="stopped"] .conn__dot {
+  background: var(--ink-3);
+}
+
+.conn__right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.conn__switch .setting--switch {
+  margin-top: 0;
+}
+
+.conn__switch .switch-row {
+  margin-top: 0;
+}
+
+.conn__switch .setting__help {
+  display: none;
+}
+
+.conn__meta {
+  margin-top: var(--space-1);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.conn__failed {
+  margin-top: var(--space-1);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.conn__toggle {
+  margin-top: var(--space-2);
+}
+
+.conn__toggle[aria-expanded="true"] .thought__chevron {
+  transform: rotate(90deg);
+}
+
+.conn__details {
+  margin-top: var(--space-2);
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--line);
+}
+
+.conn__tools {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.conn__tool + .conn__tool {
+  margin-top: var(--space-3);
+}
+
+.conn__tool-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.conn__tool-name {
+  font-family: var(--font-code);
+  font-size: var(--text-sm);
+}
+
+.conn__chip {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+.conn__ask-again {
+  height: auto;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.conn__tool-desc {
+  display: -webkit-box;
+  margin-top: var(--space-1);
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.conn__command {
+  margin: var(--space-2) 0;
+  padding: var(--space-2);
+  overflow-x: auto;
+  border-radius: 10px;
+  background: var(--code-background);
+  color: var(--code-foreground);
+  font-family: var(--font-code);
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.conn__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+/* Add a connection dialog */
+
+.conn-dialog {
+  width: min(36rem, calc(100vw - 2rem));
+}
+
+.conn-form {
+  margin-top: var(--space-2);
+}
+
+.conn-field {
+  display: block;
+  margin-top: var(--space-3);
+  margin-bottom: var(--space-1);
+  font-weight: var(--weight-medium);
+}
+
+.conn-input,
+.conn-textarea {
+  display: block;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--field);
+  color: var(--ink);
+  letter-spacing: normal;
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.conn-input:hover,
+.conn-textarea:hover {
+  border-color: color-mix(in srgb, var(--line) 50%, var(--ink-3));
+}
+
+.conn-input:focus-visible,
+.conn-textarea:focus-visible {
+  border-color: var(--accent);
+  outline-offset: 0;
+}
+
+.conn-textarea {
+  resize: vertical;
+}
+
+.conn-field__mono {
+  font-family: var(--font-code);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.conn-form__fields {
+  margin-top: var(--space-2);
+}
+
+.conn-form .conn__toggle {
+  margin-top: var(--space-3);
+}

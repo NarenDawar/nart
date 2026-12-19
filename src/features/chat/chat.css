@@ -341,6 +341,33 @@
   font-size: 0.8125rem;
 }
 
+/* A connection tool asking to run */
+
+.ask {
+  max-width: var(--measure-reply);
+  margin: var(--space-2) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.ask__title {
+  margin: 0 0 var(--space-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+}
+
+.ask__args {
+  max-height: 12lh;
+}
+
+.ask__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  flex-wrap: wrap;
+}
+
 .reply blockquote {
   padding-left: 1em;
   border-left: 1px solid var(--line);
