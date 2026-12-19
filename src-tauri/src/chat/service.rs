@@ -1278,12 +1278,12 @@ where
             "tool": conn.tool,
             "arguments": pretty_arguments(&call.arguments),
         });
+        let rx = conns.ask(reply_id.0, &call.id);
         emit(ChatStream::new(
             reply_id,
             StreamKind::ToolAsk,
             Some(ask.to_string()),
         ));
-        let rx = conns.ask(reply_id.0, &call.id);
         let decision = tokio::select! {
             _ = cancel.cancelled() => return None,
             d = rx => d.unwrap_or(mcp::asks::Decision::Deny),
