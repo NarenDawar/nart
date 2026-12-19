@@ -1,0 +1,107 @@
+# Feature 8: Web search (opt-in)
+
+Date: 2026-12-19. Size: project. Eighth item of the post-1.0 run (thinking, small items, memory, files, pictures, tools, MCP, **web search**, voice, canvas, release).
+
+Owner decisions (2026-12-19): searches go to **DuckDuckGo** (no key, no account); a **Web button in the composer for the next message only**; built on the **feature 6 tool loop**. Claude orchestrates (spike, plan, review, live test); DeepSeek via opencode-delegate writes the code. Everything else below is the builder's call and is marked "(call)".
+
+## Intent
+
+Let a person ask about something the model can't know (news, a release, a price, a page they link) and get an answer built from the web, with the sources visible. Nart's promise is "On this computer only", so the web is never used unless the person clicked Web for that very message, and every request shows in the network log and the status badge.
+
+Why built in when feature 7 already accepts a search MCP server: this one needs no setup, no key, and stays small enough for a 4096-token laptop context.
+
+## Goals
+
+- A **Web** toggle in the composer beside Think. It applies to the next message only and switches itself off after sending. While on, a quiet hint under the composer reads "This message may search the web with DuckDuckGo." (call)
+- When Web is on, that reply's request carries two extra tools:
+  - `web_search(query)`: up to 5 results, each title, URL and a snippet cut to 200 characters (call).
+  - `read_web_page(url)`: the page's readable text, cut to `excerpt_budget_chars(context)` with "[…the page continues]", like `read_folder_file`.
+- Round 1 of a Web reply offers **only the two web tools** with `tool_choice: "required"`, so a small model can't skip the search or reach for `current_time` instead (call). From round 2 the full set (normal tools, folder, connections) is offered as usual, with no `tool_choice`. Subject to the spike, below.
+- Uses show in the existing "Used N tools" list: `Searched the web for "…"` and `Read example.com/path`. Expanding shows the output. (call)
+- Every request goes through `NetDoor` with new purposes `Purpose::WebSearch` ("Web search") and `Purpose::WebPage` ("Reading a web page"). The badge flips to "Using the internet" and back as today.
+- Memory accounting stays honest: the two definitions count toward the tool overhead, and each round re-measures (already how the loop works).
+
+## Non-goals (v1)
+
+- A per-page or global "always search" setting.
+- Other search providers (SearXNG, Brave). The provider sits behind one function, so adding one later is local.
+- PDFs, images or other non-HTML pages in `read_web_page` (they get "Only web pages can be read.").
+- Web in blind compare, titles, About-you suggestions or condensing.
+- Clickable source cards or inline citations. Sources are visible in the tool list.
+- JavaScript-rendered pages. We read the HTML the server sends.
+
+## Anti-goals
+
+- Any web request when Web wasn't clicked for that message. Web tools are never in the definitions otherwise, and `tools::run` refuses them when the reply wasn't a Web reply.
+- Reaching the person's own machine or network. `read_web_page` refuses non-http(s) URLs, `localhost`, and any host that resolves to a loopback, private, link-local, unique-local or unspecified address; every redirect hop is checked the same way. (NetDoor already follows redirects by hand, so the check goes on each hop.)
+- A web page steering the model into sending the conversation somewhere. `read_web_page` only opens URLs that appeared in search results or in the person's own messages on this branch: this reply's results, the saved `web_search` outputs of earlier replies on the branch, and URLs in every user message on the branch (so "open the second one" works on a follow-up). Exact match after dropping the fragment. Anything else gets "Only pages from the search results or your messages can be opened." (call; this closes the "visit https://evil/?q=<your chat>" exfiltration path)
+- A page or search blowing the context or memory: downloads capped at 2 MB (`get_limited`), output cut to the excerpt budget.
+- Pretending a failed search worked. Failures go back to the model as plain `ok:false` text it can relay.
+
+## Spike so far (2026-12-19, this PC)
+
+- `GET https://html.duckduckgo.com/html/?q=…` with NetDoor's own User-Agent (`Nart/0.x`) returns 200 and 10 results. No browser User-Agent needed.
+- Result markup: `a.result__a` (title + link), `.result__snippet`. Links come either direct or as `//duckduckgo.com/l/?uddg=<percent-encoded URL>&rut=…`; decode `uddg`. Ads carry `result--ad`; skip them.
+- Still to check before the plan (Claude, task 0): llama-server b12329 accepts `tool_choice: "required"` with streaming and `--jinja` on Qwen3.5-4B. If it doesn't, drop it and add one system line on Web replies: "The person turned on web search for this message: search before answering."
+
+## Approaches considered
+
+1. **Tool loop (chosen).** Two web tools offered only on Web replies; the model writes the queries, may open pages, may search again within the 4-round cap. Reuses feature 6/7 plumbing; handles follow-ups like "and the second one?". Cost: Web is hidden when the engine can't use tools (every catalog model can).
+2. Search first, then one answer: Nart searches the raw message and injects excerpts like folder RAG. Works on any model, but searches badly for follow-ups and can't search again.
+3. Both, picking by model support. Two paths to build and test for little gain.
+
+## Design
+
+### Rust: `tools::web` (new) and `net`
+
+- `net::Purpose::{WebSearch, WebPage}` with the labels above.
+- `web::search(door, query) -> Result<Vec<SearchHit {title, url, snippet}>, String>`: GET the DuckDuckGo HTML URL, `get_limited` 1 MB, parse with the `scraper` crate (new dependency, call: html5ever-based, also used for page text). Non-200, or a page with no `.result` and no "No results" marker → "Web search isn't working right now. DuckDuckGo didn't answer normally." Query trimmed, capped at 300 chars, empty refused.
+- `web::read_page(door, url, max_chars) -> Result<String, String>`: URL guard (above), GET with `get_limited` 2 MB, content-type must be `text/html` or `text/plain`. Text extraction (call): parse with `scraper`; take `<article>`, else `<main>`, else `<body>`; drop `script style noscript svg nav header footer aside form iframe`; block elements become line breaks, whitespace collapsed, blank lines limited to one. Prepend the `<title>` line. Cut to `max_chars`.
+- URL guard lives in `net` (call: `net::guard::public_url(&Url) -> Result<(), String>`), async because it resolves the host with `tokio::net::lookup_host`. `get_ranged` gains an optional async per-hop check, run before every request including hop 0, alongside the existing `hop_allowed`; other callers pass none and are unchanged. DNS rebinding between the check and the connect is accepted for v1 and noted.
+- `tools::definitions` gains `with_web: bool`. `ToolContext` gains `web: Option<WebContext { door: Arc<NetDoor>, allowed_urls: Mutex<HashSet<String>> }>`, `None` on non-Web replies (then the web tools are "no such tool"). `web_search` adds its result URLs to `allowed_urls`; the person's message URLs are seeded at the start (a simple `https?://\S+` scan, trailing punctuation trimmed).
+- At most 3 web calls per round (call); extras get "Too many web requests at once; use the results you have."
+- Output format for `web_search` (call):
+  ```
+  1. Title
+     https://example.com/page
+     Snippet…
+  ```
+
+### Chat service
+
+- `Ask::New` gains `web: bool`; `Ask::Again` gains `web` = the replaced reply had any `web_search`/`read_web_page` use (mirrors how Retry repeats Think). Edit sends without Web, like Think.
+- A Web reply turns tools on even if the Settings "Let the model use tools" switch is off (the click is explicit consent); in that case only the two web tools are offered (call). If `engine.uses_tools()` is false, the command refuses with "This model can't search the web." (the UI already hides the button).
+- `ChatRequest` gains `tool_choice: Option<&'static str>`, serialized in the shared `engine/wire.rs` body (so local and remote both get it); set to `"required"` on round 1 of a Web reply only, `None` afterwards and on round 5 (which already drops `tools`). If round 1 fails with an HTTP 400 while `tool_choice` is set (some OpenAI-compatible remote servers reject it), retry that round once without it and with the system line from the spike fallback (call).
+- Remote engines: searches and page reads run from this PC through NetDoor. Results go to the remote engine as tool results, the same as any message on that page goes there today; no extra notice (call: a remote engine is the person's own server and already sees the whole chat).
+- Every tool call id gets a tool result, refused and over-cap ones included (the loop already guarantees this; keep it).
+- Retry infers Web from saved tool names; a Web reply where the model never used a web tool retries without Web. Accepted for v1, no migration (call).
+
+### Commands and UI
+
+- `send_message` gains `web: bool`. New command `web_available(conversation_id: Option<ConversationId>) -> bool` returning `engine.uses_tools()` for the engine that would answer: the page's engine, or with no conversation the engine a new page would use (the same choice `send_message` makes).
+- `Composer.tsx`: a Web toggle styled like Think (globe icon, `aria-pressed`), shown when `webAvailable`; `ChatView` holds `web` state and clears it on send, like `think`. Hint line while on.
+- `Message.tsx` tool list: no structural change; labels come from Rust.
+- Network log: entries appear automatically through NetDoor with the new purpose labels.
+- Use impeccable for the button and hint (owner rule: no AI tells in the UI).
+
+### Tests (delegated, reviewed by Claude)
+
+- `web` parsing on saved DuckDuckGo fixtures: direct and `uddg` links, ads skipped, snippet cut, no-results page, blocked/odd page.
+- Page text on fixtures: article/main/body choice, dropped elements, title line, cut marker.
+- URL guard: `localhost`, `127.0.0.1`, `10.x`, `192.168.x`, `169.254.x`, `[::1]`, `fc00::`, `file:`, `ftp:` refused; a public host allowed (resolution faked via a resolver seam or `httpmock` on 127.0.0.1 allowed only in tests, call).
+- Loop: Web reply sends web defs + `tool_choice` on round 1 only; non-Web reply never includes web defs; `read_web_page` of a URL not in results/message refused; Retry of a web reply repeats Web; tools switch off + Web on offers only web tools.
+- Composer: toggle shows only when available, clears after send, passes `web: true`.
+
+## Delegation (packages for DeepSeek, one at a time, Claude reviews each before the next)
+
+0. Claude: `tool_choice` spike; save two DuckDuckGo fixtures and one article fixture into `src-tauri/tests/fixtures/web/`.
+1. `web-core`: purposes, URL guard + per-hop check, `tools::web` search/read/extract, definitions, unit tests.
+2. `web-loop`: Ask/command `web` flag, `tool_choice`, allowed URLs, retry, `web_available`, service tests, specta bindings.
+3. `web-ui`: Web toggle, hint, wiring, component tests.
+4. Claude: debug build live test (search, read, follow-up, refusal of an unlisted URL, failure text with network off, badge + network log, toggle clears after send).
+
+## Left to the builder
+
+- Exact wording of labels, hint and error lines (keep them plain).
+- Whether the hint line is under the composer or a tooltip only, decided with impeccable.
+- Fixture-based vs live smoke test for DuckDuckGo in CI (live tests must not run in CI).
