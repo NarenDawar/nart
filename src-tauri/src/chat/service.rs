@@ -81,6 +81,8 @@ pub const WEB_SYSTEM_LINE: &str =
     "The person turned on web search for this message: search before answering.";
 pub const MSG_NO_WEB: &str = "This model can't search the web.";
 pub const MAX_WEB_CALLS_PER_ROUND: usize = 3;
+/// Added to the last tool result before the round that has no tools.
+const NO_MORE_TOOLS: &str = "\n\n[No more tools can be used in this reply. Answer now with what you have, and say plainly if something could not be found.]";
 pub const MSG_TOO_MANY_WEB: &str = "Too many web requests at once; use the results you have.";
 
 /// Ids of the messages a send created (or, for `regenerate`, reused).
@@ -1544,12 +1546,20 @@ pub async fn run_reply(
             this_round_content,
             round.calls,
         ));
-        let mut outputs = Vec::with_capacity(round_results.len());
-        for (call, used) in round_results {
-            outputs.push(used.output.clone());
+        // The next round goes without tools. Small models still write a call
+        // as text then, so the last result says plainly to answer now.
+        let last_round = rounds_with_tools + 1 >= MAX_TOOL_ROUNDS;
+        let count = round_results.len();
+        let mut outputs = Vec::with_capacity(count);
+        for (i, (call, used)) in round_results.into_iter().enumerate() {
+            let mut output = used.output;
+            if last_round && i + 1 == count {
+                output.push_str(NO_MORE_TOOLS);
+            }
+            outputs.push(output.clone());
             request
                 .messages
-                .push(ChatMessage::tool_result(call.id, used.output));
+                .push(ChatMessage::tool_result(call.id, output));
         }
         request.thinking_budget = None;
         let raw_prompt = match engine.count_chat_tokens(&request.messages).await {
@@ -2221,6 +2231,55 @@ Done."
         assert_eq!(
             second.messages[second.messages.len() - 2],
             ChatMessage::assistant_calls("Let me check.", calc_call_script_call())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_round_without_tools_is_told_to_answer() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        for _ in 0..MAX_TOOL_ROUNDS {
+            engine.push_script(calc_call_script());
+        }
+        engine.push_reply("42");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "6*7?",
+            &[],
+            false,
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        run_reply(&store, prepared, &|_| {}).await;
+        let requests = engine.requests();
+        assert_eq!(requests.len(), MAX_TOOL_ROUNDS + 1);
+        let last = requests.last().unwrap();
+        assert!(last.tools.is_none());
+        let results: Vec<_> = last
+            .messages
+            .iter()
+            .filter(|m| m.tool_call_id.is_some())
+            .collect();
+        assert_eq!(results.len(), MAX_TOOL_ROUNDS);
+        assert!(results.last().unwrap().content.ends_with(NO_MORE_TOOLS));
+        for earlier in &results[..results.len() - 1] {
+            assert!(!earlier.content.contains(NO_MORE_TOOLS));
+        }
+        // Rounds that still have tools are not told to stop.
+        assert!(
+            requests[MAX_TOOL_ROUNDS - 1]
+                .messages
+                .iter()
+                .all(|m| !m.content.contains(NO_MORE_TOOLS))
         );
     }
 
