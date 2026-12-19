@@ -45,6 +45,12 @@ Why built in when feature 7 already accepts a search MCP server: this one needs 
 - `tool_choice: "required"` (task 0, b12329, Qwen3.5 0.8B and 4B, streaming): **not enforced**. "hi there" streamed plain text, and worse, replies then ran to `max_tokens` (`finish_reason: length`) instead of stopping. An object `tool_choice` is rejected as the wrong type. So no `tool_choice`; the system line above is used instead. With it, 4B searched for "Who won the 2026 World Cup?" and answered "hi" and "explain how a zipper works" without searching, which matches "this message *may* search".
 - The no-results page still has one `div.result` with class `result--no-result`, inside `span.no-results`; skip it like ads.
 
+## Live test (2026-12-19, debug build)
+
+- Works: Web toggle (shows once the engine reports tool support, clears after send), hint line, `read_web_page` on a link in the message (Wikipedia, 370 KB, correct two-sentence answer, "Read en.wikipedia.org/wiki/Tide_pool", network log "Reading a web page" 200), refusal of an unlisted URL, plain answer when every search fails.
+- **Open problem: DuckDuckGo blocks the HTML endpoint quickly.** After about ten searches from this PC in one afternoon (spike plus the live test), every request got HTTP 202 with an `anomaly.js … cc=botnet` challenge page, for curl and the app alike. Nart reports it plainly ("Web search isn't working right now…"), but keyless DuckDuckGo is not reliable enough to be the only provider. Working around the challenge (browser User-Agent spoofing and similar) is ruled out. Owner decision pending on a second provider.
+- Found and fixed: on the round sent without tools, Qwen3.5 4B wrote `<tool_call>` XML as its answer. The last tool result now ends with "[No more tools can be used in this reply. Answer now…]".
+
 ## Approaches considered
 
 1. **Tool loop (chosen).** Two web tools offered only on Web replies; the model writes the queries, may open pages, may search again within the 4-round cap. Reuses feature 6/7 plumbing; handles follow-ups like "and the second one?". Cost: Web is hidden when the engine can't use tools (every catalog model can).
