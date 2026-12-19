@@ -54,6 +54,8 @@ struct State {
 #[derive(Default)]
 pub struct Manager {
     state: Mutex<State>,
+    pub(super) asks:
+        Mutex<HashMap<(i64, String), tokio::sync::oneshot::Sender<super::asks::Decision>>>,
 }
 
 impl Manager {

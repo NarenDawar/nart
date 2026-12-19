@@ -54,6 +54,31 @@ export const commands = {
 	 *  so picked files can be re-checked when the branch changes.
 	 */
 	pageRoom: (conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<PageRoom>("page_room", { conversationId, leafId }, options),
+	/**  Every connection, with its status, tools and token estimate. */
+	listConnections: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectionView[]>("list_connections", undefined, options),
+	/**  Reads pasted config text without saving anything. */
+	parseConnections: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<ServerSpec[]>("parse_connections", { text }, options),
+	/**  Saves every spec or none. They are unconfirmed and not started. */
+	addConnections: (specs: ServerSpec[], options?: InvokeOptions) => __TAURI_INVOKE<ConnectionView[]>("add_connections", { specs }, options),
+	/**  Marks the command line as accepted and starts the connection. */
+	confirmConnection: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionView>("confirm_connection", { id }, options),
+	/**
+	 *  Stops the connection, saves the new spec, and starts it again if the
+	 *  command line is still confirmed.
+	 */
+	updateConnection: (id: number, spec: ServerSpec, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionView>("update_connection", { id, spec }, options),
+	/**  Turns the connection on (starts it) or off (stops it). */
+	setConnectionEnabled: (id: number, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionView>("set_connection_enabled", { id, on }, options),
+	/**  Shows or hides one tool of the connection. */
+	setConnectionTool: (id: number, tool: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionView>("set_connection_tool", { id, tool, enabled }, options),
+	/**  Remembers (or forgets) that one tool may run without asking. */
+	setToolAlwaysAllow: (id: number, tool: string, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionView>("set_tool_always_allow", { id, tool, on }, options),
+	/**  Stops the connection and starts it again. */
+	restartConnection: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionView>("restart_connection", { id }, options),
+	/**  Stops the connection and deletes it. */
+	removeConnection: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_connection", { id }, options),
+	/**  Answers a pending approval card for a connection tool call. */
+	answerToolAsk: (replyId: MessageId, callId: string, decision: Decision, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("answer_tool_ask", { replyId, callId, decision }, options),
 	/**
 	 *  Starts a comparison of two installed models on one question and returns
 	 *  its id at once; the answers arrive through `compare://stream`. Which
@@ -351,6 +376,7 @@ export const commands = {
 export const events = {
 	chatStream: makeEvent<ChatStream, ChatStream>("chat://stream"),
 	compareStream: makeEvent<CompareStream, CompareStream>("compare://stream"),
+	connectionsStatus: makeEvent<ConnectionStatus, ConnectionStatus>("connections://status"),
 	engineDownload: makeEvent<FasterEngineProgress, FasterEngineProgress>("engine://download"),
 	netActivity: makeEvent<NetActivityEvent, NetActivityEvent>("net://activity"),
 	picturesAddonDownload: makeEvent<PictureAddonDownload, PictureAddonDownload>("pictures://addon-download"),
@@ -541,6 +567,35 @@ export type CondensationMark = {
 	summary: string,
 };
 
+/**  The `connections://status` event, on every status change. */
+export type ConnectionStatus = {
+	id: number,
+	status: Status,
+};
+
+/**  One tool of a connection, for its row in Settings. */
+export type ConnectionTool = {
+	name: string,
+	description: string,
+	enabled: boolean,
+	alwaysAllowed: boolean,
+};
+
+/**  One connection as Settings shows it. */
+export type ConnectionView = {
+	id: number,
+	name: string,
+	command: string,
+	args: string[],
+	envKeys: string[],
+	commandLine: string,
+	enabled: boolean,
+	confirmed: boolean,
+	status: Status,
+	tools: ConnectionTool[],
+	tokenEstimate: number,
+};
+
 export type ConversationId = number;
 
 export type ConversationSummary = {
@@ -553,6 +608,8 @@ export type ConversationSummary = {
 	pinned: boolean,
 	projectId: ProjectId | null,
 };
+
+export type Decision = "once" | "always" | "deny";
 
 /**
  *  How a delete that went through ended. `notice` is set when the pages and
@@ -1025,6 +1082,13 @@ export type SendResult = {
 	assistantMessageId: MessageId,
 };
 
+export type ServerSpec = {
+	name: string,
+	command: string,
+	args: string[],
+	env: { [key in string]: string },
+};
+
 /**
  *  What to change. A null field is left as it is.
  *  `context_override`: 0 goes back to automatic; otherwise the size in tokens.
@@ -1083,6 +1147,8 @@ export type SourceRef = {
 	startLine: number,
 };
 
+export type Status = { kind: "stopped" } | { kind: "starting" } | { kind: "ready" } | { kind: "failed"; message: string };
+
 /**  What a `ChatStream` event reports. */
 export type StreamKind = 
 /**  `text` is the next piece of the reply. */
@@ -1091,6 +1157,8 @@ export type StreamKind =
 "thinking" | 
 /**  A tool was used; `text` is the ToolUse as JSON. Comes between tokens. */
 "tool" | 
+/**  A connection tool wants to run; `text` is JSON {callId, server, tool, arguments}. Answer with answer_tool_ask. */
+"toolask" | 
 /**  The reply is complete. */
 "done" | 
 /**  The user stopped the reply; the partial text is kept. */

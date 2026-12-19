@@ -152,8 +152,18 @@ impl AppState {
         let door = Arc::new(NetDoor::new(store.clone())?);
         self.router.set_door(door.clone());
         let _ = self.door.set(door);
-        let _ = self.store.set(store);
+        let _ = self.store.set(store.clone());
         self.set_open_state(OpenState::Opened);
+        match mcp::store::list(&store) {
+            Ok(rows) => {
+                for row in rows {
+                    if row.enabled && row.confirmed {
+                        self.connections.start(store.clone(), row.id);
+                    }
+                }
+            }
+            Err(e) => crate::log_error!("connections could not be loaded: {e:?}"),
+        }
         Ok(())
     }
 
@@ -277,8 +287,9 @@ impl AppState {
 /// 2^53, so the cast is exact. Byte counts are below 2^53 too (8 PiB).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use commands::{
-        about, chat, compare, conversations, faster_engine, first_run, library, passphrase,
-        picture_addon, presets, privacy, projects, rag, remote, search_model, settings, updates,
+        about, chat, compare, connections, conversations, faster_engine, first_run, library,
+        passphrase, picture_addon, presets, privacy, projects, rag, remote, search_model, settings,
+        updates,
     };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
@@ -294,6 +305,17 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             chat::attachment_picture,
             chat::drop_attachment,
             chat::page_room,
+            connections::list_connections,
+            connections::parse_connections,
+            connections::add_connections,
+            connections::confirm_connection,
+            connections::update_connection,
+            connections::set_connection_enabled,
+            connections::set_connection_tool,
+            connections::set_tool_always_allow,
+            connections::restart_connection,
+            connections::remove_connection,
+            connections::answer_tool_ask,
             compare::start_compare,
             compare::stop_compare,
             compare::retry_compare,
@@ -394,7 +416,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::summon::SummonShown,
             crate::rag::index::IndexStatus,
             search_model::SearchModelDownload,
-            picture_addon::PictureAddonDownload
+            picture_addon::PictureAddonDownload,
+            connections::ConnectionStatus
         ])
         .dangerously_cast_bigints_to_number()
         // Every exported type is only ever sent from Rust, so one shape each.
@@ -475,6 +498,14 @@ pub fn run() {
             }
             builder.mount_events(app);
             let state = app.state::<AppState>();
+            let handle = app.handle().clone();
+            state.connections.on_change(Box::new(move |id, status| {
+                use tauri::Emitter as _;
+                let _ = handle.emit(
+                    <commands::connections::ConnectionStatus as tauri_specta::Event>::NAME,
+                    commands::connections::ConnectionStatus { id, status },
+                );
+            }));
             state
                 .router
                 .set_launcher(Arc::new(commands::first_run::SidecarLauncher::new(
@@ -503,7 +534,15 @@ pub fn run() {
                 event,
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
             ) {
-                shutdown_engine(&app.state::<AppState>());
+                let state = app.state::<AppState>();
+                shutdown_engine(&state);
+                tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        state.connections.stop_all(),
+                    )
+                    .await;
+                });
             }
         });
 }

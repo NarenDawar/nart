@@ -120,6 +120,47 @@ pub fn add(store: &Store, spec: &ServerSpec) -> Result<ServerRow> {
     get(store, id)
 }
 
+/// Adds every spec or none, in one transaction.
+pub fn add_many(store: &Store, specs: &[ServerSpec]) -> Result<Vec<ServerRow>> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::with_capacity(specs.len());
+    for spec in specs {
+        names.push(checked_name(&spec.name)?);
+    }
+    let mut guard = store.conn();
+    let tx = guard.transaction()?;
+    let mut ids = Vec::with_capacity(specs.len());
+    let created_at = now_ms();
+    for (spec, name) in specs.iter().zip(names) {
+        let taken: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM mcp_servers WHERE name = ?1 COLLATE NOCASE",
+                params![name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if taken.is_some() {
+            return Err(duplicate_message(&name));
+        }
+        let args = serde_json::to_string(&spec.args)?;
+        let env = serde_json::to_string(&spec.env)?;
+        tx.execute(
+            "INSERT INTO mcp_servers (name, command, args, env, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![name, spec.command, args, env, created_at],
+        )?;
+        ids.push(tx.last_insert_rowid());
+    }
+    tx.commit()?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        rows.push(get_in(&guard, id)?);
+    }
+    Ok(rows)
+}
+
 pub fn update_spec(store: &Store, id: i64, spec: &ServerSpec) -> Result<ServerRow> {
     let name = checked_name(&spec.name)?;
     let old = get(store, id)?;
