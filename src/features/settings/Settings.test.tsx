@@ -64,6 +64,7 @@ const BASE: SettingsView = {
   showAdvanced: false,
   toolsEnabled: true,
   contextOverride: null,
+  searxngUrl: null,
 };
 
 /** Every field null: the patch leaves it alone. */
@@ -75,6 +76,7 @@ const NONE = {
   showAdvanced: null,
   toolsEnabled: null,
   contextOverride: null,
+  searxngUrl: null,
 };
 
 /** What the fake backend has saved; each patch is merged into it. */
@@ -105,11 +107,14 @@ beforeEach(() => {
     maxChars: 160,
   });
   vi.mocked(commands.updateSettings).mockImplementation((patch) => {
-    const { contextOverride, ...rest } = patch;
+    const { contextOverride, searxngUrl, ...rest } = patch;
     const set = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null));
     saved = { ...saved, ...set };
     // 0 means automatic, which comes back as null.
     if (contextOverride !== null) saved = { ...saved, contextOverride: contextOverride || null };
+    if (searxngUrl !== null) {
+      saved = { ...saved, searxngUrl: searxngUrl === "" ? null : searxngUrl };
+    }
     return Promise.resolve(saved);
   });
   for (const a of ["data-theme", "data-text-size", "data-reading-width"])
@@ -222,4 +227,31 @@ test("the tools switch saves turning tools off", async () => {
   expect(sw).toBeChecked();
   await user.click(sw);
   expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, toolsEnabled: false });
+});
+
+test("saves a SearXNG address", async () => {
+  const user = userEvent.setup();
+  render(<Settings onDeleted={() => undefined} />);
+  const field = await screen.findByRole("textbox", { name: "Your own SearXNG server" });
+  expect(field).toHaveValue("");
+  await user.type(field, "http://localhost:8888");
+  await user.click(screen.getByRole("button", { name: "Save address" }));
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({
+    ...NONE,
+    searxngUrl: "http://localhost:8888",
+  });
+  expect(await screen.findByText("Saved.")).toBeInTheDocument();
+});
+
+test("Use DuckDuckGo clears the address", async () => {
+  const user = userEvent.setup();
+  seed({ ...BASE, searxngUrl: "http://localhost:8888/" });
+  render(<Settings onDeleted={() => undefined} />);
+  const field = await screen.findByRole("textbox", { name: "Your own SearXNG server" });
+  expect(field).toHaveValue("http://localhost:8888/");
+  await user.click(screen.getByRole("button", { name: "Use DuckDuckGo" }));
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({ ...NONE, searxngUrl: "" });
+  await vi.waitFor(() => {
+    expect(field).toHaveValue("");
+  });
 });

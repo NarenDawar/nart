@@ -17,6 +17,7 @@ function Harness(props: {
   web?: boolean;
   canUseWeb?: boolean;
   onWebChange?: (on: boolean) => void;
+  webProvider?: string;
 }) {
   const [value, setValue] = useState("");
   return (
@@ -34,6 +35,7 @@ function Harness(props: {
       web={props.web ?? false}
       onWebChange={props.onWebChange ?? (() => undefined)}
       canUseWeb={props.canUseWeb ?? false}
+      webProvider={props.webProvider ?? "DuckDuckGo"}
     />
   );
 }
@@ -103,6 +105,7 @@ test("a file chip names the file and its tokens and is removed from the keyboard
       web={false}
       onWebChange={() => undefined}
       canUseWeb={false}
+      webProvider="DuckDuckGo"
       files={[
         {
           id: 3,
@@ -171,6 +174,17 @@ test("shows the hint while Web is on", () => {
   ).not.toBeInTheDocument();
 });
 
+test("names the search provider", () => {
+  render(<Harness canUseWeb web webProvider="localhost:8888" />);
+  expect(
+    screen.getByText("This message may search the web with localhost:8888."),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Web" })).toHaveAttribute(
+    "title",
+    "Search the web for this message (localhost:8888)",
+  );
+});
+
 const pictureChip = {
   id: 5,
   filename: "shot.png",
@@ -217,6 +231,7 @@ function compose(props: {
       web={false}
       onWebChange={() => undefined}
       canUseWeb={false}
+      webProvider="DuckDuckGo"
       files={props.files ?? []}
       pictures={props.pictures ?? null}
       onPastePictures={props.onPastePictures}

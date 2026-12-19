@@ -16,7 +16,7 @@ export const commands = {
 	 */
 	sendMessage: (conversationId: ConversationId | null, parentId: MessageId | null, text: string, attachmentIds: number[], think: boolean, web: boolean, projectId: ProjectId | null, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("send_message", { conversationId, parentId, text, attachmentIds, think, web, projectId }, options),
 	/**  Whether the model that answers this page (or a new page) can use the web tools. */
-	webAvailable: (conversationId: ConversationId | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("web_available", { conversationId }, options),
+	webAvailable: (conversationId: ConversationId | null, options?: InvokeOptions) => __TAURI_INVOKE<WebAvailability>("web_available", { conversationId }, options),
 	/**  Write a new reply next to `assistant_message_id` (a new sibling). */
 	regenerate: (assistantMessageId: MessageId, options?: InvokeOptions) => __TAURI_INVOKE<SendResult>("regenerate", { assistantMessageId }, options),
 	/**
@@ -1094,6 +1094,7 @@ export type ServerSpec = {
 /**
  *  What to change. A null field is left as it is.
  *  `context_override`: 0 goes back to automatic; otherwise the size in tokens.
+ *  `searxng_url`: an empty address goes back to DuckDuckGo.
  */
 export type SettingsPatch = {
 	theme: ThemeChoice | null,
@@ -1103,6 +1104,7 @@ export type SettingsPatch = {
 	showAdvanced: boolean | null,
 	toolsEnabled: boolean | null,
 	contextOverride: number | null,
+	searxngUrl: string | null,
 };
 
 export type SettingsView = {
@@ -1114,6 +1116,8 @@ export type SettingsView = {
 	toolsEnabled: boolean,
 	/**  The context size asked for in Settings, or null for automatic. */
 	contextOverride: number | null,
+	/**  The person's own SearXNG server, or null for DuckDuckGo. */
+	searxngUrl: string | null,
 };
 
 /**  The `setup://download` event. */
@@ -1265,6 +1269,12 @@ export type UpdateView = {
 
 /**  The reader's choice once both answers are in. */
 export type Verdict = "a" | "b" | "tie" | "both_bad";
+
+/**  What the page's model can do with the web tools, and where web searches go. */
+export type WebAvailability = {
+	available: boolean,
+	provider: string,
+};
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

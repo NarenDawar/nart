@@ -34,6 +34,7 @@ vi.mock("./ipc/bindings", () => ({
     keepChatting: vi.fn(),
     getPageModel: vi.fn(),
     getPagePreset: vi.fn(),
+    webAvailable: vi.fn(),
     availableUpdate: vi.fn(),
     summonStatus: vi.fn(),
     setSummonShortcut: vi.fn(),
@@ -65,6 +66,10 @@ beforeEach(() => {
   vi.mocked(commands.listConversations).mockResolvedValue([]);
   vi.mocked(commands.listProjects).mockResolvedValue([]);
   vi.mocked(commands.pageRoom).mockResolvedValue({ room: 3000, limit: 3000 });
+  vi.mocked(commands.webAvailable).mockResolvedValue({
+    available: false,
+    provider: "DuckDuckGo",
+  });
   vi.mocked(commands.engineStatus).mockResolvedValue({
     phase: "ready",
     message: null,
@@ -79,6 +84,7 @@ beforeEach(() => {
     showAdvanced: false,
     toolsEnabled: true,
     contextOverride: null,
+    searxngUrl: null,
   });
   vi.mocked(commands.networkLog).mockResolvedValue([]);
   vi.mocked(commands.keyMode).mockResolvedValue({ passphrase: false });
