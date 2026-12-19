@@ -112,3 +112,19 @@ Why built in when feature 7 already accepts a search MCP server: this one needs 
 - Exact wording of labels, hint and error lines (keep them plain).
 - Whether the hint line is under the composer or a tooltip only, decided with impeccable.
 - Fixture-based vs live smoke test for DuckDuckGo in CI (live tests must not run in CI).
+
+## Addendum (2026-12-19): your own SearXNG server
+
+Owner approved after DuckDuckGo started bot-blocking. Small change, one DeepSeek package.
+
+- **Setting** `web_search_searxng` (Settings → Tools, field "Your own SearXNG server"): an http(s) base URL with a host and no query or fragment. Empty clears it. A bad value is refused on save with "Enter your SearXNG server's address, for example http://localhost:8888."
+- **When set, every Web search goes there, never to DuckDuckGo.** There's no silent fallback, because a person who set their own server must never have searches leak to DuckDuckGo.
+- **Request:** `GET {base}/search?q=…&format=json` through `NetDoor::get_limited` (`Purpose::WebSearch`). The server may be local or on the LAN: the person chose it. Result URLs are still opened only through the public-address guard.
+- **Parsing:** `results[].{title,url,content}`, with the same 5-hit, 200-char snippet and `format_hits` output as DuckDuckGo. Empty `results` gives "No results."
+- **Errors:**
+  - 403 (JSON format off): "Your SearXNG server doesn't allow JSON results. Add json to search.formats in its settings.yml."
+  - Can't connect: "Could not reach your SearXNG server at <base>."
+  - Other non-200: "Your SearXNG server answered with error <status>."
+  - Unreadable JSON: "Your SearXNG server sent an answer Nart could not read."
+- **Composer:** `web_available` returns `{ available, provider }`. The provider is "DuckDuckGo" or the server's host[:port]. The tooltip and hint name it.
+- **Not included:** a Test button, or falling back to DuckDuckGo.
