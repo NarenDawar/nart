@@ -1,6 +1,7 @@
 pub mod calc;
 pub mod clock;
 pub mod folder;
+pub mod web;
 
 use crate::store::Store;
 use crate::store::projects::ProjectId;
@@ -29,6 +30,7 @@ pub struct ToolContext<'a> {
     pub store: &'a Store,
     pub folder_project: Option<ProjectId>,
     pub context_size: u32,
+    pub web: Option<&'a web::WebContext>,
 }
 
 pub fn definitions(with_folder: bool) -> Value {
@@ -118,6 +120,23 @@ fn no_such_tool(call: &ToolCall) -> ToolUse {
     )
 }
 
+fn web_label_url(raw: &str) -> String {
+    let Some(normalized) = web::normalize_url(raw) else {
+        return raw.to_string();
+    };
+    let Ok(url) = url::Url::parse(&normalized) else {
+        return raw.to_string();
+    };
+    let host = url.host_str().unwrap_or("");
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let path = url.path();
+    if path == "/" {
+        format!("{host}{port}")
+    } else {
+        format!("{host}{port}{path}")
+    }
+}
+
 pub async fn run(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolUse {
     let args: Value = if call.arguments.trim().is_empty() {
         json!({})
@@ -196,6 +215,69 @@ pub async fn run(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolUse {
                 }
             }
         },
+        "web_search" => {
+            let Some(web) = ctx.web else {
+                return no_such_tool(call);
+            };
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if query.is_empty() {
+                return tool_use(
+                    &call.name,
+                    format!("Tried to use {}", call.name),
+                    "Give something to search for.".into(),
+                    false,
+                );
+            }
+            let label = format!("Searched the web for \"{}\"", cut_label(query));
+            match web::search(&web.door, query).await {
+                Ok(hits) => {
+                    let mut allowed = web
+                        .allowed
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    for hit in &hits {
+                        allowed.insert(hit.url.clone());
+                    }
+                    tool_use(&call.name, label, web::format_hits(&hits), true)
+                }
+                Err(m) => tool_use(&call.name, label, m, false),
+            }
+        }
+        "read_web_page" => {
+            let Some(web) = ctx.web else {
+                return no_such_tool(call);
+            };
+            let Some(url) = args.get("url").and_then(Value::as_str) else {
+                return tool_use(
+                    &call.name,
+                    format!("Tried to use {}", call.name),
+                    "Give the page's address.".into(),
+                    false,
+                );
+            };
+            let shown = web_label_url(url);
+            let label = format!("Read {}", cut_label(&shown));
+            let Some(normalized) = web::normalize_url(url) else {
+                return tool_use(&call.name, label, web::NOT_LISTED.into(), false);
+            };
+            let listed = web
+                .allowed
+                .lock()
+                .map(|set| set.contains(&normalized))
+                .unwrap_or(false);
+            if !listed {
+                return tool_use(&call.name, label, web::NOT_LISTED.into(), false);
+            }
+            let max_chars = crate::chat::service::excerpt_budget_chars(ctx.context_size);
+            match web::read_page(&web.door, url, max_chars).await {
+                Ok(output) => tool_use(&call.name, label, output, true),
+                Err(m) => tool_use(&call.name, label, m, false),
+            }
+        }
         _ => no_such_tool(call),
     }
 }
@@ -235,6 +317,7 @@ mod tests {
             store: &store,
             folder_project: None,
             context_size: 4096,
+            web: None,
         };
         let call = ToolCall {
             id: "1".into(),
@@ -255,6 +338,7 @@ mod tests {
             store: &store,
             folder_project: None,
             context_size: 4096,
+            web: None,
         };
         let call = ToolCall {
             id: "1".into(),
@@ -274,6 +358,7 @@ mod tests {
             store: &store,
             folder_project: None,
             context_size: 4096,
+            web: None,
         };
         let call = ToolCall {
             id: "1".into(),
@@ -284,5 +369,55 @@ mod tests {
         assert!(!used.ok);
         assert_eq!(used.output, "There is no tool called read_folder_file.");
         assert_eq!(used.label, "Tried to use read_folder_file");
+    }
+
+    #[tokio::test]
+    async fn web_tools_are_unknown_without_web_context() {
+        let (_d, _k, store) = fresh();
+        let ctx = ToolContext {
+            store: &store,
+            folder_project: None,
+            context_size: 4096,
+            web: None,
+        };
+        for name in ["web_search", "read_web_page"] {
+            let call = ToolCall {
+                id: "1".into(),
+                name: name.into(),
+                arguments: "{}".into(),
+            };
+            let used = run(&ctx, &call).await;
+            assert!(!used.ok);
+            assert_eq!(used.output, format!("There is no tool called {name}."));
+        }
+    }
+
+    #[tokio::test]
+    async fn unlisted_url_is_refused() {
+        let (_d, store, door) = crate::net::tests::door();
+        let web_ctx = web::WebContext {
+            door: std::sync::Arc::new(door),
+            allowed: std::sync::Mutex::new(std::collections::HashSet::new()),
+        };
+        let ctx = ToolContext {
+            store: &store,
+            folder_project: None,
+            context_size: 4096,
+            web: Some(&web_ctx),
+        };
+        let call = ToolCall {
+            id: "1".into(),
+            name: "read_web_page".into(),
+            arguments: r#"{"url":"https://example.com/x"}"#.into(),
+        };
+        let used = run(&ctx, &call).await;
+        assert!(!used.ok);
+        assert_eq!(used.output, web::NOT_LISTED);
+        assert_eq!(used.label, "Read example.com/x");
+        assert!(
+            crate::store::network_log::list(&store, 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
