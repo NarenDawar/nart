@@ -46,6 +46,7 @@ vi.mock("./ipc/bindings", () => ({
   events: {
     engineDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    connectionsStatus: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     chatStream: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     setupDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     compareStream: { listen: vi.fn(() => Promise.resolve(() => undefined)) },

@@ -1297,7 +1297,9 @@ where
                 return Some(ToolUse {
                     name: call.name.clone(),
                     label: format!("Didn't allow {} ({})", conn.tool, conn.server),
-                    output: "The person didn't allow this.".to_string(),
+                    output:
+                        "The user chose not to run this tool. Don't retry it; answer without it."
+                            .to_string(),
                     ok: false,
                 });
             }
@@ -2472,7 +2474,10 @@ Done."
         assert!(!*called.lock().unwrap());
         assert_eq!(used.name, "files__read");
         assert_eq!(used.label, "Didn't allow read (files)");
-        assert_eq!(used.output, "The person didn't allow this.");
+        assert_eq!(
+            used.output,
+            "The user chose not to run this tool. Don't retry it; answer without it."
+        );
         assert!(!used.ok);
     }
 

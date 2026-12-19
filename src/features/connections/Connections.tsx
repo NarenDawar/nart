@@ -237,15 +237,6 @@ function RemoveConnectionDialog({
   );
 }
 
-/** Subscribes to connection status changes when the event exists. */
-function listenConnectionsStatus(onStatus: () => void): Promise<() => void> | null {
-  const source: unknown = events.connectionsStatus;
-  if (typeof source !== "object" || source === null || !("listen" in source)) return null;
-  const listen = source.listen;
-  if (typeof listen !== "function") return null;
-  return (listen as (cb: () => void) => Promise<() => void>)(onStatus);
-}
-
 /** Settings → Connections: add, confirm, list, switch, remove MCP programs. */
 export function Connections() {
   const [connections, setConnections] = useState<ConnectionView[] | null>(null);
@@ -271,15 +262,11 @@ export function Connections() {
 
   useEffect(() => {
     load();
-    const unlisten = listenConnectionsStatus(load);
+    const unlisten = events.connectionsStatus.listen(load);
     return () => {
-      if (unlisten !== null) {
-        void unlisten
-          .then((stop) => {
-            stop();
-          })
-          .catch(() => undefined);
-      }
+      void unlisten.then((stop) => {
+        stop();
+      });
     };
   }, [load]);
 
