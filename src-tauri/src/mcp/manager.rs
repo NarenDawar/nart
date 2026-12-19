@@ -107,7 +107,7 @@ impl Manager {
             listener(id, Status::Starting);
         }
         let me = Arc::clone(self);
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             me.run_start(store, id, run, cancel, stderr).await;
         });
     }
