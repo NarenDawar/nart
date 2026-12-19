@@ -29,6 +29,34 @@ import { errorText } from "../../ipc/errors";
 /* Stream store: one listener for the whole app                               */
 /* ------------------------------------------------------------------------ */
 
+/** A connection tool waiting for the person to allow or deny it. */
+export type ToolAsk = {
+  callId: string;
+  server: string;
+  tool: string;
+  arguments: string;
+};
+
+function parseToolAsk(text: string | null): ToolAsk | null {
+  try {
+    const raw: unknown = JSON.parse(text ?? "");
+    if (typeof raw === "object" && raw !== null) {
+      const o = raw as Record<string, unknown>;
+      if (
+        typeof o.callId === "string" &&
+        typeof o.server === "string" &&
+        typeof o.tool === "string" &&
+        typeof o.arguments === "string"
+      ) {
+        return { callId: o.callId, server: o.server, tool: o.tool, arguments: o.arguments };
+      }
+    }
+  } catch {
+    // A bad payload is ignored.
+  }
+  return null;
+}
+
 /** What the app has heard so far about one reply being written. */
 interface LiveReply {
   text: string;
@@ -45,6 +73,8 @@ interface LiveReply {
   lengthLimited: boolean;
   /** Tools used so far, in order. */
   tools: ToolUse[];
+  /** A connection tool waiting for an answer, or null. */
+  ask: ToolAsk | null;
 }
 
 type StreamListener = (ev: ChatStream) => void;
@@ -107,6 +137,7 @@ export class StreamStore {
       warning: null,
       lengthLimited: false,
       tools: [],
+      ask: null,
     };
     switch (ev.kind) {
       case "token":
@@ -118,13 +149,16 @@ export class StreamStore {
         l.thoughtStart ??= Date.now();
         break;
       case "done":
+        l.ask = null;
         l.end = "done";
         l.lengthLimited = ev.lengthLimited;
         break;
       case "stopped":
+        l.ask = null;
         l.end = "stopped";
         break;
       case "error":
+        l.ask = null;
         l.end = "error";
         l.error = ev.text;
         break;
@@ -132,12 +166,18 @@ export class StreamStore {
         l.warning = ev.text;
         break;
       case "tool":
+        l.ask = null;
         try {
           l.tools.push(JSON.parse(ev.text ?? "") as ToolUse);
         } catch {
           // A bad payload is ignored.
         }
         break;
+      case "toolask": {
+        const ask = parseToolAsk(ev.text);
+        if (ask !== null) l.ask = ask;
+        break;
+      }
     }
     this.live.set(id, l);
     for (const fn of this.listeners) fn(ev);
@@ -206,6 +246,8 @@ export interface ChatMessage {
   errorText: string | null;
   /** The reply was stopped at its length limit (known for replies written this session). */
   lengthLimited?: boolean;
+  /** A connection tool waiting for an answer, on a reply being written. */
+  ask?: ToolAsk | null;
 }
 
 export interface ChatView {
@@ -488,6 +530,7 @@ export function useChatStream(
           case "thinking":
           case "condensed":
           case "tool":
+          case "toolask":
             break;
         }
       }),
@@ -714,6 +757,7 @@ export function useChatStream(
             sources,
             marker,
             errorText: null,
+            ask: l.ask,
           };
         }
         return {

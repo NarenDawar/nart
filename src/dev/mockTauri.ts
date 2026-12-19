@@ -16,6 +16,7 @@ import type {
   CompareStream,
   CompareSummary,
   CompareView,
+  ConnectionView,
   ConversationSummary,
   HfFiles,
   HfRepo,
@@ -34,6 +35,7 @@ import type {
   SearchModelDownload,
   SearchModelStatus,
   SendResult,
+  ServerSpec,
   Thread,
   ThreadMessage,
   Verdict,
@@ -273,6 +275,8 @@ function emit(event: Omit<ChatStream, "lengthLimited"> & { lengthLimited?: boole
     h({ event: "chat://stream", id: 0, payload });
 }
 
+const pendingToolAsks = new Map<string, () => void>();
+
 const STREAM_TEXT =
   "Yes, May works well. The falls are at their fullest after the April rains, the trails are open, and the summer crowds have not arrived yet. Go midweek if you can, and start early.";
 
@@ -298,6 +302,8 @@ function streamReply(
   threads.set(threadId, t);
   const words = STREAM_TEXT.split(/(?= )/);
   const thoughts = think ? ["Let me", " work", " this out."] : [];
+  const askConnection = /\bconnection\b/i.test(userText);
+  const askCallId = `call-${String(replyId)}`;
   let thoughtIndex = 0;
   let i = 0;
   const tick = () => {
@@ -340,6 +346,20 @@ function streamReply(
   };
   setTimeout(() => {
     if (toolUse) emit({ assistantMessageId: replyId, kind: "tool", text: JSON.stringify(toolUse) });
+    if (askConnection) {
+      emit({
+        assistantMessageId: replyId,
+        kind: "toolask",
+        text: JSON.stringify({
+          callId: askCallId,
+          server: "files",
+          tool: "list_directory",
+          arguments: JSON.stringify({ path: "C:\\Users\\you\\Documents" }, null, 2),
+        }),
+      });
+      pendingToolAsks.set(askCallId, tick);
+      return;
+    }
     tick();
   }, 300);
   return { conversationId: threadId, userMessageId: userId, assistantMessageId: replyId };
@@ -506,6 +526,92 @@ function connectRemote(code: string, allowLanHttp: boolean): Promise<never> | Re
     reachable: true,
   };
   return remote;
+}
+
+// ---- connections (Settings → Connections) ----
+
+let connections: ConnectionView[] = [];
+let nextConnectionId = 1;
+
+function quoteArgument(arg: string): string {
+  return /\s/.test(arg) ? `"${arg}"` : arg;
+}
+
+function commandLineFor(command: string, args: string[]): string {
+  return [command, ...args].map(quoteArgument).join(" ");
+}
+
+function connectionTool(name: string, description: string): ConnectionView["tools"][number] {
+  return { name, description, enabled: true, alwaysAllowed: false };
+}
+
+function connectionViewFor(id: number, spec: ServerSpec): ConnectionView {
+  return {
+    id,
+    name: spec.name,
+    command: spec.command,
+    args: [...spec.args],
+    envKeys: Object.keys(spec.env),
+    commandLine: commandLineFor(spec.command, spec.args),
+    enabled: true,
+    confirmed: false,
+    status: { kind: "stopped" },
+    tools: [],
+    tokenEstimate: 0,
+  };
+}
+
+function findConnection(id: number): ConnectionView | undefined {
+  return connections.find((c) => c.id === id);
+}
+
+function emitConnectionStatus(c: ConnectionView) {
+  for (const h of handlers.get("connections://status") ?? [])
+    h({ event: "connections://status", id: 0, payload: { id: c.id, status: c.status } });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseConnectionsMock(text: string): Promise<never> | ServerSpec[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return presetError(
+      "That isn't a config Nart can read. Paste the JSON from Claude Desktop or Cursor.",
+    );
+  }
+  if (!isRecord(data))
+    return presetError(
+      "That isn't a config Nart can read. Paste the JSON from Claude Desktop or Cursor.",
+    );
+  const servers = isRecord(data["mcpServers"]) ? data["mcpServers"] : data;
+  const specs: ServerSpec[] = [];
+  for (const [rawName, rawEntry] of Object.entries(servers)) {
+    if (!isRecord(rawEntry))
+      return presetError(
+        "That isn't a config Nart can read. Paste the JSON from Claude Desktop or Cursor.",
+      );
+    if ("url" in rawEntry || rawEntry["type"] === "http")
+      return presetError("Nart can only run local connections for now.");
+    const command = rawEntry["command"];
+    if (typeof command !== "string" || command.trim() === "")
+      return presetError("Each connection needs a command to run.");
+    const name = rawName.trim();
+    if (name.length < 1 || name.length > 40)
+      return presetError("Connection names need 1 to 40 characters.");
+    const rawArgs = rawEntry["args"];
+    const args = Array.isArray(rawArgs) ? (rawArgs as unknown[]).map((a) => String(a)) : [];
+    const env: Record<string, string> = {};
+    if (isRecord(rawEntry["env"])) {
+      for (const [k, v] of Object.entries(rawEntry["env"])) env[k] = String(v);
+    }
+    specs.push({ name, command: command.trim(), args, env });
+  }
+  if (specs.length === 0) return presetError("That config does not list any connections.");
+  return specs;
 }
 
 // ---- page model ----
@@ -1933,6 +2039,99 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       }
       return clone(pageModelView(id)) as T;
     }
+    case "list_connections":
+      return clone(connections) as T;
+    case "parse_connections": {
+      const parsed = parseConnectionsMock(args["text"] as string);
+      return (parsed instanceof Promise ? parsed : clone(parsed)) as T;
+    }
+    case "add_connections": {
+      const specs = args["specs"] as ServerSpec[];
+      for (const spec of specs) {
+        if (connections.some((c) => c.name.toLowerCase() === spec.name.trim().toLowerCase()))
+          return presetError("A connection with that name already exists. Pick another name.");
+      }
+      const added = specs.map((spec) => connectionViewFor(nextConnectionId++, spec));
+      connections = [...connections, ...added];
+      return clone(added) as T;
+    }
+    case "confirm_connection": {
+      const c = findConnection(args["id"] as number);
+      if (!c) return presetError("That item no longer exists.");
+      c.confirmed = true;
+      c.enabled = true;
+      c.status = { kind: "ready" };
+      if (c.tools.length === 0) {
+        c.tools = [connectionTool("list_directory", "List the files in a folder.")];
+        c.tokenEstimate = 210;
+      }
+      emitConnectionStatus(c);
+      return clone(c) as T;
+    }
+    case "update_connection": {
+      const c = findConnection(args["id"] as number);
+      if (!c) return presetError("That item no longer exists.");
+      const spec = args["spec"] as ServerSpec;
+      c.name = spec.name;
+      c.command = spec.command;
+      c.args = [...spec.args];
+      c.envKeys = Object.keys(spec.env);
+      c.commandLine = commandLineFor(spec.command, spec.args);
+      c.confirmed = false;
+      c.status = { kind: "stopped" };
+      c.tools = [];
+      emitConnectionStatus(c);
+      return clone(c) as T;
+    }
+    case "set_connection_enabled": {
+      const c = findConnection(args["id"] as number);
+      if (!c) return presetError("That item no longer exists.");
+      c.enabled = args["on"] as boolean;
+      if (c.enabled) {
+        c.status = { kind: "ready" };
+        if (c.tools.length === 0) {
+          c.tools = [connectionTool("list_directory", "List the files in a folder.")];
+          c.tokenEstimate = 210;
+        }
+      } else {
+        c.status = { kind: "stopped" };
+      }
+      emitConnectionStatus(c);
+      return clone(c) as T;
+    }
+    case "set_connection_tool": {
+      const c = findConnection(args["id"] as number);
+      if (!c) return presetError("That item no longer exists.");
+      const tool = c.tools.find((t) => t.name === (args["tool"] as string));
+      if (tool) tool.enabled = args["enabled"] as boolean;
+      return clone(c) as T;
+    }
+    case "set_tool_always_allow": {
+      const c = findConnection(args["id"] as number);
+      if (!c) return presetError("That item no longer exists.");
+      const tool = c.tools.find((t) => t.name === (args["tool"] as string));
+      if (tool) tool.alwaysAllowed = args["on"] as boolean;
+      return clone(c) as T;
+    }
+    case "restart_connection": {
+      const c = findConnection(args["id"] as number);
+      if (!c) return presetError("That item no longer exists.");
+      c.status = { kind: "ready" };
+      emitConnectionStatus(c);
+      return clone(c) as T;
+    }
+    case "remove_connection": {
+      connections = connections.filter((c) => c.id !== (args["id"] as number));
+      return null as T;
+    }
+    case "answer_tool_ask": {
+      const callId = args["callId"] as string;
+      const resume = pendingToolAsks.get(callId);
+      if (!resume) return false as T;
+      pendingToolAsks.delete(callId);
+      resume();
+      return true as T;
+    }
     case "remote_status":
       return clone(remote) as T;
     case "check_remote_code": {
@@ -2137,9 +2336,17 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       return Promise.reject(
         appError("engine_unavailable", "No model is running yet. Choose a model, then try again."),
       );
-    case "stop_generation":
-      stopped.add(args["assistantMessageId"] as number);
+    case "stop_generation": {
+      const replyId = args["assistantMessageId"] as number;
+      stopped.add(replyId);
+      const callId = `call-${String(replyId)}`;
+      const pending = pendingToolAsks.get(callId);
+      if (pending) {
+        pendingToolAsks.delete(callId);
+        pending();
+      }
       return undefined as T;
+    }
     case "switch_branch":
       return clone(threads.get(1) ?? emptyThread(1)) as T;
     case "rename_conversation": {

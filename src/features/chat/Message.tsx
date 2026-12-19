@@ -1,10 +1,17 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { AttachmentRef, MessageId, PictureSize, ToolUse } from "../../ipc/bindings";
+import {
+  commands,
+  type AttachmentRef,
+  type Decision,
+  type MessageId,
+  type PictureSize,
+  type ToolUse,
+} from "../../ipc/bindings";
 import { Icon } from "../../icons";
 import { BranchSwitcher } from "./BranchSwitcher";
 import { CopyButton, Markdown } from "./markdown";
 import { SentPictures } from "./SentPictures";
-import type { ChatMessage } from "./useChatStream";
+import type { ChatMessage, ToolAsk } from "./useChatStream";
 
 /** Under a reply the engine stopped at its length limit (ruling R12). */
 export const MSG_LENGTH_LIMIT = "This reply stopped at its length limit.";
@@ -189,6 +196,68 @@ function ToolLine({ use }: { use: ToolUse }) {
   );
 }
 
+function ToolAskCard({ replyId, ask }: { replyId: MessageId; ask: ToolAsk }) {
+  const [answeredCall, setAnsweredCall] = useState<string | null>(null);
+  const allowOnce = useRef<HTMLButtonElement>(null);
+  const answered = answeredCall === ask.callId;
+
+  useEffect(() => {
+    allowOnce.current?.focus();
+  }, [ask.callId]);
+
+  const answer = async (decision: Decision) => {
+    if (answered) return;
+    setAnsweredCall(ask.callId);
+    try {
+      await commands.answerToolAsk(replyId, ask.callId, decision);
+    } catch {
+      // The card stays until the reply moves on.
+    }
+  };
+
+  return (
+    <div className="ask" role="group" aria-label="Allow this?">
+      <p className="ask__title">
+        <strong>{ask.server}</strong> wants to use <code>{ask.tool}</code>
+      </p>
+      <pre className="tools__output ask__args">{ask.arguments}</pre>
+      <div className="ask__actions">
+        <button
+          ref={allowOnce}
+          type="button"
+          className="text-button text-button--primary"
+          disabled={answered}
+          onClick={() => {
+            void answer("once");
+          }}
+        >
+          Allow once
+        </button>
+        <button
+          type="button"
+          className="text-button"
+          disabled={answered}
+          onClick={() => {
+            void answer("always");
+          }}
+        >
+          Always allow
+        </button>
+        <button
+          type="button"
+          className="text-button"
+          disabled={answered}
+          onClick={() => {
+            void answer("deny");
+          }}
+        >
+          Don't allow
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function AssistantMessage({
   item,
   busy,
@@ -262,6 +331,7 @@ function AssistantMessage({
           )}
         </div>
       )}
+      {item.ask != null && <ToolAskCard replyId={message.id} ask={item.ask} />}
       <div className="reply" data-streaming={streaming} data-empty={empty}>
         {!empty && <Markdown text={message.content} />}
         {streaming && empty && (

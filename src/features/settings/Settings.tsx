@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { APP_NAME } from "../../brand";
 import type { ReadingWidth, TextSize, ThemeChoice } from "../../ipc/bindings";
+import { Connections } from "../connections/Connections";
 import { Library } from "../library/Library";
 import { Presets } from "../presets/Presets";
 import { RemoteSettings } from "../remote/RemoteSettings";
@@ -297,6 +298,13 @@ export function Settings({
             checked={settings.toolsEnabled}
             onChange={(toolsEnabled) => void update({ toolsEnabled })}
           />
+        </section>
+
+        <section className="settings-section" aria-labelledby="set-connections">
+          <h2 className="settings-section__title" id="set-connections">
+            Connections
+          </h2>
+          <Connections />
         </section>
 
         <section className="settings-section" aria-labelledby="set-privacy">

@@ -1,8 +1,14 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Message } from "./Message";
-import type { ChatMessage } from "./useChatStream";
 import type { MessageStatus, Role, ToolUse } from "../../ipc/bindings";
+
+vi.mock("../../ipc/bindings", () => ({
+  commands: { answerToolAsk: vi.fn() },
+}));
+
+import { commands } from "../../ipc/bindings";
+import { Message } from "./Message";
+import type { ChatMessage, ToolAsk } from "./useChatStream";
 
 function item(role: Role, content: string, status: MessageStatus = "complete"): ChatMessage {
   return {
@@ -180,4 +186,59 @@ test("a failed tool use says it did not work", async () => {
 test("a reply without tool uses shows no Used text", () => {
   render(<Message {...handlers} item={item("assistant", "An answer")} />);
   expect(screen.queryByText(/Used/)).not.toBeInTheDocument();
+});
+
+function withAsk(ask: ToolAsk, content = "An answer"): ChatMessage {
+  const base = item("assistant", content, "streaming");
+  return { ...base, ask };
+}
+
+test("a pending tool ask shows the approval card and focuses Allow once", () => {
+  render(
+    <Message
+      {...handlers}
+      item={withAsk({
+        callId: "call-1",
+        server: "files",
+        tool: "list_directory",
+        arguments: '{"path":"C:\\\\Users"}',
+      })}
+    />,
+  );
+  const card = screen.getByRole("group", { name: "Allow this?" });
+  expect(within(card).getByText("files")).toBeInTheDocument();
+  expect(within(card).getByText("list_directory")).toBeInTheDocument();
+  expect(within(card).getByText('{"path":"C:\\\\Users"}')).toBeInTheDocument();
+  expect(within(card).getByRole("button", { name: "Allow once" })).toHaveFocus();
+});
+
+test("each approval button answers with its decision and disables the card", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.answerToolAsk).mockResolvedValue(true);
+  const answers = [
+    ["Allow once", "once"],
+    ["Always allow", "always"],
+    ["Don't allow", "deny"],
+  ] as const;
+  for (const [label, decision] of answers) {
+    vi.mocked(commands.answerToolAsk).mockClear();
+    const { unmount } = render(
+      <Message
+        {...handlers}
+        item={withAsk({
+          callId: `call-${decision}`,
+          server: "files",
+          tool: "read_file",
+          arguments: "{}",
+        })}
+      />,
+    );
+    const card = screen.getByRole("group", { name: "Allow this?" });
+    await user.click(within(card).getByRole("button", { name: label }));
+    expect(commands.answerToolAsk).toHaveBeenCalledWith(7, `call-${decision}`, decision);
+    expect(within(card).getByRole("button", { name: "Allow once" })).toBeDisabled();
+    expect(within(card).getByRole("button", { name: "Always allow" })).toBeDisabled();
+    expect(within(card).getByRole("button", { name: "Don't allow" })).toBeDisabled();
+    unmount();
+  }
 });
