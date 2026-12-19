@@ -16,7 +16,7 @@ Why built in when feature 7 already accepts a search MCP server: this one needs 
 - When Web is on, that reply's request carries two extra tools:
   - `web_search(query)`: up to 5 results, each title, URL and a snippet cut to 200 characters (call).
   - `read_web_page(url)`: the page's readable text, cut to `excerpt_budget_chars(context)` with "[…the page continues]", like `read_folder_file`.
-- Round 1 of a Web reply offers **only the two web tools** with `tool_choice: "required"`, so a small model can't skip the search or reach for `current_time` instead (call). From round 2 the full set (normal tools, folder, connections) is offered as usual, with no `tool_choice`. Subject to the spike, below.
+- A Web reply offers the two web tools alongside the usual set, and adds one system line: "The person turned on web search for this message: search before answering." (`tool_choice` was dropped after the spike, below.)
 - Uses show in the existing "Used N tools" list: `Searched the web for "…"` and `Read example.com/path`. Expanding shows the output. (call)
 - Every request goes through `NetDoor` with new purposes `Purpose::WebSearch` ("Web search") and `Purpose::WebPage` ("Reading a web page"). The badge flips to "Using the internet" and back as today.
 - Memory accounting stays honest: the two definitions count toward the tool overhead, and each round re-measures (already how the loop works).
@@ -42,7 +42,8 @@ Why built in when feature 7 already accepts a search MCP server: this one needs 
 
 - `GET https://html.duckduckgo.com/html/?q=…` with NetDoor's own User-Agent (`Nart/0.x`) returns 200 and 10 results. No browser User-Agent needed.
 - Result markup: `a.result__a` (title + link), `.result__snippet`. Links come either direct or as `//duckduckgo.com/l/?uddg=<percent-encoded URL>&rut=…`; decode `uddg`. Ads carry `result--ad`; skip them.
-- Still to check before the plan (Claude, task 0): llama-server b12329 accepts `tool_choice: "required"` with streaming and `--jinja` on Qwen3.5-4B. If it doesn't, drop it and add one system line on Web replies: "The person turned on web search for this message: search before answering."
+- `tool_choice: "required"` (task 0, b12329, Qwen3.5 0.8B and 4B, streaming): **not enforced**. "hi there" streamed plain text, and worse, replies then ran to `max_tokens` (`finish_reason: length`) instead of stopping. An object `tool_choice` is rejected as the wrong type. So no `tool_choice`; the system line above is used instead. With it, 4B searched for "Who won the 2026 World Cup?" and answered "hi" and "explain how a zipper works" without searching, which matches "this message *may* search".
+- The no-results page still has one `div.result` with class `result--no-result`, inside `span.no-results`; skip it like ads.
 
 ## Approaches considered
 
@@ -71,7 +72,7 @@ Why built in when feature 7 already accepts a search MCP server: this one needs 
 
 - `Ask::New` gains `web: bool`; `Ask::Again` gains `web` = the replaced reply had any `web_search`/`read_web_page` use (mirrors how Retry repeats Think). Edit sends without Web, like Think.
 - A Web reply turns tools on even if the Settings "Let the model use tools" switch is off (the click is explicit consent); in that case only the two web tools are offered (call). If `engine.uses_tools()` is false, the command refuses with "This model can't search the web." (the UI already hides the button).
-- `ChatRequest` gains `tool_choice: Option<&'static str>`, serialized in the shared `engine/wire.rs` body (so local and remote both get it); set to `"required"` on round 1 of a Web reply only, `None` afterwards and on round 5 (which already drops `tools`). If round 1 fails with an HTTP 400 while `tool_choice` is set (some OpenAI-compatible remote servers reject it), retry that round once without it and with the system line from the spike fallback (call).
+- Web replies append the system line to the system message. No engine or wire change.
 - Remote engines: searches and page reads run from this PC through NetDoor. Results go to the remote engine as tool results, the same as any message on that page goes there today; no extra notice (call: a remote engine is the person's own server and already sees the whole chat).
 - Every tool call id gets a tool result, refused and over-cap ones included (the loop already guarantees this; keep it).
 - Retry infers Web from saved tool names; a Web reply where the model never used a web tool retries without Web. Accepted for v1, no migration (call).
@@ -89,14 +90,14 @@ Why built in when feature 7 already accepts a search MCP server: this one needs 
 - `web` parsing on saved DuckDuckGo fixtures: direct and `uddg` links, ads skipped, snippet cut, no-results page, blocked/odd page.
 - Page text on fixtures: article/main/body choice, dropped elements, title line, cut marker.
 - URL guard: `localhost`, `127.0.0.1`, `10.x`, `192.168.x`, `169.254.x`, `[::1]`, `fc00::`, `file:`, `ftp:` refused; a public host allowed (resolution faked via a resolver seam or `httpmock` on 127.0.0.1 allowed only in tests, call).
-- Loop: Web reply sends web defs + `tool_choice` on round 1 only; non-Web reply never includes web defs; `read_web_page` of a URL not in results/message refused; Retry of a web reply repeats Web; tools switch off + Web on offers only web tools.
+- Loop: Web reply sends web defs + the system line; non-Web reply never includes web defs; `read_web_page` of a URL not in results/message refused; Retry of a web reply repeats Web; tools switch off + Web on offers only web tools.
 - Composer: toggle shows only when available, clears after send, passes `web: true`.
 
 ## Delegation (packages for DeepSeek, one at a time, Claude reviews each before the next)
 
 0. Claude: `tool_choice` spike; save two DuckDuckGo fixtures and one article fixture into `src-tauri/tests/fixtures/web/`.
 1. `web-core`: purposes, URL guard + per-hop check, `tools::web` search/read/extract, definitions, unit tests.
-2. `web-loop`: Ask/command `web` flag, `tool_choice`, allowed URLs, retry, `web_available`, service tests, specta bindings.
+2. `web-loop`: Ask/command `web` flag, system line, allowed URLs, retry, `web_available`, service tests, specta bindings.
 3. `web-ui`: Web toggle, hint, wiring, component tests.
 4. Claude: debug build live test (search, read, follow-up, refusal of an unlisted URL, failure text with network off, badge + network log, toggle clears after send).
 

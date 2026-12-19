@@ -1,0 +1,632 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+
+<!--[if IE 6]><html class="ie6" xmlns="http://www.w3.org/1999/xhtml"><![endif]-->
+<!--[if IE 7]><html class="lt-ie8 lt-ie9" xmlns="http://www.w3.org/1999/xhtml"><![endif]-->
+<!--[if IE 8]><html class="lt-ie9" xmlns="http://www.w3.org/1999/xhtml"><![endif]-->
+<!--[if gt IE 8]><!--><html xmlns="http://www.w3.org/1999/xhtml"><!--<![endif]-->
+<head>
+  <meta http-equiv="content-type" content="text/html; charset=UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=1" />
+  <meta name="referrer" content="origin" />
+  <meta name="HandheldFriendly" content="true" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>rust tokio lookup_host at DuckDuckGo</title>
+  <link title="DuckDuckGo (HTML)" type="application/opensearchdescription+xml" rel="search" href="//duckduckgo.com/opensearch_html_v2.xml" />
+  <link href="//duckduckgo.com/favicon.ico" rel="shortcut icon" />
+  <link rel="icon" href="//duckduckgo.com/favicon.ico" type="image/x-icon" />
+  <link id="icon60" rel="apple-touch-icon" href="//duckduckgo.com/assets/icons/meta/DDG-iOS-icon_60x60.png?v=2"/>
+  <link id="icon76" rel="apple-touch-icon" sizes="76x76" href="//duckduckgo.com/assets/icons/meta/DDG-iOS-icon_76x76.png?v=2"/>
+  <link id="icon120" rel="apple-touch-icon" sizes="120x120" href="//duckduckgo.com/assets/icons/meta/DDG-iOS-icon_120x120.png?v=2"/>
+  <link id="icon152" rel="apple-touch-icon" sizes="152x152" href="//duckduckgo.com/assets/icons/meta/DDG-iOS-icon_152x152.png?v=2"/>
+  <link rel="image_src" href="//duckduckgo.com/assets/icons/meta/DDG-icon_256x256.png">
+  <link rel="stylesheet" media="handheld, all" href="//duckduckgo.com/dist/h.40db1dfa329743dc7d0b.css" type="text/css"/>
+</head>
+
+<body class="body--html">
+  <a name="top" id="top"></a>
+
+  <form action="/html/" method="post">
+    <input type="text" name="state_hidden" id="state_hidden" />
+  </form>
+
+  <div>
+    <div class="site-wrapper-border"></div>
+
+    <div id="header" class="header cw header--html">
+      <a title="DuckDuckGo" href="/html/" class="header__logo-wrap"></a>
+
+      <form name="x" class="header__form" action="/html/" method="post">
+        <div class="search search--header">
+          <input name="q" autocomplete="off" class="search__input" id="search_form_input_homepage" type="text" value="rust tokio lookup_host" />
+          <input name="b" id="search_button_homepage" class="search__button search__button--html" value="" title="Search" alt="Search" type="submit" />
+        </div>
+
+        
+        
+        
+        
+
+        <div class="frm__select">
+          <select name="kl">
+            
+              <option value="" >All Regions</option>
+            
+              <option value="ar-es" >Argentina</option>
+            
+              <option value="au-en" >Australia</option>
+            
+              <option value="at-de" >Austria</option>
+            
+              <option value="be-fr" >Belgium (fr)</option>
+            
+              <option value="be-nl" >Belgium (nl)</option>
+            
+              <option value="br-pt" >Brazil</option>
+            
+              <option value="bg-bg" >Bulgaria</option>
+            
+              <option value="ca-en" >Canada (en)</option>
+            
+              <option value="ca-fr" >Canada (fr)</option>
+            
+              <option value="ct-ca" >Catalonia</option>
+            
+              <option value="cl-es" >Chile</option>
+            
+              <option value="cn-zh" >China</option>
+            
+              <option value="co-es" >Colombia</option>
+            
+              <option value="hr-hr" >Croatia</option>
+            
+              <option value="cz-cs" >Czech Republic</option>
+            
+              <option value="dk-da" >Denmark</option>
+            
+              <option value="ee-et" >Estonia</option>
+            
+              <option value="fi-fi" >Finland</option>
+            
+              <option value="fr-fr" >France</option>
+            
+              <option value="de-de" >Germany</option>
+            
+              <option value="gr-el" >Greece</option>
+            
+              <option value="hk-tzh" >Hong Kong</option>
+            
+              <option value="hu-hu" >Hungary</option>
+            
+              <option value="is-is" >Iceland</option>
+            
+              <option value="in-en" >India (en)</option>
+            
+              <option value="id-en" >Indonesia (en)</option>
+            
+              <option value="ie-en" >Ireland</option>
+            
+              <option value="il-en" >Israel (en)</option>
+            
+              <option value="it-it" >Italy</option>
+            
+              <option value="jp-jp" >Japan</option>
+            
+              <option value="kr-kr" >Korea</option>
+            
+              <option value="lv-lv" >Latvia</option>
+            
+              <option value="lt-lt" >Lithuania</option>
+            
+              <option value="my-en" >Malaysia (en)</option>
+            
+              <option value="mx-es" >Mexico</option>
+            
+              <option value="nl-nl" >Netherlands</option>
+            
+              <option value="nz-en" >New Zealand</option>
+            
+              <option value="no-no" >Norway</option>
+            
+              <option value="pk-en" >Pakistan (en)</option>
+            
+              <option value="pe-es" >Peru</option>
+            
+              <option value="ph-en" >Philippines (en)</option>
+            
+              <option value="pl-pl" >Poland</option>
+            
+              <option value="pt-pt" >Portugal</option>
+            
+              <option value="ro-ro" >Romania</option>
+            
+              <option value="ru-ru" >Russia</option>
+            
+              <option value="xa-ar" >Saudi Arabia</option>
+            
+              <option value="sg-en" >Singapore</option>
+            
+              <option value="sk-sk" >Slovakia</option>
+            
+              <option value="sl-sl" >Slovenia</option>
+            
+              <option value="za-en" >South Africa</option>
+            
+              <option value="es-ca" >Spain (ca)</option>
+            
+              <option value="es-es" >Spain (es)</option>
+            
+              <option value="se-sv" >Sweden</option>
+            
+              <option value="ch-de" >Switzerland (de)</option>
+            
+              <option value="ch-fr" >Switzerland (fr)</option>
+            
+              <option value="tw-tzh" >Taiwan</option>
+            
+              <option value="th-en" >Thailand (en)</option>
+            
+              <option value="tr-tr" >Turkey</option>
+            
+              <option value="us-en" >US (English)</option>
+            
+              <option value="us-es" >US (Spanish)</option>
+            
+              <option value="ua-uk" >Ukraine</option>
+            
+              <option value="uk-en" >United Kingdom</option>
+            
+              <option value="vn-en" >Vietnam (en)</option>
+            
+          </select>
+        </div>
+
+        <div class="frm__select frm__select--last">
+          <select class="" name="df">
+            
+              <option value="" selected>Any Time</option>
+            
+              <option value="d" >Past Day</option>
+            
+              <option value="w" >Past Week</option>
+            
+              <option value="m" >Past Month</option>
+            
+              <option value="y" >Past Year</option>
+            
+          </select>
+        </div>
+      </form>
+    </div>
+
+    
+
+    
+      <!-- Web results are present -->
+      <div>
+        <div class="serp__results">
+          <div id="links" class="results">
+            
+
+            
+              
+                <div class="result results_links results_links_deep result--ad ">
+  <div class="links_main links_deep result__body">
+    <h2 class="result__title"><a rel="nofollow" class="result__a" href="https://ads.example.com/buy">Sponsored: Buy Things Now</a></h2>
+    <a class="result__snippet" href="https://ads.example.com/buy">This is an advert and must be skipped.</a>
+  </div>
+</div>
+<div class="result results_links results_links_deep web-result ">
+                  <div class="links_main links_deep result__body"> <!-- This is the visible part -->
+                    
+                      <h2 class="result__title">
+                        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Ftokio%2Flatest%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=57e6b49148b82a8efbcd45b1e007e345f592866cdc0f483d7b4402795d76ef27">lookup_host in tokio::net - Rust - Docs.rs</a>
+                      </h2>
+
+                    
+
+                    
+                      <div class="result__extras">
+                        <div class="result__extras__url">
+                          <span class="result__icon">
+                            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Ftokio%2Flatest%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=57e6b49148b82a8efbcd45b1e007e345f592866cdc0f483d7b4402795d76ef27">
+                              <img class="result__icon__img" width="16" height="16" alt="" src="//external-content.duckduckgo.com/ip3/docs.rs.ico" name="i15" />
+                            </a>
+                          </span>
+                          <a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Ftokio%2Flatest%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=57e6b49148b82a8efbcd45b1e007e345f592866cdc0f483d7b4402795d76ef27">
+                            docs.rs/tokio/latest/tokio/net/fn.lookup_host.html
+                          </a>
+                          
+                        </div>
+                      </div>
+                    
+
+                    
+                      
+                        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Ftokio%2Flatest%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=57e6b49148b82a8efbcd45b1e007e345f592866cdc0f483d7b4402795d76ef27">Performs a DNS resolution. Performs a DNS resolution. The returned iterator may not actually yield any values depending on the outcome of any resolution performed. This API is not intended to cover all DNS use cases. Anything beyond the basic use case should be done with a specialized library. Examples To resolve a DNS entry:</a>
+                      
+                    
+
+                    <div class="clear"></div>
+                  </div>
+                </div>
+              
+            
+              
+                <div class="result results_links results_links_deep web-result ">
+                  <div class="links_main links_deep result__body"> <!-- This is the visible part -->
+                    
+                      <h2 class="result__title">
+                        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Ftokio_wasi%2Flatest%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=5c35b94eda4b8a66c27e5161343a779a5658d7b9e298bf1d7dec5435f5027f11">lookup_host in tokio::net - Rust - Docs.rs</a>
+                      </h2>
+
+                    
+
+                    
+                      <div class="result__extras">
+                        <div class="result__extras__url">
+                          <span class="result__icon">
+                            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Ftokio_wasi%2Flatest%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=5c35b94eda4b8a66c27e5161343a779a5658d7b9e298bf1d7dec5435f5027f11">
+                              <img class="result__icon__img" width="16" height="16" alt="" src="//external-content.duckduckgo.com/ip3/docs.rs.ico" name="i15" />
+                            </a>
+                          </span>
+                          <a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Ftokio_wasi%2Flatest%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=5c35b94eda4b8a66c27e5161343a779a5658d7b9e298bf1d7dec5435f5027f11">
+                            docs.rs/tokio_wasi/latest/tokio/net/fn.lookup_host.html
+                          </a>
+                          
+                        </div>
+                      </div>
+                    
+
+                    
+                      
+                        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Ftokio_wasi%2Flatest%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=5c35b94eda4b8a66c27e5161343a779a5658d7b9e298bf1d7dec5435f5027f11">This API is not intended to cover all DNS use cases. Anything beyond the basic use case should be done with a specialized library.</a>
+                      
+                    
+
+                    <div class="clear"></div>
+                  </div>
+                </div>
+              
+            
+              
+                <div class="result results_links results_links_deep web-result ">
+                  <div class="links_main links_deep result__body"> <!-- This is the visible part -->
+                    
+                      <h2 class="result__title">
+                        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Ftokio%2Drs%2Ftokio%2Fblob%2Fmaster%2Ftokio%2Fsrc%2Fnet%2Flookup_host.rs&amp;rut=9b28767835474b20848596d647ad09368e9aeb65814534aa99689f18d9f50fd1">tokio/tokio/src/net/lookup_host.rs at master · tokio-rs/tokio</a>
+                      </h2>
+
+                    
+
+                    
+                      <div class="result__extras">
+                        <div class="result__extras__url">
+                          <span class="result__icon">
+                            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Ftokio%2Drs%2Ftokio%2Fblob%2Fmaster%2Ftokio%2Fsrc%2Fnet%2Flookup_host.rs&amp;rut=9b28767835474b20848596d647ad09368e9aeb65814534aa99689f18d9f50fd1">
+                              <img class="result__icon__img" width="16" height="16" alt="" src="//external-content.duckduckgo.com/ip3/github.com.ico" name="i15" />
+                            </a>
+                          </span>
+                          <a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Ftokio%2Drs%2Ftokio%2Fblob%2Fmaster%2Ftokio%2Fsrc%2Fnet%2Flookup_host.rs&amp;rut=9b28767835474b20848596d647ad09368e9aeb65814534aa99689f18d9f50fd1">
+                            github.com/tokio-rs/tokio/blob/master/tokio/src/net/lookup_host.rs
+                          </a>
+                          
+                        </div>
+                      </div>
+                    
+
+                    
+                      
+                        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Ftokio%2Drs%2Ftokio%2Fblob%2Fmaster%2Ftokio%2Fsrc%2Fnet%2Flookup_host.rs&amp;rut=9b28767835474b20848596d647ad09368e9aeb65814534aa99689f18d9f50fd1">A runtime for writing reliable asynchronous applications with <b>Rust</b>. Provides I/O, networking, scheduling, timers, ... - <b>tokio</b>-rs/<b>tokio</b></a>
+                      
+                    
+
+                    <div class="clear"></div>
+                  </div>
+                </div>
+              
+            
+              
+                <div class="result results_links results_links_deep web-result ">
+                  <div class="links_main links_deep result__body"> <!-- This is the visible part -->
+                    
+                      <h2 class="result__title">
+                        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Frust%2Dcorpus.github.io%2Fqrates%2Fdoc%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=75029e121931471be62ed34679e4499b5f09b1d0a4b6de62dd19f79ad65bd4ed">tokio::net::lookup_host - Rust</a>
+                      </h2>
+
+                    
+
+                    
+                      <div class="result__extras">
+                        <div class="result__extras__url">
+                          <span class="result__icon">
+                            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Frust%2Dcorpus.github.io%2Fqrates%2Fdoc%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=75029e121931471be62ed34679e4499b5f09b1d0a4b6de62dd19f79ad65bd4ed">
+                              <img class="result__icon__img" width="16" height="16" alt="" src="//external-content.duckduckgo.com/ip3/rust-corpus.github.io.ico" name="i15" />
+                            </a>
+                          </span>
+                          <a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Frust%2Dcorpus.github.io%2Fqrates%2Fdoc%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=75029e121931471be62ed34679e4499b5f09b1d0a4b6de62dd19f79ad65bd4ed">
+                            rust-corpus.github.io/qrates/doc/tokio/net/fn.lookup_host.html
+                          </a>
+                          
+                        </div>
+                      </div>
+                    
+
+                    
+                      
+                        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Frust%2Dcorpus.github.io%2Fqrates%2Fdoc%2Ftokio%2Fnet%2Ffn.lookup_host.html&amp;rut=75029e121931471be62ed34679e4499b5f09b1d0a4b6de62dd19f79ad65bd4ed">Performs a DNS resolution. Performs a DNS resolution. The returned iterator may not actually yield any values depending on the outcome of any resolution performed. This API is not intended to cover all DNS use cases. Anything beyond the basic use case should be done with a specialized library. Examples To resolve a DNS entry:</a>
+                      
+                    
+
+                    <div class="clear"></div>
+                  </div>
+                </div>
+              
+            
+              
+                <div class="result results_links results_links_deep web-result ">
+                  <div class="links_main links_deep result__body"> <!-- This is the visible part -->
+                    
+                      <h2 class="result__title">
+                        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.serai.exchange%2Frust%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=4281e121737582fb7d3b15850febdc7496b8a8f35d6d88de66fe8374eb79e939">lookup_host.rs - source</a>
+                      </h2>
+
+                    
+
+                    
+                      <div class="result__extras">
+                        <div class="result__extras__url">
+                          <span class="result__icon">
+                            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.serai.exchange%2Frust%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=4281e121737582fb7d3b15850febdc7496b8a8f35d6d88de66fe8374eb79e939">
+                              <img class="result__icon__img" width="16" height="16" alt="" src="//external-content.duckduckgo.com/ip3/docs.serai.exchange.ico" name="i15" />
+                            </a>
+                          </span>
+                          <a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.serai.exchange%2Frust%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=4281e121737582fb7d3b15850febdc7496b8a8f35d6d88de66fe8374eb79e939">
+                            docs.serai.exchange/rust/src/tokio/net/lookup_host.rs.html
+                          </a>
+                          
+                        </div>
+                      </div>
+                    
+
+                    
+                      
+                        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.serai.exchange%2Frust%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=4281e121737582fb7d3b15850febdc7496b8a8f35d6d88de66fe8374eb79e939"><b>lookup_host</b>.rs 1 cfg_net! { 2 use crate::net::addr:: {self, ToSocketAddrs}; 3 4 use std::io; 5 use std::net::SocketAddr; 6 7 /// Performs a DNS resolution. 8 /// 9 ...</a>
+                      
+                    
+
+                    <div class="clear"></div>
+                  </div>
+                </div>
+              
+            
+              
+                <div class="result results_links results_links_deep web-result ">
+                  <div class="links_main links_deep result__body"> <!-- This is the visible part -->
+                    
+                      <h2 class="result__title">
+                        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Ftokio%2Drs%2Ftokio%2Fblob%2Fmaster%2Ftokio%2Ftests%2Fnet_lookup_host.rs&amp;rut=2beec834b8eac9a5592e6a1e34316487f56fdb1666792659c5d94da2e5725e36">tokio/tokio/tests/net_lookup_host.rs at master - GitHub</a>
+                      </h2>
+
+                    
+
+                    
+                      <div class="result__extras">
+                        <div class="result__extras__url">
+                          <span class="result__icon">
+                            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Ftokio%2Drs%2Ftokio%2Fblob%2Fmaster%2Ftokio%2Ftests%2Fnet_lookup_host.rs&amp;rut=2beec834b8eac9a5592e6a1e34316487f56fdb1666792659c5d94da2e5725e36">
+                              <img class="result__icon__img" width="16" height="16" alt="" src="//external-content.duckduckgo.com/ip3/github.com.ico" name="i15" />
+                            </a>
+                          </span>
+                          <a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Ftokio%2Drs%2Ftokio%2Fblob%2Fmaster%2Ftokio%2Ftests%2Fnet_lookup_host.rs&amp;rut=2beec834b8eac9a5592e6a1e34316487f56fdb1666792659c5d94da2e5725e36">
+                            github.com/tokio-rs/tokio/blob/master/tokio/tests/net_lookup_host.rs
+                          </a>
+                          
+                        </div>
+                      </div>
+                    
+
+                    
+                      
+                        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Ftokio%2Drs%2Ftokio%2Fblob%2Fmaster%2Ftokio%2Ftests%2Fnet_lookup_host.rs&amp;rut=2beec834b8eac9a5592e6a1e34316487f56fdb1666792659c5d94da2e5725e36">A runtime for writing reliable asynchronous applications with <b>Rust</b>. Provides I/O, networking, scheduling, timers, ... - <b>tokio</b>-rs/<b>tokio</b></a>
+                      
+                    
+
+                    <div class="clear"></div>
+                  </div>
+                </div>
+              
+            
+              
+                <div class="result results_links results_links_deep web-result ">
+                  <div class="links_main links_deep result__body"> <!-- This is the visible part -->
+                    
+                      <h2 class="result__title">
+                        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdoc.servo.org%2Ftokio%2Fnet%2Flookup_host%2Ffn.lookup_host.html&amp;rut=251e4889f70998a6a7996a0f70a7f0d91e888eafa8c0a2ea98671b3414cfd414">lookup_host in tokio::net::lookup_host - Rust</a>
+                      </h2>
+
+                    
+
+                    
+                      <div class="result__extras">
+                        <div class="result__extras__url">
+                          <span class="result__icon">
+                            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdoc.servo.org%2Ftokio%2Fnet%2Flookup_host%2Ffn.lookup_host.html&amp;rut=251e4889f70998a6a7996a0f70a7f0d91e888eafa8c0a2ea98671b3414cfd414">
+                              <img class="result__icon__img" width="16" height="16" alt="" src="//external-content.duckduckgo.com/ip3/doc.servo.org.ico" name="i15" />
+                            </a>
+                          </span>
+                          <a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdoc.servo.org%2Ftokio%2Fnet%2Flookup_host%2Ffn.lookup_host.html&amp;rut=251e4889f70998a6a7996a0f70a7f0d91e888eafa8c0a2ea98671b3414cfd414">
+                            doc.servo.org/tokio/net/lookup_host/fn.lookup_host.html
+                          </a>
+                          
+                        </div>
+                      </div>
+                    
+
+                    
+                      
+                        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdoc.servo.org%2Ftokio%2Fnet%2Flookup_host%2Ffn.lookup_host.html&amp;rut=251e4889f70998a6a7996a0f70a7f0d91e888eafa8c0a2ea98671b3414cfd414"><b>tokio</b>:: net:: <b>lookup_host</b> Function <b>lookup_host</b> Copy item path Source ... Expand description</a>
+                      
+                    
+
+                    <div class="clear"></div>
+                  </div>
+                </div>
+              
+            
+              
+                <div class="result results_links results_links_deep web-result ">
+                  <div class="links_main links_deep result__body"> <!-- This is the visible part -->
+                    
+                      <h2 class="result__title">
+                        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdoc.servo.org%2Ftokio%2Fnet%2Flookup_host%2F&amp;rut=28d54563b87d6729cc7fc7951231ad8d1f09268a1431395e85b74eef78213fd2">tokio::net::lookup_host - Rust</a>
+                      </h2>
+
+                    
+
+                    
+                      <div class="result__extras">
+                        <div class="result__extras__url">
+                          <span class="result__icon">
+                            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdoc.servo.org%2Ftokio%2Fnet%2Flookup_host%2F&amp;rut=28d54563b87d6729cc7fc7951231ad8d1f09268a1431395e85b74eef78213fd2">
+                              <img class="result__icon__img" width="16" height="16" alt="" src="//external-content.duckduckgo.com/ip3/doc.servo.org.ico" name="i15" />
+                            </a>
+                          </span>
+                          <a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdoc.servo.org%2Ftokio%2Fnet%2Flookup_host%2F&amp;rut=28d54563b87d6729cc7fc7951231ad8d1f09268a1431395e85b74eef78213fd2">
+                            doc.servo.org/tokio/net/lookup_host/
+                          </a>
+                          
+                        </div>
+                      </div>
+                    
+
+                    
+                      
+                        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdoc.servo.org%2Ftokio%2Fnet%2Flookup_host%2F&amp;rut=28d54563b87d6729cc7fc7951231ad8d1f09268a1431395e85b74eef78213fd2">API documentation for the <b>Rust</b> `<b>lookup_host</b>` mod in crate `<b>tokio</b>`.</a>
+                      
+                    
+
+                    <div class="clear"></div>
+                  </div>
+                </div>
+              
+            
+              
+                <div class="result results_links results_links_deep web-result ">
+                  <div class="links_main links_deep result__body"> <!-- This is the visible part -->
+                    
+                      <h2 class="result__title">
+                        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.chiark.greenend.org.uk%2F~ijackson%2Fquicksand%2Fd%2Fdoc%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=59ce93c4fb938a9a9af324bd87985c0a931f12dced2bd550a1612e54a06aee9e">lookup_host.rs.html -- source - chiark</a>
+                      </h2>
+
+                    
+
+                    
+                      <div class="result__extras">
+                        <div class="result__extras__url">
+                          <span class="result__icon">
+                            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.chiark.greenend.org.uk%2F~ijackson%2Fquicksand%2Fd%2Fdoc%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=59ce93c4fb938a9a9af324bd87985c0a931f12dced2bd550a1612e54a06aee9e">
+                              <img class="result__icon__img" width="16" height="16" alt="" src="//external-content.duckduckgo.com/ip3/www.chiark.greenend.org.uk.ico" name="i15" />
+                            </a>
+                          </span>
+                          <a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.chiark.greenend.org.uk%2F~ijackson%2Fquicksand%2Fd%2Fdoc%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=59ce93c4fb938a9a9af324bd87985c0a931f12dced2bd550a1612e54a06aee9e">
+                            www.chiark.greenend.org.uk/~ijackson/quicksand/d/doc/src/tokio/net/lookup_host.rs.html
+                          </a>
+                          
+                        </div>
+                      </div>
+                    
+
+                    
+                      
+                        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.chiark.greenend.org.uk%2F~ijackson%2Fquicksand%2Fd%2Fdoc%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=59ce93c4fb938a9a9af324bd87985c0a931f12dced2bd550a1612e54a06aee9e">Source to the <b>Rust</b> file `/home/rustcargo/.cargo/registry/src/github.com-1ecc6299db9ec823/<b>tokio</b>-.2.17/src/net/<b>lookup_host</b>.rs`.</a>
+                      
+                    
+
+                    <div class="clear"></div>
+                  </div>
+                </div>
+              
+            
+              
+                <div class="result results_links results_links_deep web-result ">
+                  <div class="links_main links_deep result__body"> <!-- This is the visible part -->
+                    
+                      <h2 class="result__title">
+                        <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fpages.pvv.ntnu.no%2FGrzegorz%2Fmpvipc%2Dasync%2Fmain%2Fdocs%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=beebbb7cb49199bc60d643c654c7235f5f8e6209d06803868f0128b3cf374f5d">lookup_host.rs - source</a>
+                      </h2>
+
+                    
+
+                    
+                      <div class="result__extras">
+                        <div class="result__extras__url">
+                          <span class="result__icon">
+                            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fpages.pvv.ntnu.no%2FGrzegorz%2Fmpvipc%2Dasync%2Fmain%2Fdocs%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=beebbb7cb49199bc60d643c654c7235f5f8e6209d06803868f0128b3cf374f5d">
+                              <img class="result__icon__img" width="16" height="16" alt="" src="//external-content.duckduckgo.com/ip3/pages.pvv.ntnu.no.ico" name="i15" />
+                            </a>
+                          </span>
+                          <a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fpages.pvv.ntnu.no%2FGrzegorz%2Fmpvipc%2Dasync%2Fmain%2Fdocs%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=beebbb7cb49199bc60d643c654c7235f5f8e6209d06803868f0128b3cf374f5d">
+                            pages.pvv.ntnu.no/Grzegorz/mpvipc-async/main/docs/src/tokio/net/lookup_host.rs.html
+                          </a>
+                          
+                        </div>
+                      </div>
+                    
+
+                    
+                      
+                        <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fpages.pvv.ntnu.no%2FGrzegorz%2Fmpvipc%2Dasync%2Fmain%2Fdocs%2Fsrc%2Ftokio%2Fnet%2Flookup_host.rs.html&amp;rut=beebbb7cb49199bc60d643c654c7235f5f8e6209d06803868f0128b3cf374f5d">Source of the <b>Rust</b> file `/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/<b>tokio</b>-1.47.1/src/net/<b>lookup_host</b>.rs`.</a>
+                      
+                    
+
+                    <div class="clear"></div>
+                  </div>
+                </div>
+              
+            
+
+            
+              
+              
+                <div class="nav-link">
+                  <form action="/html/" method="post">
+                    <input type="submit" class='btn btn--alt' value="Next" />
+                    <input type="hidden" name="q" value="rust tokio lookup_host" />
+                    <input type="hidden" name="s" value="10" />
+                    <input type="hidden" name="nextParams" value="" />
+                    <input type="hidden" name="v" value="l" />
+                    <input type="hidden" name="o" value="json" />
+                    <input type="hidden" name="dc" value="11" />
+                    <input type="hidden" name="api" value="d.js" />
+                    <input type="hidden" name="vqd" value="4-248588085226352042939419723569257383833" />
+
+                    
+                    
+                    
+                      <input name="kl" value="wt-wt" type="hidden" />
+                    
+                    
+                    
+                    
+                  </form>
+                </div>
+              
+            
+
+            <div class="feedback-btn">
+              <a rel="nofollow" href="//duckduckgo.com/feedback.html" target="_new">Feedback</a>
+            </div>
+            <div class="clear"></div>
+          </div>
+        </div>
+      </div> <!-- links wrapper //-->
+    
+  </div>
+
+  <div id="bottom_spacing2"></div>
+
+  
+    <img src="//duckduckgo.com/t/sl_h"/>
+  
+</body>
+</html>

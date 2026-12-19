@@ -4,7 +4,7 @@
 
 **Goal:** A composer Web toggle that lets the next reply search DuckDuckGo and read pages through the existing tool loop.
 
-**Architecture:** Two new tools (`web_search`, `read_web_page`) in `src-tauri/src/tools/web.rs`, offered only on Web replies. Requests go through `NetDoor` with a new public-address guard checked on every hop. The chat service gains a `web` flag on `Ask`, a `tool_choice` on round 1, and an allow-list of openable URLs. The UI adds one toggle beside Think.
+**Architecture:** Two new tools (`web_search`, `read_web_page`) in `src-tauri/src/tools/web.rs`, offered only on Web replies. Requests go through `NetDoor` with a new public-address guard checked on every hop. The chat service gains a `web` flag on `Ask`, a system line on Web replies, and an allow-list of openable URLs. The UI adds one toggle beside Think.
 
 **Tech Stack:** Rust (Tauri 2, tokio, reqwest via NetDoor), `dom_query` 0.30 for HTML (already in the tree through wry: no new html5ever copy), React/TS with tauri-specta bindings.
 
@@ -42,10 +42,10 @@
 - Create: `src-tauri/tests/fixtures/web/ddg_results.html`, `ddg_no_results.html`, `article.html`
 - Modify: spec "Spike so far" section with the result.
 
-- [ ] **Step 1:** Start the bundled llama-server (b12329, `--jinja`, Qwen3.5-4B) and POST a streaming chat with one tool and `"tool_choice":"required"` to "hi". Expected: a `tool_calls` delta. Record pass/fail in the spec.
-- [ ] **Step 2:** If it fails, change Task 3 to omit `tool_choice` and always add the fallback system line on Web replies.
-- [ ] **Step 3:** Save fixtures: a real results page (with at least one `uddg` link; add one hand-made `result--ad` block), a no-results page, a long article page. Strip anything personal.
-- [ ] **Step 4:** Commit `test: web search fixtures and tool_choice spike`.
+- [x] **Step 1:** Start the bundled llama-server (b12329, `--jinja`, Qwen3.5-4B) and POST a streaming chat with one tool and `"tool_choice":"required"` to "hi". Expected: a `tool_calls` delta. Record pass/fail in the spec.
+- [x] **Step 2:** (It failed: not enforced while streaming, and replies ran to max_tokens.) Change Task 3 to omit `tool_choice` and always add the fallback system line on Web replies.
+- [x] **Step 3:** Save fixtures: a real results page (with at least one `uddg` link; add one hand-made `result--ad` block), a no-results page, a long article page. Strip anything personal.
+- [x] **Step 4:** Commit `test: web search fixtures and tool_choice spike`.
 
 ### Task 1 (Claude, security): public-address guard in NetDoor
 
@@ -74,7 +74,7 @@
 - Consumes: `NetDoor::get_public_limited`, `NetDoor::get_limited`, `Purpose::{WebSearch, WebPage}` (Task 1); `excerpt_budget_chars`.
 - Produces (in `tools::web`):
   - `pub struct SearchHit { pub title: String, pub url: String, pub snippet: String }`
-  - `pub fn parse_results(html: &str) -> Result<Vec<SearchHit>, String>`: `.result` blocks without class `result--ad`; title/link from `a.result__a`, snippet from `.result__snippet`; links starting `//duckduckgo.com/l/` take the percent-decoded `uddg` param; protocol-relative links get `https:`; max 5; snippet cut to 200 chars. Zero results: `Ok(vec![])` only if the page has the `.no-results` element, else `Err(<search failure text>)`.
+  - `pub fn parse_results(html: &str) -> Result<Vec<SearchHit>, String>`: `.result` blocks without class `result--ad`; title/link from `a.result__a`, snippet from `.result__snippet`; links starting `//duckduckgo.com/l/` take the percent-decoded `uddg` param; protocol-relative links get `https:`; max 5; snippet cut to 200 chars. Also skip blocks with class `result--no-result`. Zero results: `Ok(vec![])` only if the page has the `.no-results` element, else `Err(<search failure text>)`.
   - `pub fn format_hits(hits: &[SearchHit]) -> String`: numbered blocks as in the spec; empty → `"No results."`.
   - `pub fn page_text(html: &str, max_chars: usize) -> String`: title line, then text of `article` else `main` else `body` with `script style noscript svg nav header footer aside form iframe` removed; block elements (`p div li h1-h6 br tr section pre blockquote`) end lines; whitespace collapsed; at most one blank line; cut with `"\n[…the page continues]"`. `text/plain` bodies skip parsing.
   - `pub async fn search(door: &NetDoor, query: &str) -> Result<Vec<SearchHit>, String>`
@@ -92,25 +92,23 @@
 ### Task 3 (DeepSeek package `web-loop`): Web replies in the chat service
 
 **Files:**
-- Modify: `src-tauri/src/engine/mod.rs` (`ChatRequest.tool_choice`), `engine/wire.rs` (`chat_body`), every `ChatRequest` literal (about_suggest.rs:104, memory.rs:154, service.rs:899, titles.rs:71, compare/run.rs:268, calibrate.rs:56, fake.rs:214, llama.rs:520/804, remote.rs:494, wire.rs tests) with `tool_choice: None`; `chat/service.rs`; `commands/chat.rs`; `lib.rs` (register `web_available`); `src/ipc/bindings.ts` (regenerated).
+- Modify: `chat/service.rs`; `commands/chat.rs`; `lib.rs` (register `web_available`); `src/ipc/bindings.ts` (regenerated).
 
 **Interfaces:**
 - Consumes: Task 2 `tools::web::{definitions, WebContext, normalize_url}`, `ToolContext.web`.
 - Produces:
-  - `ChatRequest.tool_choice: Option<&'static str>`; `chat_body` sets `body["tool_choice"]` only when `Some`.
   - `Ask::New { …, web: bool }`, `Ask::Again { user, think, web }`; `send_message(…, think: bool, web: bool, project, sources)` in service.
   - `PreparedReply::attach_door(&mut self, door: Arc<NetDoor>)`: required for Web replies; commands call it next to `add_connections`.
   - Command `send_message(…, think: bool, web: bool, project_id)`; new command `web_available(conversation_id: Option<ConversationId>) -> Result<bool, AppError>` = `engines.engine_for(conversation_id)?.uses_tools().await`.
 - Behaviour (service):
   - Web reply and `!engine.uses_tools()` → `Err` with the can't-search text.
-  - Web reply: tools on regardless of `tools_enabled`; definitions = (normal set if `tools_enabled`) + `web::definitions()`; overhead counts that full array. Round 1 request `tools` = `web::definitions()` only, `tool_choice = Some("required")`; later rounds full array, `tool_choice = None`; round 5 unchanged (no tools).
-  - Connections are added only when `tools_enabled` (unchanged), and only from round 2 on Web replies.
+  - Web reply: tools on regardless of `tools_enabled`; definitions = (normal set if `tools_enabled`) + `web::definitions()` on every round; overhead counts that array; round 5 unchanged (no tools). The fallback system line is appended (after a blank line) to the system message, and counted in the memory check.
+  - Connections are added only when `tools_enabled` (unchanged).
   - Allowed URLs seeded in `prepare` from `tree::path_to` of the branch: every user message's text (`https?://\S+`, trailing `.,;:!?)]}'"` trimmed, then `normalize_url`) plus the new message text, plus every earlier assistant message's `tool_uses` with name `web_search` (scan their `output` with the same URL regex).
   - More than 3 web calls in one round: the 4th+ get `ok:false` with the over-cap text (still one tool result per call id).
-  - Round 1 of a Web reply ends in `StreamEvent::Error` with no tokens: retry that round once with `tool_choice = None` and the fallback system line appended to the system message.
   - `regenerate`: `web = reply.tool_uses.iter().any(|u| u.name == "web_search" || u.name == "read_web_page")`. `edit_message` sends `web: false`.
 
-- [ ] **Step 1: Failing tests** in `chat/service.rs` tests (FakeEngine `with_tools(true)`; no real network, web calls in tests go only to unlisted URLs or are not executed): `web_reply_sends_web_tools_and_required_on_round_one` (requests[0].tools has exactly the two names, `tool_choice == Some("required")`); `later_rounds_get_full_tools_and_no_choice` (round 1 script: a `read_web_page` call to an unlisted URL; round 2: text. Assert requests[1].tool_choice is None and its tools include `calculate`); `plain_reply_never_has_web_tools`; `web_reply_works_with_tools_setting_off` (setting off → requests[0] tools = web only, requests[1] tools = web only); `cannot_search_without_tool_support` (Err text); `search_results_unlock_their_pages` (unit test of the seeding helper `fn allowed_urls(branch: &[Message], new_text: &str) -> HashSet<String>` with an assistant message whose `web_search` output holds a URL); `earlier_results_on_the_branch_are_openable` (same helper, result from two turns back); `fourth_web_call_in_a_round_is_refused`; `regenerate_repeats_web`; `wire.rs`: `chat_body_sends_tool_choice_only_when_set`.
+- [ ] **Step 1: Failing tests** in `chat/service.rs` tests (FakeEngine `with_tools(true)`; no real network, web calls in tests go only to unlisted URLs or are not executed): `web_reply_offers_web_tools_and_the_system_line` (requests[0].tools names include `web_search`, `read_web_page` and `calculate`; the first message is system and ends with the fallback line); `plain_reply_never_has_web_tools`; `web_reply_works_with_tools_setting_off` (setting off → requests[0] tool names are exactly `web_search`, `read_web_page`); `cannot_search_without_tool_support` (Err text); `search_results_unlock_their_pages` (unit test of the seeding helper `fn allowed_urls(branch: &[Message], new_text: &str) -> HashSet<String>` with an assistant message whose `web_search` output holds a URL); `earlier_results_on_the_branch_are_openable` (same helper, result from two turns back); `fourth_web_call_in_a_round_is_refused`; `regenerate_repeats_web`.
 - [ ] **Step 2:** `cargo test -p localchat` → new tests FAIL.
 - [ ] **Step 3:** Implement; regenerate bindings (`cargo test -p localchat export_bindings` or the documented command at lib.rs:554).
 - [ ] **Step 4:** `cargo test -p localchat` all PASS; `cargo clippy --all-targets -- -D warnings` clean; `pnpm tsc --noEmit` clean.

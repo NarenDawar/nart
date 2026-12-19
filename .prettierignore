@@ -12,3 +12,6 @@ remote/kaggle/connection-code.md
 .pytest_cache/
 # Brand SVGs are generated outlines; the scripts are one-off tools.
 brand/
+
+# Captured web pages used as test fixtures; kept byte-for-byte.
+src-tauri/tests/fixtures/web/
