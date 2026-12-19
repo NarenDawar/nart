@@ -14,6 +14,9 @@ function Harness(props: {
   think?: boolean;
   canThink?: boolean;
   onThinkChange?: (on: boolean) => void;
+  web?: boolean;
+  canUseWeb?: boolean;
+  onWebChange?: (on: boolean) => void;
 }) {
   const [value, setValue] = useState("");
   return (
@@ -28,6 +31,9 @@ function Harness(props: {
       think={props.think ?? false}
       onThinkChange={props.onThinkChange ?? (() => undefined)}
       canThink={props.canThink ?? true}
+      web={props.web ?? false}
+      onWebChange={props.onWebChange ?? (() => undefined)}
+      canUseWeb={props.canUseWeb ?? false}
     />
   );
 }
@@ -94,6 +100,9 @@ test("a file chip names the file and its tokens and is removed from the keyboard
       think={false}
       onThinkChange={() => undefined}
       canThink={true}
+      web={false}
+      onWebChange={() => undefined}
+      canUseWeb={false}
       files={[
         {
           id: 3,
@@ -132,6 +141,34 @@ test("the Think button shows its state and toggles", async () => {
 test("a model that cannot think hides the Think button", () => {
   render(<Harness canThink={false} />);
   expect(screen.queryByRole("button", { name: "Think" })).not.toBeInTheDocument();
+});
+
+test("shows Web only when canUseWeb", () => {
+  const { rerender } = render(<Harness canUseWeb={false} />);
+  expect(screen.queryByRole("button", { name: "Web" })).not.toBeInTheDocument();
+  rerender(<Harness canUseWeb />);
+  expect(screen.getByRole("button", { name: "Web" })).toHaveAttribute("aria-pressed", "false");
+});
+
+test("toggles Web via onWebChange", async () => {
+  const user = userEvent.setup();
+  const onWebChange = vi.fn();
+  const { rerender } = render(<Harness canUseWeb onWebChange={onWebChange} />);
+  await user.click(screen.getByRole("button", { name: "Web" }));
+  expect(onWebChange).toHaveBeenCalledWith(true);
+
+  rerender(<Harness canUseWeb web onWebChange={onWebChange} />);
+  await user.click(screen.getByRole("button", { name: "Web" }));
+  expect(onWebChange).toHaveBeenCalledWith(false);
+});
+
+test("shows the hint while Web is on", () => {
+  const { rerender } = render(<Harness canUseWeb web />);
+  expect(screen.getByText("This message may search the web with DuckDuckGo.")).toBeInTheDocument();
+  rerender(<Harness canUseWeb web={false} />);
+  expect(
+    screen.queryByText("This message may search the web with DuckDuckGo."),
+  ).not.toBeInTheDocument();
 });
 
 const pictureChip = {
@@ -177,6 +214,9 @@ function compose(props: {
       think={false}
       onThinkChange={() => undefined}
       canThink={true}
+      web={false}
+      onWebChange={() => undefined}
+      canUseWeb={false}
       files={props.files ?? []}
       pictures={props.pictures ?? null}
       onPastePictures={props.onPastePictures}

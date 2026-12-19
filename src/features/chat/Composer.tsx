@@ -64,6 +64,11 @@ interface ComposerProps {
   onThinkChange: (on: boolean) => void;
   /** The page's model can think; false hides the Think button. */
   canThink: boolean;
+  /** Search the web with DuckDuckGo for the next message only. */
+  web: boolean;
+  onWebChange: (on: boolean) => void;
+  /** The page's model can use the web tools; false hides the Web button. */
+  canUseWeb: boolean;
 }
 
 /** Share of memory in use, 0 to 100. */
@@ -106,6 +111,9 @@ export function Composer({
   think,
   onThinkChange,
   canThink,
+  web,
+  onWebChange,
+  canUseWeb,
 }: ComposerProps) {
   const own = useRef<HTMLTextAreaElement | null>(null);
   const box = inputRef ?? own;
@@ -324,6 +332,20 @@ export function Composer({
             Think
           </button>
         )}
+        {canUseWeb && (
+          <button
+            type="button"
+            className="composer__web"
+            aria-pressed={web}
+            title="Search the web for this message (DuckDuckGo)"
+            disabled={streaming || pending || blocked}
+            onClick={() => {
+              onWebChange(!web);
+            }}
+          >
+            Web
+          </button>
+        )}
         {streaming ? (
           <button
             type="button"
@@ -349,6 +371,9 @@ export function Composer({
           </button>
         )}
       </div>
+      {canUseWeb && web && (
+        <p className="composer__web-note">This message may search the web with DuckDuckGo.</p>
+      )}
       {footer !== undefined && <div className="composer__foot">{footer}</div>}
     </div>
   );

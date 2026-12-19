@@ -275,8 +275,8 @@ export interface ChatStreamApi {
   dismissError: () => void;
   dismissNotice: () => void;
   clearAboutSuggestion: () => void;
-  /** `files` are the files picked for this message (already read by `attachFile`). `think` asks the model to think first, for this message only. */
-  send: (text: string, files?: SentFile[], think?: boolean) => Promise<boolean>;
+  /** `files` are the files picked for this message (already read by `attachFile`). `think` asks the model to think first, for this message only; `web` allows web search for this message only. */
+  send: (text: string, files?: SentFile[], think?: boolean, web?: boolean) => Promise<boolean>;
   stop: () => void;
   regenerate: (assistantId: MessageId) => Promise<boolean>;
   edit: (userId: MessageId, text: string) => Promise<boolean>;
@@ -588,7 +588,7 @@ export function useChatStream(
   );
 
   const send = useCallback(
-    (text: string, files: SentFile[] = [], think = false) => {
+    (text: string, files: SentFile[] = [], think = false, web?: boolean) => {
       const hasPicture = files.some((f) => f.picture !== undefined && f.picture !== null);
       if (busyRef.current || (text.trim() === "" && !hasPicture)) return Promise.resolve(false);
       const c = convRef.current;
@@ -633,7 +633,7 @@ export function useChatStream(
           text,
           files.map((f) => f.id),
           think,
-          false,
+          web ?? false,
           c === null ? (projectRef.current ?? null) : null,
         ),
       );
