@@ -77,7 +77,7 @@ describe("chat", () => {
     // Advanced setting: a 2048 token context, applied when the app starts.
     await openSettings();
     await $("span=Show advanced settings").click();
-    const size = $("input.advanced-field__input");
+    const size = $('input.advanced-field__input[placeholder="Automatic"]');
     await size.waitForDisplayed();
     await size.setValue("2048");
     await $("button=Save size").click();
