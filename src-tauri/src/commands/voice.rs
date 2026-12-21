@@ -202,3 +202,95 @@ pub fn cancel_speech_model_download(state: State<'_, AppState>) -> Result<()> {
     }
     Ok(())
 }
+
+/// What dictation wrote down, and whether recording stopped at the time cap.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationResult {
+    pub text: String,
+    pub limit_reached: bool,
+}
+
+/// The `voice://level` event: microphone loudness, 0..1.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+pub struct VoiceLevel {
+    pub level: f32,
+}
+
+impl tauri_specta::Event for VoiceLevel {
+    const NAME: &'static str = "voice://level";
+}
+
+/// The `voice://limit` event: recording stopped because it reached the cap.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+pub struct VoiceLimit {}
+
+impl tauri_specta::Event for VoiceLimit {
+    const NAME: &'static str = "voice://limit";
+}
+
+/// Names of the microphones available for dictation.
+#[tauri::command]
+#[specta::specta]
+pub fn list_microphones() -> Vec<String> {
+    voice::record::list_devices()
+}
+
+/// Starts recording for dictation using the saved microphone. The level and
+/// limit events arrive as `voice://level` and `voice://limit`.
+#[tauri::command]
+#[specta::specta]
+pub fn start_dictation(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
+    let models_dir = state.models_dir()?;
+    if !voice::model::installed(&models_dir) {
+        return Err(AppError::Invalid(
+            "The speech model isn't downloaded yet.".into(),
+        ));
+    }
+    let store = state.store()?;
+    let device = crate::commands::settings::voice_input_device(&store);
+    let level_app = app.clone();
+    let limit_app = app;
+    state
+        .recorder
+        .start(
+            &device,
+            Box::new(move |level| {
+                let _ = level_app.emit(
+                    <VoiceLevel as tauri_specta::Event>::NAME,
+                    VoiceLevel { level },
+                );
+            }),
+            Box::new(move || {
+                let _ = limit_app.emit(<VoiceLimit as tauri_specta::Event>::NAME, VoiceLimit {});
+            }),
+        )
+        .map_err(AppError::Invalid)
+}
+
+/// Stops recording, turns the speech into text, and drops the audio.
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_dictation(state: State<'_, AppState>) -> Result<DictationResult> {
+    let (samples, limit_reached) = state.recorder.stop().map_err(AppError::Invalid)?;
+    let models_dir = state.models_dir()?;
+    let model_path = voice::model::path(&models_dir);
+    let text = state
+        .transcriber
+        .clone()
+        .transcribe(model_path, samples)
+        .await
+        .map_err(AppError::Invalid)?;
+    Ok(DictationResult {
+        text,
+        limit_reached,
+    })
+}
+
+/// Stops recording and drops the audio without turning it into text.
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_dictation(state: State<'_, AppState>) -> Result<()> {
+    state.recorder.cancel();
+    Ok(())
+}

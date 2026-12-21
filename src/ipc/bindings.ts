@@ -298,6 +298,17 @@ export const commands = {
 	downloadSpeechModel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_speech_model", undefined, options),
 	/**  Pauses the download. Starting it again resumes from where it stopped. */
 	cancelSpeechModelDownload: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_speech_model_download", undefined, options),
+	/**  Names of the microphones available for dictation. */
+	listMicrophones: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_microphones", undefined, options),
+	/**
+	 *  Starts recording for dictation using the saved microphone. The level and
+	 *  limit events arrive as `voice://level` and `voice://limit`.
+	 */
+	startDictation: (options?: InvokeOptions) => __TAURI_INVOKE<null>("start_dictation", undefined, options),
+	/**  Stops recording, turns the speech into text, and drops the audio. */
+	stopDictation: (options?: InvokeOptions) => __TAURI_INVOKE<DictationResult>("stop_dictation", undefined, options),
+	/**  Stops recording and drops the audio without turning it into text. */
+	cancelDictation: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_dictation", undefined, options),
 	/**
 	 *  Whether the model has an add-on, whether it is on disk, and whether it is
 	 *  downloading now.
@@ -397,6 +408,8 @@ export const events = {
 	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
 	summonShown: makeEvent<SummonShown, SummonShown>("summon://shown"),
 	updateProgress: makeEvent<UpdateProgress, UpdateProgress>("update://progress"),
+	voiceLevel: makeEvent<VoiceLevel, VoiceLevel>("voice://level"),
+	voiceLimit: makeEvent<VoiceLimit, VoiceLimit>("voice://limit"),
 	voiceModelDownload: makeEvent<SpeechModelDownload, SpeechModelDownload>("voice://model-download"),
 };
 
@@ -630,6 +643,12 @@ export type Decision = "once" | "always" | "deny";
  */
 export type DeleteOutcome = {
 	notice: string | null,
+};
+
+/**  What dictation wrote down, and whether recording stopped at the time cap. */
+export type DictationResult = {
+	text: string,
+	limitReached: boolean,
 };
 
 export type DownloadState = "running" | 
@@ -1306,6 +1325,14 @@ export type UpdateView = {
 
 /**  The reader's choice once both answers are in. */
 export type Verdict = "a" | "b" | "tie" | "both_bad";
+
+/**  The `voice://level` event: microphone loudness, 0..1. */
+export type VoiceLevel = {
+	level: number | null,
+};
+
+/**  The `voice://limit` event: recording stopped because it reached the cap. */
+export type VoiceLimit = Record<string, never>;
 
 /**  What the page's model can do with the web tools, and where web searches go. */
 export type WebAvailability = {

@@ -2252,6 +2252,14 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       return null as T;
     case "cancel_speech_model_download":
       return null as T;
+    case "list_microphones":
+      return ["Microphone Array (Test)"] as T;
+    case "start_dictation":
+      return null as T;
+    case "stop_dictation":
+      return { text: "hello from the mock", limitReached: false } as T;
+    case "cancel_dictation":
+      return null as T;
     case "cancel_search_model_download":
       clearTimeout(searchModelTimer);
       searchModelDownloading = false;
