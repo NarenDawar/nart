@@ -80,6 +80,9 @@ const NONE = {
   toolsEnabled: null,
   contextOverride: null,
   searxngUrl: null,
+  voiceInputDevice: null,
+  voiceReadVoice: null,
+  voiceReadRate: null,
 };
 
 /** What the fake backend has saved; each patch is merged into it. */
