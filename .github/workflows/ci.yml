@@ -31,6 +31,8 @@ jobs:
         run: |
           "C:\Strawberry\c\bin" >> $env:GITHUB_PATH
           "C:\Strawberry\perl\bin" >> $env:GITHUB_PATH
+          # Strawberry ships an old CMake that can't drive this VS; whisper.cpp needs the real one.
+          "CMAKE=C:\Program Files\CMake\bin\cmake.exe" >> $env:GITHUB_ENV
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -118,6 +120,8 @@ jobs:
         run: |
           "C:\Strawberry\c\bin" >> $env:GITHUB_PATH
           "C:\Strawberry\perl\bin" >> $env:GITHUB_PATH
+          # Strawberry ships an old CMake that can't drive this VS; whisper.cpp needs the real one.
+          "CMAKE=C:\Program Files\CMake\bin\cmake.exe" >> $env:GITHUB_ENV
 
       - uses: Swatinem/rust-cache@v2
         with:
