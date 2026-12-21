@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { commands, events, type ConversationId, type ProjectId } from "../../ipc/bindings";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  commands,
+  events,
+  type AttachmentInfo,
+  type ConversationId,
+  type ProjectId,
+} from "../../ipc/bindings";
 import { errorText } from "../../ipc/errors";
 import { Icon } from "../../icons";
 import { AboutChip } from "./AboutChip";
@@ -7,10 +13,13 @@ import { Composer } from "./Composer";
 import { InkMargin } from "./InkMargin";
 import { MessageList, markPositions } from "./MessageList";
 import { ModelPicker, usePageSetup, type ManageTarget } from "./ModelPicker";
-import { useAttachments } from "./useAttachments";
+import { useAttachments, type Chip } from "./useAttachments";
 import { useChatStream } from "./useChatStream";
 import { usePictureStatus } from "./usePictureStatus";
 import { setRemoteReply } from "../remote/remoteActivity";
+import { CanvasContext } from "../canvas/CanvasContext";
+import { CanvasPanel } from "../canvas/CanvasPanel";
+import { useCanvas } from "../canvas/useCanvas";
 import "./chat.css";
 
 interface ChatViewProps {
@@ -143,6 +152,28 @@ export function ChatView({
     onChanged,
   });
   const setup = usePageSetup(conversationId);
+  const canvas = useCanvas(conversationId);
+  const {
+    openWith: openCanvasWith,
+    reopen: reopenCanvas,
+    isOpen: canvasIsOpen,
+    flush: flushCanvas,
+  } = canvas;
+  const [canvasSendError, setCanvasSendError] = useState<string | null>(null);
+  const canvasActions = useMemo(
+    () =>
+      conversationId === null
+        ? null
+        : {
+            openInCanvas: (title: string, lang: string | null, content: string) => {
+              void openCanvasWith(title, lang, content);
+            },
+            reopen: () => {
+              void reopenCanvas();
+            },
+          },
+    [conversationId, openCanvasWith, reopenCanvas],
+  );
   const [draft, setDraft] = useState("");
   const [chipText, setChipText] = useState<string | null>(null);
   const [think, setThink] = useState(false);
@@ -227,6 +258,7 @@ export function ChatView({
     setDraft("");
     setChipText(null);
     setSwitchError(null);
+    setCanvasSendError(null);
     setThink(false);
     setWeb(false);
     if (conversationId === null) input.current?.focus();
@@ -257,6 +289,7 @@ export function ChatView({
   const sendText = chat.send;
   const takeFiles = files.take;
   const restoreFiles = files.restore;
+  const leafId = thread?.leafId ?? null;
   const send = useCallback(
     (text: string) => {
       stick.current = true;
@@ -266,15 +299,63 @@ export function ChatView({
       // The Think and Web choices are for this message only.
       setThink(false);
       setWeb(false);
-      void sendText(text, chips, useThink, useWeb).then((ok) => {
-        // Refused: give the words and the files back.
-        if (!ok) {
-          setDraft((d) => (d === "" ? text : d));
-          restoreFiles(chips);
+      setCanvasSendError(null);
+      const putBack = () => {
+        setDraft((d) => (d === "" ? text : d));
+        restoreFiles(chips);
+      };
+      if (!canvasIsOpen || conversationId === null) {
+        void sendText(text, chips, useThink, useWeb).then((ok) => {
+          // Refused: give the words and the files back.
+          if (!ok) putBack();
+        });
+        return;
+      }
+      void (async () => {
+        await flushCanvas();
+        let info: AttachmentInfo;
+        try {
+          info = await commands.attachCanvas(conversationId, leafId);
+        } catch (e) {
+          setCanvasSendError(errorText(e));
+          putBack();
+          return;
         }
-      });
+        const used = chips.reduce((s, c) => s + c.tokens, 0) + info.tokens;
+        if (used > info.limit) {
+          void commands.dropAttachment(info.id).catch(() => undefined);
+          setCanvasSendError(
+            "The canvas is too big for this model's memory. Shorten it, or close the canvas to send without it.",
+          );
+          putBack();
+          return;
+        }
+        const canvasChip: Chip = {
+          id: info.id,
+          filename: info.filename,
+          tokens: info.tokens,
+          byteSize: info.byteSize,
+          picture: null,
+          tooBig: null,
+        };
+        const ok = await sendText(text, [...chips, canvasChip], useThink, useWeb);
+        if (!ok) {
+          putBack();
+          void commands.dropAttachment(info.id).catch(() => undefined);
+        }
+      })();
     },
-    [sendText, takeFiles, restoreFiles, think, web],
+    [
+      sendText,
+      takeFiles,
+      restoreFiles,
+      think,
+      web,
+      canvasIsOpen,
+      flushCanvas,
+      conversationId,
+      leafId,
+    ],
   );
 
   const pick = (text: string) => {
@@ -412,175 +493,232 @@ export function ChatView({
     );
 
   return (
-    <div className="chat">
-      <div className="chat__body">
-        <div className="chat__scroll" ref={scroller} onScroll={onScroll}>
-          <div className="chat__page">
-            <div className="chat__rail">
-              <InkMargin
-                fraction={fraction}
-                state={memory && memory.state.kind !== "ok" ? "warn" : "ok"}
-                marks={markPositions(messages, thread?.condensations ?? [])}
-              />
+    <CanvasContext.Provider value={canvasActions}>
+      <div className={"chat-split" + (canvas.isOpen ? " chat-split--canvas" : "")}>
+        <div className="chat">
+          <div className="chat__body">
+            <div className="chat__scroll" ref={scroller} onScroll={onScroll}>
+              <div className="chat__page">
+                <div className="chat__rail">
+                  <InkMargin
+                    fraction={fraction}
+                    state={memory && memory.state.kind !== "ok" ? "warn" : "ok"}
+                    marks={markPositions(messages, thread?.condensations ?? [])}
+                  />
+                </div>
+                <div className="chat__content">{body}</div>
+              </div>
             </div>
-            <div className="chat__content">{body}</div>
           </div>
-        </div>
-      </div>
-      <div className="chat__foot">
-        {chat.error && !(remoteDown && chat.error === pageModel.message) && (
-          <div className="banner" data-kind="error" role="alert">
-            <p>{chat.error}</p>
-            <button
-              type="button"
-              className="icon-button icon-button--small"
-              aria-label="Dismiss"
-              title="Dismiss"
-              onClick={chat.dismissError}
-            >
-              <Icon.X size={14} />
-            </button>
-          </div>
-        )}
-        {switchError && (
-          <div className="banner" data-kind="error" role="alert">
-            <p>{switchError}</p>
-            <button
-              type="button"
-              className="icon-button icon-button--small"
-              aria-label="Dismiss"
-              title="Dismiss"
-              onClick={() => {
-                setSwitchError(null);
-              }}
-            >
-              <Icon.X size={14} />
-            </button>
-          </div>
-        )}
-        {readOnly && (
-          <div className="page-model-note" role="status">
-            <p>{pageModel.message ?? `This page's model (${pageModel.name}) isn't available.`}</p>
-            {pageModel.fallback ? (
-              <button
-                type="button"
-                className="secondary-button page-model-note__action"
-                disabled={busy}
-                onClick={takeFallback}
-              >
-                {pageModel.fallback.label}
-              </button>
-            ) : (
-              onManage && (
+          <div className="chat__foot">
+            {chat.error && !(remoteDown && chat.error === pageModel.message) && (
+              <div className="banner" data-kind="error" role="alert">
+                <p>{chat.error}</p>
+                <button
+                  type="button"
+                  className="icon-button icon-button--small"
+                  aria-label="Dismiss"
+                  title="Dismiss"
+                  onClick={chat.dismissError}
+                >
+                  <Icon.X size={14} />
+                </button>
+              </div>
+            )}
+            {switchError && (
+              <div className="banner" data-kind="error" role="alert">
+                <p>{switchError}</p>
+                <button
+                  type="button"
+                  className="icon-button icon-button--small"
+                  aria-label="Dismiss"
+                  title="Dismiss"
+                  onClick={() => {
+                    setSwitchError(null);
+                  }}
+                >
+                  <Icon.X size={14} />
+                </button>
+              </div>
+            )}
+            {canvas.error && (
+              <div className="banner" data-kind="error" role="alert">
+                <p>{canvas.error}</p>
+                <button
+                  type="button"
+                  className="icon-button icon-button--small"
+                  aria-label="Dismiss"
+                  title="Dismiss"
+                  onClick={canvas.dismissError}
+                >
+                  <Icon.X size={14} />
+                </button>
+              </div>
+            )}
+            {canvasSendError && (
+              <div className="banner" data-kind="error" role="alert">
+                <p>{canvasSendError}</p>
+                <button
+                  type="button"
+                  className="icon-button icon-button--small"
+                  aria-label="Dismiss"
+                  title="Dismiss"
+                  onClick={() => {
+                    setCanvasSendError(null);
+                  }}
+                >
+                  <Icon.X size={14} />
+                </button>
+              </div>
+            )}
+            {readOnly && (
+              <div className="page-model-note" role="status">
+                <p>
+                  {pageModel.message ?? `This page's model (${pageModel.name}) isn't available.`}
+                </p>
+                {pageModel.fallback ? (
+                  <button
+                    type="button"
+                    className="secondary-button page-model-note__action"
+                    disabled={busy}
+                    onClick={takeFallback}
+                  >
+                    {pageModel.fallback.label}
+                  </button>
+                ) : (
+                  onManage && (
+                    <button
+                      type="button"
+                      className="secondary-button page-model-note__action"
+                      onClick={() => {
+                        onManage("models");
+                      }}
+                    >
+                      Download a model
+                    </button>
+                  )
+                )}
+              </div>
+            )}
+            {remoteDown && (
+              <div className="page-model-note" role="alert" data-kind="remote-down">
+                {/* The reply itself carries the full reason; this note stays short. */}
+                <p>Your remote engine isn't answering. Start it again, or use this computer.</p>
                 <button
                   type="button"
                   className="secondary-button page-model-note__action"
-                  onClick={() => {
-                    onManage("models");
-                  }}
+                  disabled={busy || switching}
+                  onClick={useThisComputer}
                 >
-                  Download a model
+                  {SWITCH_TO_LOCAL}
                 </button>
-              )
+              </div>
             )}
+            {remotePage && pageModel.available && (
+              <p className="remote-label" id="remote-label">
+                <Icon.Globe size={14} className="remote-label__icon" />
+                <span>{REMOTE_LABEL}</span>
+              </p>
+            )}
+            {chat.notice && (
+              <div className="banner" data-kind="warning" role="status">
+                <p>{chat.notice}</p>
+                <button
+                  type="button"
+                  className="icon-button icon-button--small"
+                  aria-label="Dismiss"
+                  title="Dismiss"
+                  onClick={chat.dismissNotice}
+                >
+                  <Icon.X size={14} />
+                </button>
+              </div>
+            )}
+            {chipText !== null && (
+              <AboutChip
+                key={chipText}
+                text={chipText}
+                onDone={() => {
+                  setChipText(null);
+                }}
+              />
+            )}
+            {canvas.isOpen && canvas.canvas && (
+              <p className="canvas-note">
+                Canvas “{canvas.canvas.title}” is sent with your next message.
+              </p>
+            )}
+            <Composer
+              value={draft}
+              onChange={setDraft}
+              onSend={send}
+              onStop={chat.stop}
+              streaming={streaming !== null}
+              pending={pending}
+              memory={memory}
+              blocked={pageNotReady}
+              readOnlyReason={readOnly ? READ_ONLY_REASON : null}
+              footer={
+                <ModelPicker
+                  conversationId={conversationId}
+                  setup={setup}
+                  disabled={busy || pageNotReady}
+                  onSwitched={switched}
+                  onError={setSwitchError}
+                  onManage={onManage}
+                />
+              }
+              explainFull={chat.notice === null}
+              inputRef={input}
+              files={files.chips}
+              filesBlocked={files.blocked}
+              fileProblem={files.problem}
+              reading={files.reading}
+              willCondense={files.willCondense}
+              dropping={files.dragging}
+              onAttach={() => {
+                void files.pick();
+              }}
+              onPastePictures={(pasted) => {
+                void files.addPictures(pasted);
+              }}
+              onRemoveFile={files.remove}
+              onDismissFileProblem={files.dismissProblem}
+              pictures={{
+                status: pictureStatus.status,
+                progress: pictureStatus.progress,
+                problem: pictureStatus.problem,
+                onDownload: pictureStatus.download,
+                onCancel: pictureStatus.cancel,
+              }}
+              zoneRef={composerZone}
+              think={think}
+              onThinkChange={setThink}
+              canThink={pageModel === null ? true : pageModel.thinks}
+              web={web}
+              onWebChange={setWeb}
+              canUseWeb={canUseWeb}
+              webProvider={webProvider}
+            />
           </div>
-        )}
-        {remoteDown && (
-          <div className="page-model-note" role="alert" data-kind="remote-down">
-            {/* The reply itself carries the full reason; this note stays short. */}
-            <p>Your remote engine isn't answering. Start it again, or use this computer.</p>
-            <button
-              type="button"
-              className="secondary-button page-model-note__action"
-              disabled={busy || switching}
-              onClick={useThisComputer}
-            >
-              {SWITCH_TO_LOCAL}
-            </button>
-          </div>
-        )}
-        {remotePage && pageModel.available && (
-          <p className="remote-label" id="remote-label">
-            <Icon.Globe size={14} className="remote-label__icon" />
-            <span>{REMOTE_LABEL}</span>
-          </p>
-        )}
-        {chat.notice && (
-          <div className="banner" data-kind="warning" role="status">
-            <p>{chat.notice}</p>
-            <button
-              type="button"
-              className="icon-button icon-button--small"
-              aria-label="Dismiss"
-              title="Dismiss"
-              onClick={chat.dismissNotice}
-            >
-              <Icon.X size={14} />
-            </button>
-          </div>
-        )}
-        {chipText !== null && (
-          <AboutChip
-            key={chipText}
-            text={chipText}
-            onDone={() => {
-              setChipText(null);
+        </div>
+        {canvas.isOpen && canvas.canvas && (
+          <CanvasPanel
+            canvas={canvas.canvas}
+            text={canvas.text}
+            onEdit={canvas.edit}
+            onUndo={() => {
+              void canvas.undo();
+            }}
+            onSaveAs={() => {
+              void canvas.saveAs();
+            }}
+            onClose={() => {
+              void canvas.close();
             }}
           />
         )}
-        <Composer
-          value={draft}
-          onChange={setDraft}
-          onSend={send}
-          onStop={chat.stop}
-          streaming={streaming !== null}
-          pending={pending}
-          memory={memory}
-          blocked={pageNotReady}
-          readOnlyReason={readOnly ? READ_ONLY_REASON : null}
-          footer={
-            <ModelPicker
-              conversationId={conversationId}
-              setup={setup}
-              disabled={busy || pageNotReady}
-              onSwitched={switched}
-              onError={setSwitchError}
-              onManage={onManage}
-            />
-          }
-          explainFull={chat.notice === null}
-          inputRef={input}
-          files={files.chips}
-          filesBlocked={files.blocked}
-          fileProblem={files.problem}
-          reading={files.reading}
-          willCondense={files.willCondense}
-          dropping={files.dragging}
-          onAttach={() => {
-            void files.pick();
-          }}
-          onPastePictures={(pasted) => {
-            void files.addPictures(pasted);
-          }}
-          onRemoveFile={files.remove}
-          onDismissFileProblem={files.dismissProblem}
-          pictures={{
-            status: pictureStatus.status,
-            progress: pictureStatus.progress,
-            problem: pictureStatus.problem,
-            onDownload: pictureStatus.download,
-            onCancel: pictureStatus.cancel,
-          }}
-          zoneRef={composerZone}
-          think={think}
-          onThinkChange={setThink}
-          canThink={pageModel === null ? true : pageModel.thinks}
-          web={web}
-          onWebChange={setWeb}
-          canUseWeb={canUseWeb}
-          webProvider={webProvider}
-        />
       </div>
-    </div>
+    </CanvasContext.Provider>
   );
 }

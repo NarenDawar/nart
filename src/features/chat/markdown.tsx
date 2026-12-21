@@ -1,7 +1,9 @@
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { memo, useContext, useEffect, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Icon } from "../../icons";
+import { CanvasContext } from "../canvas/CanvasContext";
+import { codeTitle } from "../canvas/title";
 import type { Token } from "./highlight";
 
 /* Minimal shape of the syntax-tree nodes react-markdown hands to `pre`. */
@@ -72,6 +74,7 @@ export function CopyButton({
 const HIGHLIGHT_DELAY_MS = 120;
 
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
+  const ctx = useContext(CanvasContext);
   const [tokens, setTokens] = useState<{ code: string; lines: Token[][] } | null>(null);
 
   // Highlight after the text settles (a reply may still be streaming in).
@@ -112,6 +115,17 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
     <figure className="code">
       <div className="code__bar">
         <span className="code__lang">{lang || "text"}</span>
+        {ctx !== null && (
+          <button
+            type="button"
+            className="text-button code__canvas"
+            onClick={() => {
+              ctx.openInCanvas(codeTitle(lang || null), lang || null, code);
+            }}
+          >
+            Open in canvas
+          </button>
+        )}
         <CopyButton text={code} label="Copy code" className="icon-button icon-button--small" />
       </div>
       <pre className="code__pre" tabIndex={0}>

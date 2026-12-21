@@ -1,0 +1,94 @@
+/* The page beside the chat when a canvas is open. */
+
+.chat-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  position: relative;
+}
+
+.chat-split--canvas {
+  grid-template-columns: minmax(0, 1fr) minmax(22rem, 45%);
+}
+
+.canvas {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--field);
+}
+
+.canvas__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0.25rem 0.25rem 0 0.875rem;
+}
+
+.canvas__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.canvas__editor {
+  flex: 1;
+  min-height: 0;
+  padding: 1rem 1.25rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.6;
+  resize: none;
+}
+
+.canvas__editor:focus {
+  outline: none;
+}
+
+.canvas__editor:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.canvas__editor--code {
+  font-family: var(--font-code);
+  font-size: 0.8125rem;
+}
+
+.canvas-note {
+  margin: 0 0 var(--space-2) var(--space-1);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+.msg__canvas {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 900px) {
+  .chat-split--canvas {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chat-split--canvas .canvas {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+  }
+}

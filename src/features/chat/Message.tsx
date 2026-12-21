@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   commands,
   type AttachmentRef,
@@ -13,6 +13,8 @@ import { CopyButton, Markdown } from "./markdown";
 import { SentPictures } from "./SentPictures";
 import type { ChatMessage, ToolAsk } from "./useChatStream";
 import { useReader } from "../voice/reader";
+import { CanvasContext } from "../canvas/CanvasContext";
+import { replyTitle } from "../canvas/title";
 
 function SpeakerIcon() {
   return (
@@ -70,6 +72,8 @@ interface MessageProps {
   busy: boolean;
   /** The page's model is not available: no new versions can be written. */
   readOnly?: boolean;
+  /** This reply rewrote the page's canvas: show a short line instead of its text. */
+  canvas?: boolean;
   /** This reply is waiting for the send to return and memory is nearly full. */
   condensing?: boolean;
   onRegenerate: (id: MessageId) => void;
@@ -307,13 +311,16 @@ function AssistantMessage({
   item,
   busy,
   readOnly = false,
+  canvas = false,
   condensing,
   onRegenerate,
   onSwitch,
 }: MessageProps) {
   const { message, siblings, errorText, lengthLimited } = item;
+  const ctx = useContext(CanvasContext);
   const [open, setOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [shown, setShown] = useState(false);
   const streaming = message.status === "streaming";
   const failed = message.status === "interrupted" || message.status === "error";
   const empty = message.content.trim() === "";
@@ -378,12 +385,42 @@ function AssistantMessage({
       )}
       {item.ask != null && <ToolAskCard replyId={message.id} ask={item.ask} />}
       <div className="reply" data-streaming={streaming} data-empty={empty}>
-        {!empty && <Markdown text={message.content} />}
-        {streaming && empty && (
-          <p className="reply__waiting">
-            {condensing ? "Condensing earlier messages to make room" : null}
-            <span className="caret" aria-hidden="true" />
-          </p>
+        {canvas ? (
+          <>
+            <p className="msg__canvas">
+              Updated the canvas
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  ctx?.reopen();
+                }}
+              >
+                Open canvas
+              </button>
+              <button
+                type="button"
+                className="text-button"
+                aria-expanded={shown}
+                onClick={() => {
+                  setShown((s) => !s);
+                }}
+              >
+                {shown ? "Hide reply" : "Show reply"}
+              </button>
+            </p>
+            {shown && <Markdown text={message.content} />}
+          </>
+        ) : (
+          <>
+            {!empty && <Markdown text={message.content} />}
+            {streaming && empty && (
+              <p className="reply__waiting">
+                {condensing ? "Condensing earlier messages to make room" : null}
+                <span className="caret" aria-hidden="true" />
+              </p>
+            )}
+          </>
         )}
       </div>
       {lengthLimited && message.status === "complete" && (
@@ -414,6 +451,19 @@ function AssistantMessage({
             {!empty && <CopyButton text={message.content} />}
             {!empty && canReadAloud() && (
               <ReadAloudButton id={String(message.id)} text={message.content} />
+            )}
+            {!empty && ctx !== null && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Open in canvas"
+                title="Open in canvas"
+                onClick={() => {
+                  ctx.openInCanvas(replyTitle(message.content), null, message.content);
+                }}
+              >
+                <Icon.Columns />
+              </button>
             )}
             {!failed && (
               <button

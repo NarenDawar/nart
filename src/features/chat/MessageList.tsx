@@ -107,6 +107,7 @@ export function MessageList({
                   item={item}
                   busy={busy}
                   readOnly={readOnly}
+                  canvas={item.canvas}
                   condensing={i === lastShown && condensing}
                   onRegenerate={onRegenerate}
                   onEdit={onEdit}

@@ -12,7 +12,7 @@ import type {
 } from "../../ipc/bindings";
 
 // A fake event bus in place of Tauri's `chat://stream`.
-const bus = vi.hoisted(() => ({ handler: null as null | ((e: { payload: unknown }) => void) }));
+const bus = vi.hoisted(() => ({ handlers: [] as ((e: { payload: unknown }) => void)[] }));
 const summonBus = vi.hoisted(() => ({
   handler: null as null | ((e: { payload: unknown }) => void),
 }));
@@ -33,6 +33,13 @@ vi.mock("../../ipc/bindings", () => ({
     cancelPictureAddonDownload: vi.fn(),
     dropAttachment: vi.fn(),
     pageRoom: vi.fn(),
+    getCanvas: vi.fn(),
+    openCanvas: vi.fn(),
+    saveCanvas: vi.fn(),
+    setCanvasOpen: vi.fn(),
+    undoCanvas: vi.fn(),
+    attachCanvas: vi.fn(),
+    saveCanvasFile: vi.fn(),
     getPageModel: vi.fn(),
     setPageModel: vi.fn(),
     webAvailable: vi.fn(),
@@ -51,8 +58,11 @@ vi.mock("../../ipc/bindings", () => ({
     },
     chatStream: {
       listen: vi.fn((cb: (e: { payload: unknown }) => void) => {
-        bus.handler = cb;
-        return Promise.resolve(() => undefined);
+        bus.handlers.push(cb);
+        return Promise.resolve(() => {
+          const i = bus.handlers.indexOf(cb);
+          if (i >= 0) bus.handlers.splice(i, 1);
+        });
       }),
     },
     picturesAddonDownload: {
@@ -67,7 +77,7 @@ vi.mock("../../ipc/bindings", () => ({
   },
 }));
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 
 import { open } from "@tauri-apps/plugin-dialog";
 import { commands } from "../../ipc/bindings";
@@ -78,7 +88,7 @@ import { resetRemoteActivity } from "../remote/remoteActivity";
 
 const emit = (p: Omit<ChatStream, "lengthLimited"> & { lengthLimited?: boolean }) => {
   act(() => {
-    bus.handler?.({ payload: { lengthLimited: false, ...p } });
+    for (const handler of [...bus.handlers]) handler({ payload: { lengthLimited: false, ...p } });
   });
 };
 
@@ -213,7 +223,7 @@ beforeEach(() => {
   resetRemoteActivity();
   vi.mocked(commands.remoteStatus).mockReset().mockResolvedValue(null);
   vi.mocked(commands.useLocalForPage).mockReset();
-  bus.handler = null;
+  bus.handlers = [];
   summonBus.handler = null;
   vi.mocked(commands.getPageModel).mockReset().mockResolvedValue(pageModel("Qwen3.5 4B", null));
   vi.mocked(commands.setPageModel).mockReset();
@@ -230,6 +240,13 @@ beforeEach(() => {
   vi.mocked(commands.sendMessage).mockReset();
   vi.mocked(commands.attachFile).mockReset();
   vi.mocked(commands.dropAttachment).mockReset().mockResolvedValue(undefined);
+  vi.mocked(commands.getCanvas).mockReset().mockResolvedValue(null);
+  vi.mocked(commands.openCanvas).mockReset();
+  vi.mocked(commands.saveCanvas).mockReset().mockResolvedValue(null);
+  vi.mocked(commands.setCanvasOpen).mockReset().mockResolvedValue(null);
+  vi.mocked(commands.undoCanvas).mockReset();
+  vi.mocked(commands.attachCanvas).mockReset();
+  vi.mocked(commands.saveCanvasFile).mockReset().mockResolvedValue(null);
   vi.mocked(open).mockReset();
   vi.mocked(commands.pageRoom).mockReset().mockResolvedValue({ room: 3100, limit: 3100 });
 });
@@ -1253,4 +1270,93 @@ test("a first send on a blank project page goes into the project and says so", a
   await user.type(screen.getByRole("textbox", { name: "Message" }), "Hello{Enter}");
 
   expect(commands.sendMessage).toHaveBeenCalledWith(null, null, "Hello", [], false, false, 3);
+});
+
+test("sending with an open canvas attaches it and includes it in the message", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  vi.mocked(commands.getCanvas).mockResolvedValue({
+    conversationId: 1,
+    title: "Draft",
+    lang: null,
+    content: "Hello",
+    canUndo: false,
+    open: true,
+    updatedAt: 0,
+  });
+  vi.mocked(commands.attachCanvas).mockResolvedValue({
+    id: 77,
+    filename: "Canvas: Draft",
+    tokens: 50,
+    byteSize: 5,
+    room: 3000,
+    limit: 4000,
+    picture: null,
+  });
+  vi.mocked(commands.sendMessage).mockResolvedValue({
+    conversationId: 1,
+    userMessageId: 3,
+    assistantMessageId: 4,
+  });
+  render(<ChatView conversationId={1} />);
+  await screen.findByText("Hi there.");
+  expect(
+    await screen.findByText(/Canvas “Draft” is sent with your next message/),
+  ).toBeInTheDocument();
+
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Make it shorter{Enter}");
+  await waitFor(() => {
+    expect(commands.attachCanvas).toHaveBeenCalledWith(1, 2);
+  });
+  await waitFor(() => {
+    expect(commands.sendMessage).toHaveBeenCalledWith(
+      1,
+      2,
+      "Make it shorter",
+      [77],
+      false,
+      false,
+      null,
+    );
+  });
+});
+
+test("a canvas too big for the model is refused with the exact message", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getThread).mockResolvedValue(
+    thread([msg(1, "user", "Hello", null), msg(2, "assistant", "Hi there.", 1)]),
+  );
+  vi.mocked(commands.getCanvas).mockResolvedValue({
+    conversationId: 1,
+    title: "Draft",
+    lang: null,
+    content: "Hello",
+    canUndo: false,
+    open: true,
+    updatedAt: 0,
+  });
+  vi.mocked(commands.attachCanvas).mockResolvedValue({
+    id: 88,
+    filename: "Canvas: Draft",
+    tokens: 5000,
+    byteSize: 5000,
+    room: 4000,
+    limit: 4000,
+    picture: null,
+  });
+  render(<ChatView conversationId={1} />);
+  await screen.findByText("Hi there.");
+  await screen.findByText(/Canvas “Draft” is sent with your next message/);
+
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Summarize{Enter}");
+  expect(
+    await screen.findByText(
+      "The canvas is too big for this model's memory. Shorten it, or close the canvas to send without it.",
+    ),
+  ).toBeInTheDocument();
+  expect(commands.sendMessage).not.toHaveBeenCalled();
+  expect(commands.dropAttachment).toHaveBeenCalledWith(88);
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Summarize");
 });

@@ -7,7 +7,9 @@ vi.mock("../../ipc/bindings", () => ({
 }));
 
 import { commands } from "../../ipc/bindings";
+import { CanvasContext } from "../canvas/CanvasContext";
 import { Message } from "./Message";
+import { Markdown } from "./markdown";
 import type { ChatMessage, ToolAsk } from "./useChatStream";
 
 beforeEach(() => {
@@ -83,6 +85,7 @@ function item(role: Role, content: string, status: MessageStatus = "complete"): 
     siblings: { index: 0, count: 1, ids: [7] },
     attachments: [],
     sources: [],
+    canvas: false,
     marker: null,
     errorText: null,
   };
@@ -318,4 +321,49 @@ test("each approval button answers with its decision and disables the card", asy
     expect(within(card).getByRole("button", { name: "Don't allow" })).toBeDisabled();
     unmount();
   }
+});
+
+test("a canvas reply shows the short line and reveals the reply on request", async () => {
+  const user = userEvent.setup();
+  const reply: ChatMessage = { ...item("assistant", "The full new reply"), canvas: true };
+  render(<Message {...handlers} canvas item={reply} />);
+  expect(screen.getByText("Updated the canvas")).toBeInTheDocument();
+  expect(screen.queryByText("The full new reply")).not.toBeInTheDocument();
+  const show = screen.getByRole("button", { name: "Show reply" });
+  expect(show).toHaveAttribute("aria-expanded", "false");
+  await user.click(show);
+  expect(screen.getByText("The full new reply")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Hide reply" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+});
+
+test("a reply offers Open in canvas inside a canvas provider", async () => {
+  const user = userEvent.setup();
+  const openInCanvas = vi.fn();
+  render(
+    <CanvasContext.Provider value={{ openInCanvas, reopen: vi.fn() }}>
+      <Message {...handlers} item={item("assistant", "Two towns fit.")} />
+    </CanvasContext.Provider>,
+  );
+  await user.click(screen.getByRole("button", { name: "Open in canvas" }));
+  expect(openInCanvas).toHaveBeenCalledWith("Two towns fit.", null, "Two towns fit.");
+});
+
+test("a code block offers Open in canvas only inside a canvas provider", async () => {
+  const user = userEvent.setup();
+  const md = "Try this:\n\n```python\nx = 1\n```";
+  const { unmount } = render(<Markdown text={md} />);
+  expect(screen.queryByRole("button", { name: "Open in canvas" })).not.toBeInTheDocument();
+  unmount();
+
+  const openInCanvas = vi.fn();
+  render(
+    <CanvasContext.Provider value={{ openInCanvas, reopen: vi.fn() }}>
+      <Markdown text={md} />
+    </CanvasContext.Provider>,
+  );
+  await user.click(screen.getByRole("button", { name: "Open in canvas" }));
+  expect(openInCanvas).toHaveBeenCalledWith("python code", "python", "x = 1");
 });
