@@ -1,11 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { APP_NAME } from "../../brand";
-import {
-  commands,
-  type ReadingWidth,
-  type TextSize,
-  type ThemeChoice,
-} from "../../ipc/bindings";
+import { commands, type ReadingWidth, type TextSize, type ThemeChoice } from "../../ipc/bindings";
 import { read } from "../voice/reader";
 import { useSpeechModel } from "../voice/useSpeechModel";
 import { Connections } from "../connections/Connections";
@@ -176,7 +171,11 @@ function VoiceSettings({
           <progress
             className="voice-model__progress"
             aria-label="Speech model download"
-            max={progress !== null && progress.total !== null && progress.total > 0 ? progress.total : 1}
+            max={
+              progress !== null && progress.total !== null && progress.total > 0
+                ? progress.total
+                : 1
+            }
             value={progress?.downloaded ?? 0}
           />
         </>

@@ -7,9 +7,9 @@ describe("speechText", () => {
   });
 
   test("keeps inline code text, link text and drops images", () => {
-    expect(speechText("Run `ls` then see [the docs](https://example.com) and ![cat](cat.png)")).toBe(
-      "Run ls then see the docs and",
-    );
+    expect(
+      speechText("Run `ls` then see [the docs](https://example.com) and ![cat](cat.png)"),
+    ).toBe("Run ls then see the docs and");
   });
 
   test("strips markdown characters, table pipes and list markers", () => {

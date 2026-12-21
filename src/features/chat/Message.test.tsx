@@ -202,12 +202,7 @@ test("assistant replies have no Remember button", () => {
 test("Read aloud reads the reply, never its thinking, and toggles to Stop reading", async () => {
   const user = userEvent.setup();
   const { speak, cancel, voice } = installSpeech();
-  render(
-    <Message
-      {...handlers}
-      item={withReasoning("private thoughts", 1000, "An answer")}
-    />,
-  );
+  render(<Message {...handlers} item={withReasoning("private thoughts", 1000, "An answer")} />);
   const button = screen.getByRole("button", { name: "Read aloud" });
   await user.click(button);
   expect(speak).toHaveBeenCalledTimes(1);

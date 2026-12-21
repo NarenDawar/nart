@@ -63,48 +63,43 @@ export function read(id: string, markdown: string, voiceName: string, rate: numb
   });
 }
 
-interface ReaderPrefs {
-  voiceName: string;
-  rate: number;
-}
-
-function useReaderPrefs(): ReaderPrefs {
-  const [prefs, setPrefs] = useState<ReaderPrefs>({ voiceName: "", rate: 1 });
-
-  useEffect(() => {
-    let live = true;
-    try {
-      void Promise.resolve(commands.getSettings()).then(
-        (s: SettingsView) => {
-          if (live) setPrefs({ voiceName: s.voiceReadVoice, rate: s.voiceReadRate ?? 1 });
-        },
-        () => undefined,
-      );
-    } catch {
-      // Not inside the app: default voice and speed.
-    }
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  return prefs;
-}
-
-/** The Read aloud state of one reply. */
+/** The Read aloud state of one reply. The voice and speed are read from
+ * the settings at each click, so a change in Settings applies at once. */
 export function useReader(id: string): { speaking: boolean; toggle: (markdown: string) => void } {
   const [active, setActive] = useState<string | null>(speakingId);
-  const prefs = useReaderPrefs();
 
   useEffect(() => subscribe(setActive), []);
+
+  // Leaving the page stops this reply.
+  useEffect(
+    () => () => {
+      if (speakingId === id) stop();
+    },
+    [id],
+  );
 
   const speaking = active === id;
   const toggle = useCallback(
     (markdown: string) => {
-      if (speaking) stop();
-      else read(id, markdown, prefs.voiceName, prefs.rate);
+      if (speaking) {
+        stop();
+        return;
+      }
+      const go = (voiceName: string, rate: number) => {
+        read(id, markdown, voiceName, rate);
+      };
+      Promise.resolve()
+        .then(() => commands.getSettings())
+        .then(
+          (s: SettingsView) => {
+            go(s.voiceReadVoice, s.voiceReadRate ?? 1);
+          },
+          () => {
+            go("", 1);
+          },
+        );
     },
-    [id, speaking, prefs.voiceName, prefs.rate],
+    [id, speaking],
   );
 
   return { speaking, toggle };

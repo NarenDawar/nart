@@ -154,6 +154,14 @@ export function Composer({
   const own = useRef<HTMLTextAreaElement | null>(null);
   const box = inputRef ?? own;
   const blocked = notReady || readOnlyReason !== null;
+  // Grow with the text up to a limit, then scroll.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${String(Math.min(el.scrollHeight, MAX_HEIGHT_PX))}px`;
+  }, [value, box]);
+
   const caretAfterInsert = useRef<number | null>(null);
   const insertDictated = (text: string) => {
     const el = box.current;
@@ -179,14 +187,6 @@ export function Composer({
     !filesBlocked &&
     !picturesBlocked &&
     reading.length === 0;
-
-  // Grow with the text up to a limit, then scroll.
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${String(Math.min(el.scrollHeight, MAX_HEIGHT_PX))}px`;
-  }, [value, box]);
 
   // After dictated text lands, put the cursor back in the field after it.
   useEffect(() => {
@@ -317,9 +317,7 @@ export function Composer({
   const voiceModel = speech.status;
   const voiceProgress = speech.progress;
   const speechDownloading =
-    voiceProgress !== null
-      ? voiceProgress.state === "running"
-      : (voiceModel?.downloading ?? false);
+    voiceProgress !== null ? voiceProgress.state === "running" : (voiceModel?.downloading ?? false);
   const speechPct =
     voiceProgress !== null && voiceProgress.total !== null && voiceProgress.total > 0
       ? Math.min(100, Math.round((voiceProgress.downloaded / voiceProgress.total) * 100))
@@ -331,7 +329,11 @@ export function Composer({
       return (
         <>
           <p>{speech.error}</p>
-          <button type="button" className="text-button text-button--primary" onClick={speech.download}>
+          <button
+            type="button"
+            className="text-button text-button--primary"
+            onClick={speech.download}
+          >
             Try again
           </button>
         </>
@@ -353,7 +355,11 @@ export function Composer({
           To type with your voice, Nart needs a 60 MB speech model. It runs on this computer; your
           voice never leaves it.
         </p>
-        <button type="button" className="text-button text-button--primary" onClick={speech.download}>
+        <button
+          type="button"
+          className="text-button text-button--primary"
+          onClick={speech.download}
+        >
           Download
         </button>
         <button

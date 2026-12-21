@@ -117,10 +117,7 @@ beforeEach(() => {
     maxFacts: 25,
     maxChars: 160,
   });
-  vi.mocked(commands.listMicrophones).mockResolvedValue([
-    "Headset Microphone",
-    "Microphone Array",
-  ]);
+  vi.mocked(commands.listMicrophones).mockResolvedValue(["Headset Microphone", "Microphone Array"]);
   vi.mocked(commands.speechModelStatus).mockResolvedValue({
     installed: true,
     sizeBytes: 59_707_625,

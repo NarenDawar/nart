@@ -4,7 +4,10 @@ export function speechText(markdown: string): string {
   text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
   text = text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
   text = text.replace(/`([^`]*)`/g, "$1");
-  text = text.replace(/^[ \t]*\|?[ \t]*:?-{1,}:?[ \t]*(?:\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$/gm, "");
+  text = text.replace(
+    /^[ \t]*\|?[ \t]*:?-{1,}:?[ \t]*(?:\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$/gm,
+    "",
+  );
   text = text.replace(/^[ \t]*#{1,6}[ \t]*/gm, "");
   text = text.replace(/^[ \t]*(?:>[ \t]?)+/gm, "");
   text = text.replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/gm, "");
