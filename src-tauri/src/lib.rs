@@ -111,6 +111,8 @@ pub struct AppState {
     pub embedder: rag::embedder::Embedder,
     /// The in-process speech transcriber, loaded on demand.
     pub transcriber: Arc<voice::transcribe::Transcriber>,
+    /// Microphone recording for dictation, one at a time.
+    pub recorder: voice::record::Recorder,
     /// Local MCP connection processes and their status.
     pub connections: Arc<mcp::Manager>,
 }
@@ -144,6 +146,7 @@ impl Default for AppState {
             indexing: rag::Indexing::default(),
             embedder: rag::embedder::Embedder::default(),
             transcriber: Arc::new(voice::transcribe::Transcriber::default()),
+            recorder: voice::record::Recorder::default(),
             connections: Arc::default(),
         }
     }
@@ -395,6 +398,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             voice::speech_model_status,
             voice::download_speech_model,
             voice::cancel_speech_model_download,
+            voice::list_microphones,
+            voice::start_dictation,
+            voice::stop_dictation,
+            voice::cancel_dictation,
             picture_addon::picture_addon_status,
             picture_addon::download_picture_addon,
             picture_addon::cancel_picture_addon_download,
@@ -428,6 +435,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::rag::index::IndexStatus,
             search_model::SearchModelDownload,
             voice::SpeechModelDownload,
+            voice::VoiceLevel,
+            voice::VoiceLimit,
             picture_addon::PictureAddonDownload,
             connections::ConnectionStatus
         ])
@@ -473,6 +482,7 @@ fn open_store(app: &tauri::App, state: &AppState) {
 /// app closes: `tauri::App::run` ends the process without dropping the app
 /// state, so nothing else would stop it. Returns whether there was one.
 pub fn shutdown_engine(state: &AppState) -> bool {
+    state.recorder.cancel();
     state.indexing.cancel_all();
     state.embedder.stop_now_blocking();
     state.transcriber.unload_now();
