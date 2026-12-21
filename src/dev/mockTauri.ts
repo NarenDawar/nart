@@ -12,6 +12,7 @@
 // `?log=empty` (an empty network log) and `?advanced=1` (advanced shown).
 import type {
   AboutView,
+  Canvas,
   ChatStream,
   CompareStream,
   CompareSummary,
@@ -224,6 +225,11 @@ function tm(
 
 const threads = new Map<number, Thread>();
 threads.set(1, chatThread());
+
+// ---- canvas ----
+
+const canvases = new Map<number, Canvas>();
+const canvasPrevious = new Map<number, string | null>();
 
 // Project 1's own page: one reply made with folder excerpts, so the sources
 // line can be seen in mock mode.
@@ -2292,6 +2298,84 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       const id = args["conversationId"] as number;
       return clone(threads.get(id) ?? emptyThread(id)) as T;
     }
+    case "get_canvas": {
+      const c = canvases.get(args["conversationId"] as number);
+      return (c ? clone(c) : null) as T;
+    }
+    case "open_canvas": {
+      const id = args["conversationId"] as number;
+      const rawTitle = String(args["title"]);
+      const title = (rawTitle.trim() === "" ? "Canvas" : rawTitle.trim()).slice(0, 80);
+      const lang = (args["lang"] as string | null) ?? null;
+      const content = String(args["content"]);
+      const old = canvases.get(id);
+      if (old) {
+        if (old.content !== content) canvasPrevious.set(id, old.content);
+      } else {
+        canvasPrevious.set(id, null);
+      }
+      const next: Canvas = {
+        conversationId: id,
+        title,
+        lang,
+        content,
+        canUndo: (canvasPrevious.get(id) ?? null) !== null,
+        open: true,
+        updatedAt: Date.now(),
+      };
+      canvases.set(id, next);
+      return clone(next) as T;
+    }
+    case "save_canvas": {
+      const id = args["conversationId"] as number;
+      const c = canvases.get(id);
+      if (!c) return presetError("This page has no canvas yet.");
+      const next: Canvas = {
+        ...c,
+        content: String(args["content"]),
+        updatedAt: Date.now(),
+      };
+      canvases.set(id, next);
+      return null as T;
+    }
+    case "set_canvas_open": {
+      const id = args["conversationId"] as number;
+      const c = canvases.get(id);
+      if (c) canvases.set(id, { ...c, open: args["open"] === true });
+      return null as T;
+    }
+    case "undo_canvas": {
+      const id = args["conversationId"] as number;
+      const c = canvases.get(id);
+      const prev = canvasPrevious.get(id);
+      if (!c || prev === null || prev === undefined)
+        return presetError("There is nothing to undo.");
+      canvasPrevious.set(id, c.content);
+      const next: Canvas = {
+        ...c,
+        content: prev,
+        canUndo: true,
+        updatedAt: Date.now(),
+      };
+      canvases.set(id, next);
+      return clone(next) as T;
+    }
+    case "attach_canvas": {
+      const id = args["conversationId"] as number;
+      const c = canvases.get(id);
+      if (!c) return presetError("This page has no canvas yet.");
+      return {
+        id: nextId++,
+        filename: `Canvas: ${c.title}`,
+        tokens: Math.ceil(c.content.length / 4),
+        byteSize: c.content.length,
+        room: 4000,
+        limit: 4000,
+        picture: null,
+      } as T;
+    }
+    case "save_canvas_file":
+      return null as T;
     case "send_message": {
       let id = args["conversationId"] as number | null;
       if (id === null) {

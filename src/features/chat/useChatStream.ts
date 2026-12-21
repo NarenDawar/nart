@@ -242,6 +242,8 @@ export interface ChatMessage {
   sources: SourceRef[];
   /** Set when this row is a note that the model was switched here. */
   marker: SwitchMarker | null;
+  /** This reply rewrote the page's canvas; show a short line instead of its text. */
+  canvas: boolean;
   /** The plain error a failed reply came with, when the app heard it. */
   errorText: string | null;
   /** The reply was stopped at its length limit (known for replies written this session). */
@@ -744,39 +746,44 @@ export function useChatStream(
       leafId: thread.leafId,
       condensations: thread.condensations,
       memory: thread.memory,
-      messages: thread.messages.map(({ message, siblings, attachments, sources, marker }) => {
-        const l = message.role === "assistant" ? live.get(message.id) : undefined;
-        if (!l) return { message, siblings, attachments, sources, marker, errorText: null };
-        if (l.end === null) {
-          // The live text holds every token since the send; the saved text is a prefix.
-          const content = l.text.length >= message.content.length ? l.text : message.content;
-          const reasoning =
-            l.thinking.length > (message.reasoning ?? "").length ? l.thinking : message.reasoning;
-          const thoughtMs =
-            l.thoughtStart !== null && l.thoughtEnd !== null
-              ? l.thoughtEnd - l.thoughtStart
-              : message.thoughtMs;
-          const toolUses = l.tools.length > message.toolUses.length ? l.tools : message.toolUses;
+      messages: thread.messages.map(
+        ({ message, siblings, attachments, sources, canvas, marker }) => {
+          const l = message.role === "assistant" ? live.get(message.id) : undefined;
+          if (!l)
+            return { message, siblings, attachments, sources, canvas, marker, errorText: null };
+          if (l.end === null) {
+            // The live text holds every token since the send; the saved text is a prefix.
+            const content = l.text.length >= message.content.length ? l.text : message.content;
+            const reasoning =
+              l.thinking.length > (message.reasoning ?? "").length ? l.thinking : message.reasoning;
+            const thoughtMs =
+              l.thoughtStart !== null && l.thoughtEnd !== null
+                ? l.thoughtEnd - l.thoughtStart
+                : message.thoughtMs;
+            const toolUses = l.tools.length > message.toolUses.length ? l.tools : message.toolUses;
+            return {
+              message: { ...message, content, status: "streaming", reasoning, thoughtMs, toolUses },
+              siblings,
+              attachments,
+              sources,
+              canvas,
+              marker,
+              errorText: null,
+              ask: l.ask,
+            };
+          }
           return {
-            message: { ...message, content, status: "streaming", reasoning, thoughtMs, toolUses },
+            message,
             siblings,
             attachments,
             sources,
+            canvas,
             marker,
-            errorText: null,
-            ask: l.ask,
+            errorText: l.error,
+            lengthLimited: l.lengthLimited,
           };
-        }
-        return {
-          message,
-          siblings,
-          attachments,
-          sources,
-          marker,
-          errorText: l.error,
-          lengthLimited: l.lengthLimited,
-        };
-      }),
+        },
+      ),
     };
   }, [thread, live]);
 
