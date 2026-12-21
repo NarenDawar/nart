@@ -288,6 +288,16 @@ export const commands = {
 	downloadSearchModel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_search_model", undefined, options),
 	/**  Pauses the download. Starting it again resumes from where it stopped. */
 	cancelSearchModelDownload: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_search_model_download", undefined, options),
+	/**  Whether the model is installed and whether it is downloading now. */
+	speechModelStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SpeechModelStatus>("speech_model_status", undefined, options),
+	/**
+	 *  Downloads the speech model beside the chat models. Progress and the
+	 *  outcome arrive as `voice://model-download` events; listen before calling.
+	 *  Does nothing when it is installed or already downloading.
+	 */
+	downloadSpeechModel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_speech_model", undefined, options),
+	/**  Pauses the download. Starting it again resumes from where it stopped. */
+	cancelSpeechModelDownload: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_speech_model_download", undefined, options),
 	/**
 	 *  Whether the model has an add-on, whether it is on disk, and whether it is
 	 *  downloading now.
@@ -387,6 +397,7 @@ export const events = {
 	setupDownload: makeEvent<SetupDownload, SetupDownload>("setup://download"),
 	summonShown: makeEvent<SummonShown, SummonShown>("summon://shown"),
 	updateProgress: makeEvent<UpdateProgress, UpdateProgress>("update://progress"),
+	voiceModelDownload: makeEvent<SpeechModelDownload, SpeechModelDownload>("voice://model-download"),
 };
 
 /* Types */
@@ -1105,6 +1116,9 @@ export type SettingsPatch = {
 	toolsEnabled: boolean | null,
 	contextOverride: number | null,
 	searxngUrl: string | null,
+	voiceInputDevice: string | null,
+	voiceReadVoice: string | null,
+	voiceReadRate: number | null,
 };
 
 export type SettingsView = {
@@ -1118,6 +1132,12 @@ export type SettingsView = {
 	contextOverride: number | null,
 	/**  The person's own SearXNG server, or null for DuckDuckGo. */
 	searxngUrl: string | null,
+	/**  The dictation microphone name, or empty for the system default. */
+	voiceInputDevice: string,
+	/**  The read-aloud voice name, or empty for automatic. */
+	voiceReadVoice: string,
+	/**  The read-aloud speed (0.5 to 2.0). */
+	voiceReadRate: number | null,
 };
 
 /**  The `setup://download` event. */
@@ -1151,6 +1171,23 @@ export type SideStatus = "pending" | "running" | "done" | "failed";
 export type SourceRef = {
 	relPath: string,
 	startLine: number,
+};
+
+/**  The `voice://model-download` event, while the speech model downloads. */
+export type SpeechModelDownload = {
+	downloaded: number,
+	total: number | null,
+	bytesPerSec: number | null,
+	state: DownloadState,
+	/**  For `error`: what happened and what to do, in plain words. */
+	message: string | null,
+};
+
+/**  What the Settings row shows. */
+export type SpeechModelStatus = {
+	installed: boolean,
+	sizeBytes: number,
+	downloading: boolean,
 };
 
 export type Status = { kind: "stopped" } | { kind: "starting" } | { kind: "ready" } | { kind: "failed"; message: string };

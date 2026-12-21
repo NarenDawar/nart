@@ -19,3 +19,4 @@ pub mod remote;
 pub mod search_model;
 pub mod settings;
 pub mod updates;
+pub mod voice;

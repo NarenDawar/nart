@@ -31,6 +31,8 @@ pub enum Purpose {
     EngineDownload,
     /// Downloading the small embedding model used for meaning search.
     SearchModelDownload,
+    /// Downloading the speech model used for dictation.
+    SpeechModelDownload,
     /// Every request to a remote engine (props, tokenize, chat).
     RemoteEngine,
     /// A web search the model ran on a message the person sent with Web on.
@@ -49,6 +51,7 @@ impl Purpose {
             Purpose::UpdateDownload => "update download",
             Purpose::EngineDownload => "Downloading the faster engine",
             Purpose::SearchModelDownload => "Downloading the search model",
+            Purpose::SpeechModelDownload => "Downloading the speech model",
             Purpose::RemoteEngine => "Remote engine",
             Purpose::WebSearch => "Web search",
             Purpose::WebPage => "Reading a web page",

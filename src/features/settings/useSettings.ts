@@ -13,6 +13,9 @@ const NONE: SettingsPatch = {
   toolsEnabled: null,
   contextOverride: null,
   searxngUrl: null,
+  voiceInputDevice: null,
+  voiceReadVoice: null,
+  voiceReadRate: null,
 };
 
 /**

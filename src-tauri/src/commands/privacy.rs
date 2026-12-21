@@ -411,6 +411,7 @@ pub async fn delete_all_data(
     // the notebook: both stop before anything is removed.
     state.indexing.cancel_all();
     state.embedder.stop_now().await;
+    state.transcriber.unload_now();
     let catalog = catalog::load();
     let result = delete_all(
         EraseTarget {
