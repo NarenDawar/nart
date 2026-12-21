@@ -490,7 +490,7 @@
 /* Voice: pickers, the speech model row and the reading speed */
 
 .settings-select {
-  min-width: 12rem;
+  width: 20rem;
   max-width: 100%;
   height: 2.25rem;
   padding: 0 var(--space-2);

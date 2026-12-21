@@ -21,6 +21,10 @@ const WATCH_EVERY: Duration = Duration::from_secs(15);
 const MIN_SAMPLES: usize = (SAMPLE_RATE as usize * 3) / 10;
 /// Peak below this counts as silence.
 const SILENCE_PEAK: f32 = 0.01;
+/// Segments Whisper itself rates as more likely silence than speech are
+/// dropped: on room noise it otherwise invents text such as "Thank you."
+/// (often in a random language).
+const NO_SPEECH_MAX: f32 = 0.6;
 
 const MSG_LOAD_FAILED: &str =
     "Nart couldn't open the speech model. Try downloading it again in Settings > Voice.";
@@ -112,7 +116,11 @@ impl Transcriber {
         let run = (|| -> Result<String, whisper_rs::WhisperError> {
             let mut state = loaded.ctx.create_state()?;
             state.full(params, samples)?;
-            let segments: Vec<String> = state.as_iter().map(|s| s.to_string()).collect();
+            let segments: Vec<String> = state
+                .as_iter()
+                .filter(|s| is_speech(s.no_speech_probability()))
+                .map(|s| s.to_string())
+                .collect();
             Ok(clean_text(&segments))
         })();
         loaded.last_used = Instant::now();
@@ -181,6 +189,11 @@ pub fn is_too_quiet(samples: &[f32]) -> bool {
     peak < SILENCE_PEAK
 }
 
+/// Whether a segment with this no-speech probability is kept.
+pub fn is_speech(no_speech_probability: f32) -> bool {
+    no_speech_probability <= NO_SPEECH_MAX
+}
+
 /// Joins the segments into one line, dropping Whisper's bracketed
 /// placeholders (`[BLANK_AUDIO]`, `(silence)`, `[Music]`) and extra spaces.
 pub fn clean_text(segments: &[String]) -> String {
@@ -214,6 +227,14 @@ mod tests {
         assert!(is_too_quiet(&vec![0.005; 16_000]));
         // 1 s with a loud part.
         assert!(!is_too_quiet(&vec![0.5; 16_000]));
+    }
+
+    #[test]
+    fn likely_silence_segments_are_dropped() {
+        assert!(is_speech(0.05));
+        assert!(is_speech(0.6));
+        assert!(!is_speech(0.61));
+        assert!(!is_speech(0.95));
     }
 
     #[test]

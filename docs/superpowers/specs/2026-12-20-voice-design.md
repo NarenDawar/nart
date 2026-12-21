@@ -112,3 +112,12 @@ Exact icons (the existing icon set), CSS details within the design tokens, and t
 - Transcription test with a WAV made by Windows SAPI ("The quick brown fox jumps over the lazy dog."), `#[ignore]` because it needs the downloaded model.
 - Vitest: markdown-to-speech text, chunking, caret insertion.
 - Live check (owner's mic): download, dictate, stop, the text appears, Esc cancels, the 120 s cap, the picker switches device, read aloud plays and stops.
+
+## Live check (2026-12-20, debug build)
+
+- Dictate with no model → the prompt with the exact copy; Download fetched and verified the 60 MB model in about 5 s and the prompt closed.
+- `transcribes_a_wav` (SAPI clip) passes against the downloaded model: "quick brown fox", 4 s with load.
+- Recording from the default microphone in the app works. The first take was room noise and came back as "謝謝大家", a Whisper hallucination, so segments with `no_speech_probability > 0.6` are now dropped. After that, two takes of real room speech were transcribed and inserted at the caret, the second appended with a space.
+- Read aloud on a saved reply → speaking, button "Stop reading"/pressed; clicking again stops.
+- Settings > Voice lists both microphones and the three Windows voices.
+- Not checked live: the 120 s cap, Esc mid-recording, Ctrl+Shift+Space, switching microphones in Settings, and leaving the page while reading.
