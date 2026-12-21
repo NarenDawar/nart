@@ -266,9 +266,10 @@ mod tests {
             .position(|w| w == b"data")
             .expect("a data chunk");
         let len = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
-        let samples: Vec<f32> = bytes[at + 8..at + 8 + len]
-            .chunks_exact(2)
-            .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
+        let (pairs, _) = bytes[at + 8..at + 8 + len].as_chunks::<2>();
+        let samples: Vec<f32> = pairs
+            .iter()
+            .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
             .collect();
 
         let transcriber = Arc::new(Transcriber::default());
