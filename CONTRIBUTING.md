@@ -8,7 +8,7 @@ The most useful thing during the beta. In Nart, open Settings, About, press **Co
 
 ## Setting up
 
-Follow "Build from source" in the [README](README.md). On Windows the one trap is Perl: Strawberry Perl must come before Git's Perl on `PATH`.
+Follow "Build from source" in the [README](README.md). On Windows there are two traps. Strawberry Perl must come before Git's Perl on `PATH`. Voice dictation builds whisper.cpp, which needs CMake, the MSVC C++ tools and LLVM (for libclang); if Strawberry's own CMake comes first on `PATH`, set `CMAKE` to the real one (for example `C:\Program Files\CMake\bin\cmake.exe`).
 
 For interface work you do not need the engine at all:
 

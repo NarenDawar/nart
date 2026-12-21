@@ -52,6 +52,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tauri-plugin-global-shortcut = "2"
 rmcp = { version = "3.16", default-features = false, features = ["client", "transport-child-process"] }
 process-wrap = { version = "11.1", features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
+whisper-rs = "0.16.0"
+cpal = "0.18.2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
