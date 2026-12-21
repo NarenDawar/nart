@@ -654,6 +654,23 @@
   transition: border-color var(--duration-fast) var(--ease-out);
 }
 
+/* The composer can get narrow (a small window, or the canvas open beside the
+   chat): then the text takes its own row and the buttons go under it. */
+.composer {
+  container-type: inline-size;
+}
+
+@container (max-width: 36rem) {
+  .composer__field {
+    flex-wrap: wrap;
+  }
+
+  .composer__field .composer__input {
+    flex-basis: 100%;
+    order: -1;
+  }
+}
+
 .composer__field:focus-within {
   border-color: var(--accent);
 }

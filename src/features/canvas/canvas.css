@@ -9,7 +9,7 @@
 }
 
 .chat-split--canvas {
-  grid-template-columns: minmax(0, 1fr) minmax(22rem, 45%);
+  grid-template-columns: minmax(0, 1fr) minmax(20rem, 38%);
 }
 
 .canvas {
@@ -91,4 +91,31 @@
     inset: 0;
     z-index: 5;
   }
+}
+
+/* "Open in canvas" in a code block's bar: small, beside the copy button. */
+.code__canvas {
+  margin-left: auto;
+  margin-right: 0.25rem;
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.code__canvas:hover {
+  color: var(--ink);
+}
+
+/* The panel's and the canvas line's text buttons are quiet, like the code bar. */
+.canvas__bar .text-button,
+.msg__canvas .text-button {
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+}
+
+/* Code keeps its lines; scroll sideways instead of wrapping. */
+.canvas__editor--code {
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
 }

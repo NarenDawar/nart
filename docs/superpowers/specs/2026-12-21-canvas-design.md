@@ -57,8 +57,16 @@ Migration 014: `canvases` (one row per conversation: title, lang, content, previ
 - Panel: title, Undo, Copy, Save as…, Close; a textarea (monospace when the document came from a code block). Edits save after 500 ms of quiet.
 - Above the composer while open: "Canvas "<title>" is sent with your next message."
 - A canvas reply shows "Updated the canvas" with "Open canvas" and "Show reply".
-- Layout: the panel takes about 45% of the chat width (at least 22rem). Below 900 px it covers the chat.
+- Layout: the panel takes about 38% of the chat width (at least 20rem). Below 900 px it covers the chat.
 
 ## Left to the builder
 
 CSS details within the existing tokens, test structure, and the exact debounce code.
+
+## Live check (2026-12-21, debug build, Qwen3.5 4B)
+
+- Code block → Open in canvas: panel opened with the code, monospace, note above the composer.
+- "Add a docstring and type hints": canvas replaced with the rewritten function, chat shows "Updated the canvas"; Undo restored the old code and a second Undo redid.
+- "What does % do here?" with the canvas attached: plain answer, canvas unchanged.
+- Found and fixed live: the code bar button was centered and in the body font; the composer shrank to ~116 px beside the panel (now wraps to two rows under 36rem); code wrapped in the editor (now scrolls sideways). Panel narrowed to 38%.
+- Not checked live: Save as… (native picker), the under-900 px overlay, the too-big refusal (unit-tested).
