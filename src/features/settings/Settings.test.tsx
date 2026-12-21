@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { SettingsView } from "../../ipc/bindings";
 
@@ -31,12 +31,17 @@ vi.mock("../../ipc/bindings", () => ({
     updateAboutFact: vi.fn(),
     deleteAboutFact: vi.fn(),
     setAboutEnabled: vi.fn(),
+    listMicrophones: vi.fn(),
+    speechModelStatus: vi.fn(),
+    downloadSpeechModel: vi.fn(),
+    cancelSpeechModelDownload: vi.fn(),
   },
   events: {
     engineDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     netActivity: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     connectionsStatus: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     setupDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    voiceModelDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -112,6 +117,17 @@ beforeEach(() => {
     maxFacts: 25,
     maxChars: 160,
   });
+  vi.mocked(commands.listMicrophones).mockResolvedValue([
+    "Headset Microphone",
+    "Microphone Array",
+  ]);
+  vi.mocked(commands.speechModelStatus).mockResolvedValue({
+    installed: true,
+    sizeBytes: 59_707_625,
+    downloading: false,
+  });
+  vi.mocked(commands.downloadSpeechModel).mockResolvedValue(null);
+  vi.mocked(commands.cancelSpeechModelDownload).mockResolvedValue(null);
   vi.mocked(commands.updateSettings).mockImplementation((patch) => {
     const { contextOverride, searxngUrl, ...rest } = patch;
     const set = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null));
@@ -247,6 +263,92 @@ test("saves a SearXNG address", async () => {
     searxngUrl: "http://localhost:8888",
   });
   expect(await screen.findByText("Saved.")).toBeInTheDocument();
+});
+
+test("the Voice section lists microphones and saves a choice", async () => {
+  const user = userEvent.setup();
+  render(<Settings onDeleted={() => undefined} />);
+  expect(await screen.findByRole("heading", { name: "Voice" })).toBeInTheDocument();
+  const mic = await screen.findByLabelText("Microphone");
+  expect(screen.getByRole("option", { name: "System default" })).toBeInTheDocument();
+  expect(await screen.findByRole("option", { name: "Headset Microphone" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Microphone Array" })).toBeInTheDocument();
+  await user.selectOptions(mic, "Headset Microphone");
+  expect(commands.updateSettings).toHaveBeenLastCalledWith({
+    ...NONE,
+    voiceInputDevice: "Headset Microphone",
+  });
+  expect(await screen.findByText("Installed · 60 MB")).toBeInTheDocument();
+  expect(screen.getByText("1.0×")).toBeInTheDocument();
+});
+
+test("reading voice lists local voices, speed saves, and Test voice reads the sample", async () => {
+  const user = userEvent.setup();
+  const voice = {
+    name: "Microsoft Zira",
+    lang: "en-US",
+    localService: true,
+  } as SpeechSynthesisVoice;
+  const remote = {
+    name: "Cloud Voice",
+    lang: "en-US",
+    localService: false,
+  } as SpeechSynthesisVoice;
+  const speak = vi.fn();
+  const synth = {
+    speak,
+    cancel: vi.fn(),
+    getVoices: () => [voice, remote],
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+  Object.defineProperty(window, "speechSynthesis", { configurable: true, value: synth });
+  class Utterance {
+    text: string;
+    voice: SpeechSynthesisVoice | null = null;
+    rate = 1;
+    onend: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+  vi.stubGlobal("SpeechSynthesisUtterance", Utterance);
+  try {
+    render(<Settings onDeleted={() => undefined} />);
+    const picker = await screen.findByLabelText("Reading voice");
+    expect(screen.getByRole("option", { name: "Automatic" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Microsoft Zira" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Cloud Voice" })).not.toBeInTheDocument();
+
+    await user.selectOptions(picker, "Microsoft Zira");
+    expect(commands.updateSettings).toHaveBeenLastCalledWith({
+      ...NONE,
+      voiceReadVoice: "Microsoft Zira",
+    });
+    await waitFor(() => {
+      expect(picker).toHaveValue("Microsoft Zira");
+    });
+
+    fireEvent.change(screen.getByLabelText("Reading speed"), { target: { value: "1.5" } });
+    expect(commands.updateSettings).toHaveBeenLastCalledWith({
+      ...NONE,
+      voiceReadRate: 1.5,
+    });
+    expect(await screen.findByText("1.5×")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Test voice" }));
+    expect(speak).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "This is how Nart sounds when it reads a reply.",
+        rate: 1.5,
+        voice,
+      }),
+    );
+  } finally {
+    Reflect.deleteProperty(window, "speechSynthesis");
+    vi.unstubAllGlobals();
+  }
 });
 
 test("Use DuckDuckGo clears the address", async () => {

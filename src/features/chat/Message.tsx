@@ -12,6 +12,51 @@ import { BranchSwitcher } from "./BranchSwitcher";
 import { CopyButton, Markdown } from "./markdown";
 import { SentPictures } from "./SentPictures";
 import type { ChatMessage, ToolAsk } from "./useChatStream";
+import { useReader } from "../voice/reader";
+
+function SpeakerIcon() {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" />
+      <path d="M16 9a5 5 0 0 1 0 6" />
+      <path d="M19.364 18.364a9 9 0 0 0 0-12.728" />
+    </svg>
+  );
+}
+
+function ReadAloudButton({ id, text }: { id: string; text: string }) {
+  const reader = useReader(id);
+  return (
+    <button
+      type="button"
+      className="icon-button"
+      aria-label={reader.speaking ? "Stop reading" : "Read aloud"}
+      title={reader.speaking ? "Stop reading" : "Read aloud"}
+      aria-pressed={reader.speaking}
+      onClick={() => {
+        reader.toggle(text);
+      }}
+    >
+      <SpeakerIcon />
+    </button>
+  );
+}
+
+function canReadAloud(): boolean {
+  return (window as { speechSynthesis?: SpeechSynthesis }).speechSynthesis !== undefined;
+}
 
 /** Under a reply the engine stopped at its length limit (ruling R12). */
 export const MSG_LENGTH_LIMIT = "This reply stopped at its length limit.";
@@ -367,6 +412,9 @@ function AssistantMessage({
           {message.status === "stopped" && <span className="msg__status">Stopped</span>}
           <div className="msg__actions">
             {!empty && <CopyButton text={message.content} />}
+            {!empty && canReadAloud() && (
+              <ReadAloudButton id={String(message.id)} text={message.content} />
+            )}
             {!failed && (
               <button
                 type="button"

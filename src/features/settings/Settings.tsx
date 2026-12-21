@@ -1,6 +1,13 @@
 import { useEffect, useId, useState } from "react";
 import { APP_NAME } from "../../brand";
-import type { ReadingWidth, TextSize, ThemeChoice } from "../../ipc/bindings";
+import {
+  commands,
+  type ReadingWidth,
+  type TextSize,
+  type ThemeChoice,
+} from "../../ipc/bindings";
+import { read } from "../voice/reader";
+import { useSpeechModel } from "../voice/useSpeechModel";
 import { Connections } from "../connections/Connections";
 import { Library } from "../library/Library";
 import { Presets } from "../presets/Presets";
@@ -23,6 +30,213 @@ import "./settings.css";
 /** The context size range the engine accepts (see `engine::context`). */
 export const MIN_CONTEXT = 2048;
 export const MAX_CONTEXT = 131072;
+
+const VOICE_SAMPLE = "This is how Nart sounds when it reads a reply.";
+const SPEECH_MODEL_BYTES = 59_707_625;
+
+function localVoiceNames(): string[] {
+  const speech = (window as { speechSynthesis?: Partial<SpeechSynthesis> }).speechSynthesis;
+  if (speech === undefined || typeof speech.getVoices !== "function") return [];
+  const names = speech
+    .getVoices()
+    .filter((v) => v.localService)
+    .map((v) => v.name);
+  return Array.from(new Set(names));
+}
+
+function useLocalVoices(): string[] {
+  const [names, setNames] = useState<string[]>(localVoiceNames);
+  useEffect(() => {
+    const speech = (window as { speechSynthesis?: Partial<SpeechSynthesis> }).speechSynthesis;
+    if (speech === undefined) return;
+    const add = speech.addEventListener;
+    if (add === undefined) return;
+    const remove = speech.removeEventListener;
+    const load = () => {
+      setNames(localVoiceNames());
+    };
+    add.call(speech, "voiceschanged", load);
+    return () => {
+      remove?.call(speech, "voiceschanged", load);
+    };
+  }, []);
+  return names;
+}
+
+function useMicrophones(): string[] {
+  const [names, setNames] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    try {
+      void Promise.resolve(commands.listMicrophones()).then(
+        (list) => {
+          if (live) setNames(list);
+        },
+        () => undefined,
+      );
+    } catch {
+      // Not inside the app: no microphones to list.
+    }
+    return () => {
+      live = false;
+    };
+  }, []);
+  return names;
+}
+
+interface VoicePatch {
+  voiceInputDevice?: string;
+  voiceReadVoice?: string;
+  voiceReadRate?: number;
+}
+
+function VoiceSettings({
+  inputDevice,
+  readVoice,
+  readRate,
+  onSave,
+}: {
+  inputDevice: string;
+  readVoice: string;
+  readRate: number | null;
+  onSave: (patch: VoicePatch) => void;
+}) {
+  const microphones = useMicrophones();
+  const voices = useLocalVoices();
+  const speech = useSpeechModel();
+  const micId = useId();
+  const voiceId = useId();
+  const rateId = useId();
+  const rate = readRate ?? 1;
+  const model = speech.status;
+  const installed = model?.installed ?? false;
+  const sizeMb = Math.ceil((model?.sizeBytes ?? SPEECH_MODEL_BYTES) / 1_000_000);
+  const progress = speech.progress;
+  const downloading =
+    progress !== null ? progress.state === "running" : (model?.downloading ?? false);
+  const pct =
+    progress !== null && progress.total !== null && progress.total > 0
+      ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
+      : 0;
+  const voiceOptions =
+    readVoice !== "" && !voices.includes(readVoice) ? [...voices, readVoice] : voices;
+
+  return (
+    <>
+      <div className="setting">
+        <label className="setting__label" htmlFor={micId}>
+          Microphone
+        </label>
+        <select
+          id={micId}
+          className="settings-select"
+          value={inputDevice}
+          onChange={(e) => {
+            onSave({ voiceInputDevice: e.target.value });
+          }}
+        >
+          <option value="">System default</option>
+          {microphones.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="setting">
+        <div>
+          <span className="setting__label">Speech model</span>
+          <p className="setting__help">
+            {installed
+              ? `Installed · ${String(sizeMb)} MB`
+              : `Not downloaded · ${String(sizeMb)} MB`}
+          </p>
+        </div>
+        {downloading ? (
+          <button type="button" className="quiet-button" onClick={speech.cancel}>
+            Cancel
+          </button>
+        ) : !installed ? (
+          <button type="button" className="secondary-button" onClick={speech.download}>
+            Download
+          </button>
+        ) : null}
+      </div>
+      {speech.error !== null && (
+        <p className="settings-problem" role="alert">
+          {speech.error}
+        </p>
+      )}
+      {downloading && (
+        <>
+          <p className="setting__help" role="status">
+            Downloading the speech model: {pct}%
+          </p>
+          <progress
+            className="voice-model__progress"
+            aria-label="Speech model download"
+            max={progress !== null && progress.total !== null && progress.total > 0 ? progress.total : 1}
+            value={progress?.downloaded ?? 0}
+          />
+        </>
+      )}
+
+      <div className="setting">
+        <label className="setting__label" htmlFor={voiceId}>
+          Reading voice
+        </label>
+        <select
+          id={voiceId}
+          className="settings-select"
+          value={readVoice}
+          onChange={(e) => {
+            onSave({ voiceReadVoice: e.target.value });
+          }}
+        >
+          <option value="">Automatic</option>
+          {voiceOptions.map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="setting">
+        <label className="setting__label" htmlFor={rateId}>
+          Reading speed
+        </label>
+        <span className="voice-rate">
+          <input
+            id={rateId}
+            type="range"
+            min={0.5}
+            max={2}
+            step={0.1}
+            value={rate}
+            onChange={(e) => {
+              onSave({ voiceReadRate: Number(e.target.value) });
+            }}
+          />
+          <span className="voice-rate__value">{`${rate.toFixed(1)}×`}</span>
+        </span>
+      </div>
+
+      <div className="settings-actions">
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => {
+            read("voice-test", VOICE_SAMPLE, readVoice, rate);
+          }}
+        >
+          Test voice
+        </button>
+      </div>
+    </>
+  );
+}
 
 function Choice<T extends string>({
   label,
@@ -381,6 +595,20 @@ export function Settings({
           <SearxngField
             value={settings.searxngUrl}
             onSave={(searxngUrl) => update({ searxngUrl }, true)}
+          />
+        </section>
+
+        <section className="settings-section" aria-labelledby="set-voice">
+          <h2 className="settings-section__title" id="set-voice">
+            Voice
+          </h2>
+          <VoiceSettings
+            inputDevice={settings.voiceInputDevice}
+            readVoice={settings.voiceReadVoice}
+            readRate={settings.voiceReadRate}
+            onSave={(patch) => {
+              void update(patch);
+            }}
           />
         </section>
 

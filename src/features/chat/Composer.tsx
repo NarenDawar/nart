@@ -1,6 +1,8 @@
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type ClipboardEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -9,6 +11,9 @@ import {
 import type { MemoryView, PictureStatus } from "../../ipc/bindings";
 import { Icon } from "../../icons";
 import { formatBytes } from "../first-run/format";
+import { insertAtCaret } from "../voice/speech";
+import { useDictation } from "../voice/useDictation";
+import { useSpeechModel } from "../voice/useSpeechModel";
 import { formatCount, tooBigText, type Chip } from "./useAttachments";
 
 /** What the composer shows about pictures for this message. */
@@ -85,6 +90,34 @@ export function memoryIsFull(m: MemoryView | null): boolean {
 
 const MAX_HEIGHT_PX = 240;
 
+function MicIcon() {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+      <path d="M12 19v2" />
+    </svg>
+  );
+}
+
+function elapsedText(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${String(m)}:${String(s).padStart(2, "0")}`;
+}
+
 export function Composer({
   value,
   onChange,
@@ -121,6 +154,21 @@ export function Composer({
   const own = useRef<HTMLTextAreaElement | null>(null);
   const box = inputRef ?? own;
   const blocked = notReady || readOnlyReason !== null;
+  const caretAfterInsert = useRef<number | null>(null);
+  const insertDictated = (text: string) => {
+    const el = box.current;
+    const start = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? start;
+    const next = insertAtCaret(value, start, end, text);
+    caretAfterInsert.current = next.caret;
+    onChange(next.value);
+  };
+  const dictation = useDictation(insertDictated);
+  const speech = useSpeechModel();
+  const [voicePrompt, setVoicePrompt] = useState(false);
+  const recording = dictation.state === "recording";
+  const transcribing = dictation.state === "transcribing";
+  const voicePromptOpen = voicePrompt && speech.status?.installed !== true;
   const hasPicture = files.some((f) => f.picture !== null);
   const picturesBlocked = hasPicture && pictures?.status?.state !== "ready";
   const canSend =
@@ -140,16 +188,63 @@ export function Composer({
     el.style.height = `${String(Math.min(el.scrollHeight, MAX_HEIGHT_PX))}px`;
   }, [value, box]);
 
+  // After dictated text lands, put the cursor back in the field after it.
+  useEffect(() => {
+    const caret = caretAfterInsert.current;
+    if (caret === null) return;
+    const el = box.current;
+    if (!el) return;
+    caretAfterInsert.current = null;
+    el.focus();
+    el.setSelectionRange(caret, caret);
+  }, [value, box]);
+
+  // Esc while recording cancels, wherever the focus is.
+  const cancelDictation = dictation.cancel;
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      cancelDictation();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [recording, cancelDictation]);
+
   const submit = () => {
     if (!canSend) return;
     onSend(value);
     onChange("");
   };
 
+  const dictate = () => {
+    if (transcribing) return;
+    if (recording) {
+      void dictation.stop();
+      return;
+    }
+    if (speech.status?.installed === true) {
+      dictation.start();
+    } else {
+      setVoicePrompt(true);
+    }
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.ctrlKey && e.shiftKey && (e.code === "Space" || e.key === " ")) {
+      e.preventDefault();
+      dictate();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       submit();
+    } else if (e.key === "Escape" && recording) {
+      e.preventDefault();
+      dictation.cancel();
     } else if (e.key === "Escape" && streaming) {
       e.preventDefault();
       onStop();
@@ -219,6 +314,60 @@ export function Composer({
   })();
 
   const full = memoryIsFull(memory);
+  const voiceModel = speech.status;
+  const voiceProgress = speech.progress;
+  const speechDownloading =
+    voiceProgress !== null
+      ? voiceProgress.state === "running"
+      : (voiceModel?.downloading ?? false);
+  const speechPct =
+    voiceProgress !== null && voiceProgress.total !== null && voiceProgress.total > 0
+      ? Math.min(100, Math.round((voiceProgress.downloaded / voiceProgress.total) * 100))
+      : 0;
+
+  const voiceBlock = (() => {
+    if (!voicePromptOpen) return null;
+    if (speech.error !== null) {
+      return (
+        <>
+          <p>{speech.error}</p>
+          <button type="button" className="text-button text-button--primary" onClick={speech.download}>
+            Try again
+          </button>
+        </>
+      );
+    }
+    if (speechDownloading) {
+      return (
+        <>
+          <p>Downloading the speech model&hellip; {speechPct}%</p>
+          <button type="button" className="text-button" onClick={speech.cancel}>
+            Pause
+          </button>
+        </>
+      );
+    }
+    return (
+      <>
+        <p>
+          To type with your voice, Nart needs a 60 MB speech model. It runs on this computer; your
+          voice never leaves it.
+        </p>
+        <button type="button" className="text-button text-button--primary" onClick={speech.download}>
+          Download
+        </button>
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => {
+            setVoicePrompt(false);
+          }}
+        >
+          Not now
+        </button>
+      </>
+    );
+  })();
 
   return (
     <div className="composer" ref={zoneRef}>
@@ -278,9 +427,19 @@ export function Composer({
           ))}
         </ul>
       )}
+      {dictation.error !== null && (
+        <div className="composer__problem" role="alert">
+          <p>{dictation.error}</p>
+        </div>
+      )}
       {pictureBlock !== null && (
         <div className="composer__pictures" aria-live="polite">
           {pictureBlock}
+        </div>
+      )}
+      {voiceBlock !== null && (
+        <div className="composer__pictures" aria-live="polite">
+          {voiceBlock}
         </div>
       )}
       {readOnlyReason !== null && <p className="composer__hint">{readOnlyReason}</p>}
@@ -302,6 +461,32 @@ export function Composer({
           onClick={onAttach}
         >
           <Icon.Paperclip />
+        </button>
+        <button
+          type="button"
+          className="composer__dictate icon-button"
+          aria-label="Dictate"
+          aria-pressed={recording}
+          title={recording ? "Stop" : "Dictate"}
+          disabled={transcribing}
+          onClick={dictate}
+        >
+          {transcribing ? (
+            <>
+              <span className="composer__spinner" aria-hidden="true" />
+              <span>Writing it down&hellip;</span>
+            </>
+          ) : recording ? (
+            <>
+              <span className="composer__dictate-meter" aria-hidden="true">
+                <span style={{ width: `${String(Math.round(dictation.level * 100))}%` }} />
+              </span>
+              <span className="composer__dictate-time">{elapsedText(dictation.elapsed)}</span>
+              <span>Stop</span>
+            </>
+          ) : (
+            <MicIcon />
+          )}
         </button>
         <textarea
           ref={box}

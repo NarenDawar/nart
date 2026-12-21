@@ -1523,3 +1523,64 @@ button.sources__file:focus-visible {
   margin: var(--space-1) 0 0 var(--space-1);
   color: var(--danger);
 }
+
+/* Dictate: the mic beside the paperclip, with a level meter and elapsed time */
+
+.composer__dictate[aria-pressed="true"] {
+  width: auto;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.composer__dictate[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 86%, var(--ink));
+  color: var(--on-accent);
+}
+
+.composer__dictate:disabled {
+  width: auto;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  opacity: 1;
+}
+
+.composer__spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: composer-spin 0.8s linear infinite;
+}
+
+@keyframes composer-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.composer__dictate-meter {
+  display: inline-block;
+  width: 28px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--on-accent) 30%, transparent);
+}
+
+.composer__dictate-meter span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--on-accent);
+  transition: width 80ms linear;
+}
+
+.composer__dictate-time {
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
