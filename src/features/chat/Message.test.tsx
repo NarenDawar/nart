@@ -3,12 +3,66 @@ import userEvent from "@testing-library/user-event";
 import type { MessageStatus, Role, ToolUse } from "../../ipc/bindings";
 
 vi.mock("../../ipc/bindings", () => ({
-  commands: { answerToolAsk: vi.fn() },
+  commands: { answerToolAsk: vi.fn(), getSettings: vi.fn() },
 }));
 
 import { commands } from "../../ipc/bindings";
 import { Message } from "./Message";
 import type { ChatMessage, ToolAsk } from "./useChatStream";
+
+beforeEach(() => {
+  vi.mocked(commands.answerToolAsk).mockReset();
+  vi.mocked(commands.getSettings).mockReset();
+  vi.mocked(commands.getSettings).mockResolvedValue({
+    theme: "system",
+    textSize: "medium",
+    readingWidth: "medium",
+    updateChecks: false,
+    showAdvanced: false,
+    toolsEnabled: true,
+    contextOverride: null,
+    searxngUrl: null,
+    voiceInputDevice: "",
+    voiceReadVoice: "Microsoft Zira",
+    voiceReadRate: 1.0,
+  });
+});
+
+afterEach(() => {
+  Reflect.deleteProperty(window, "speechSynthesis");
+  vi.unstubAllGlobals();
+});
+
+function installSpeech() {
+  const speak = vi.fn();
+  const cancel = vi.fn();
+  const voice = {
+    name: "Microsoft Zira",
+    lang: "en-US",
+    localService: true,
+    default: true,
+  } as SpeechSynthesisVoice;
+  const synth = {
+    speak,
+    cancel,
+    getVoices: () => [voice],
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+  Object.defineProperty(window, "speechSynthesis", { configurable: true, value: synth });
+  class Utterance {
+    text: string;
+    voice: SpeechSynthesisVoice | null = null;
+    rate = 1;
+    onend: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+  vi.stubGlobal("SpeechSynthesisUtterance", Utterance);
+  return { speak, cancel, voice };
+}
 
 function item(role: Role, content: string, status: MessageStatus = "complete"): ChatMessage {
   return {
@@ -143,6 +197,29 @@ test("a user message offers Remember when the page can save facts", async () => 
 test("assistant replies have no Remember button", () => {
   render(<Message {...handlers} onRemember={noop} item={item("assistant", "Two towns fit.")} />);
   expect(screen.queryByRole("button", { name: "Remember this about you" })).not.toBeInTheDocument();
+});
+
+test("Read aloud reads the reply, never its thinking, and toggles to Stop reading", async () => {
+  const user = userEvent.setup();
+  const { speak, cancel, voice } = installSpeech();
+  render(<Message {...handlers} item={withReasoning("private thoughts", 1000, "An answer")} />);
+  const button = screen.getByRole("button", { name: "Read aloud" });
+  await user.click(button);
+  expect(speak).toHaveBeenCalledTimes(1);
+  expect(speak).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "An answer", voice, rate: 1 }),
+  );
+  expect(screen.getByRole("button", { name: "Stop reading" })).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Stop reading" }));
+  expect(cancel).toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Read aloud" })).toBeInTheDocument();
+});
+
+test("Read aloud is hidden without speechSynthesis", () => {
+  Reflect.deleteProperty(window, "speechSynthesis");
+  render(<Message {...handlers} item={item("assistant", "An answer")} />);
+  expect(screen.queryByRole("button", { name: "Read aloud" })).not.toBeInTheDocument();
 });
 
 function withTools(tools: ToolUse[], content = "An answer"): ChatMessage {

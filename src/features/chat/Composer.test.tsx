@@ -1,8 +1,40 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { Composer } from "./Composer";
 import type { MemoryView } from "../../ipc/bindings";
+
+vi.mock("../../ipc/bindings", () => ({
+  commands: {
+    speechModelStatus: vi.fn(),
+    downloadSpeechModel: vi.fn(),
+    cancelSpeechModelDownload: vi.fn(),
+    startDictation: vi.fn(),
+    stopDictation: vi.fn(),
+    cancelDictation: vi.fn(),
+  },
+  events: {
+    voiceModelDownload: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    voiceLevel: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    voiceLimit: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+  },
+}));
+
+import { commands } from "../../ipc/bindings";
+
+beforeEach(() => {
+  for (const f of Object.values(commands)) vi.mocked(f).mockReset();
+  vi.mocked(commands.speechModelStatus).mockResolvedValue({
+    installed: false,
+    sizeBytes: 59_707_625,
+    downloading: false,
+  });
+  vi.mocked(commands.downloadSpeechModel).mockResolvedValue(null);
+  vi.mocked(commands.cancelSpeechModelDownload).mockResolvedValue(null);
+  vi.mocked(commands.startDictation).mockResolvedValue(null);
+  vi.mocked(commands.stopDictation).mockResolvedValue({ text: "", limitReached: false });
+  vi.mocked(commands.cancelDictation).mockResolvedValue(null);
+});
 
 const memory: MemoryView = { used: 46, capacity: 100, state: { kind: "ok" } };
 
@@ -316,4 +348,111 @@ test("pasting an image calls onPastePictures, pasting text does not", () => {
     },
   });
   expect(onPastePictures).not.toHaveBeenCalled();
+});
+
+test("without the speech model, Dictate shows the prompt and Not now closes it", async () => {
+  const user = userEvent.setup();
+  render(<Harness />);
+  await act(async () => {});
+  const dictate = screen.getByRole("button", { name: "Dictate" });
+  expect(dictate).toHaveAttribute("aria-pressed", "false");
+  await user.click(dictate);
+  expect(
+    screen.getByText(
+      "To type with your voice, Nart needs a 60 MB speech model. It runs on this computer; your voice never leaves it.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Download" }));
+  expect(commands.downloadSpeechModel).toHaveBeenCalledTimes(1);
+  expect(commands.startDictation).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Not now" }));
+  expect(screen.queryByText(/needs a 60 MB speech model/)).not.toBeInTheDocument();
+});
+
+test("with the speech model, Dictate records then inserts the text at the caret", async () => {
+  vi.mocked(commands.speechModelStatus).mockResolvedValue({
+    installed: true,
+    sizeBytes: 59_707_625,
+    downloading: false,
+  });
+  vi.mocked(commands.stopDictation).mockResolvedValue({ text: "there", limitReached: false });
+  const user = userEvent.setup();
+  render(<Harness />);
+  await act(async () => {});
+  const box = screen.getByRole("textbox", { name: "Message" });
+  await user.type(box, "Hi");
+  const dictate = screen.getByRole("button", { name: "Dictate" });
+
+  await user.click(dictate);
+  expect(commands.startDictation).toHaveBeenCalledTimes(1);
+  expect(dictate).toHaveAttribute("aria-pressed", "true");
+  expect(dictate).toHaveAttribute("title", "Stop");
+
+  await user.click(dictate);
+  await waitFor(() => {
+    expect(box).toHaveValue("Hi there");
+  });
+  expect(commands.stopDictation).toHaveBeenCalledTimes(1);
+  expect(box).toHaveFocus();
+  expect((box as HTMLTextAreaElement).selectionStart).toBe(8);
+  expect(dictate).toHaveAttribute("aria-pressed", "false");
+});
+
+test("Esc while recording cancels dictation", async () => {
+  vi.mocked(commands.speechModelStatus).mockResolvedValue({
+    installed: true,
+    sizeBytes: 59_707_625,
+    downloading: false,
+  });
+  const user = userEvent.setup();
+  render(<Harness />);
+  await act(async () => {});
+  const box = screen.getByRole("textbox", { name: "Message" });
+  await user.click(box);
+  const dictate = screen.getByRole("button", { name: "Dictate" });
+  await user.click(dictate);
+  expect(dictate).toHaveAttribute("aria-pressed", "true");
+  await user.keyboard("{Escape}");
+  expect(commands.cancelDictation).toHaveBeenCalled();
+  await waitFor(() => {
+    expect(dictate).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
+test("Ctrl+Shift+Space in the textarea toggles dictation", async () => {
+  vi.mocked(commands.speechModelStatus).mockResolvedValue({
+    installed: true,
+    sizeBytes: 59_707_625,
+    downloading: false,
+  });
+  vi.mocked(commands.stopDictation).mockResolvedValue({ text: "hello", limitReached: false });
+  const user = userEvent.setup();
+  render(<Harness />);
+  await act(async () => {});
+  const box = screen.getByRole("textbox", { name: "Message" });
+  await user.click(box);
+  await user.keyboard("{Control>}{Shift>} {/Shift}{/Control}");
+  expect(commands.startDictation).toHaveBeenCalledTimes(1);
+  await user.keyboard("{Control>}{Shift>} {/Shift}{/Control}");
+  await waitFor(() => {
+    expect(commands.stopDictation).toHaveBeenCalledTimes(1);
+    expect(box).toHaveValue("hello");
+  });
+});
+
+test("an empty dictation shows its error above the field", async () => {
+  vi.mocked(commands.speechModelStatus).mockResolvedValue({
+    installed: true,
+    sizeBytes: 59_707_625,
+    downloading: false,
+  });
+  vi.mocked(commands.stopDictation).mockResolvedValue({ text: "", limitReached: false });
+  const user = userEvent.setup();
+  render(<Harness />);
+  await act(async () => {});
+  const dictate = screen.getByRole("button", { name: "Dictate" });
+  await user.click(dictate);
+  await user.click(dictate);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Didn't catch anything.");
 });

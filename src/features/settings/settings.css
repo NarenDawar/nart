@@ -486,3 +486,46 @@
 .about__add .about__input {
   flex: 1 1 16rem;
 }
+
+/* Voice: pickers, the speech model row and the reading speed */
+
+.settings-select {
+  min-width: 12rem;
+  max-width: 100%;
+  height: 2.25rem;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--field);
+  color: var(--ink);
+}
+
+.settings-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.voice-rate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.voice-rate input[type="range"] {
+  width: 12rem;
+  max-width: 100%;
+  accent-color: var(--accent);
+}
+
+.voice-rate__value {
+  min-width: 3.5ch;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-model__progress {
+  width: 100%;
+  margin-top: var(--space-2);
+  accent-color: var(--accent);
+}
