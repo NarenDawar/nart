@@ -498,7 +498,7 @@ mod tests {
         assert_eq!(n("SELECT count(*) FROM conversations"), 1);
         assert_eq!(n("SELECT count(*) FROM compare_sessions"), 0);
         assert_eq!(n("SELECT count(*) FROM compare_votes"), 0);
-        assert_eq!(n("PRAGMA user_version"), 13);
+        assert_eq!(n("PRAGMA user_version"), 14);
         let id = create_session(&s, "p", (1, "A"), (2, "B")).unwrap();
         assert_eq!(list_sessions(&s).unwrap()[0].id, id);
     }

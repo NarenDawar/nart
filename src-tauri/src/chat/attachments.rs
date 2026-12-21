@@ -464,6 +464,39 @@ pub async fn attach_picture_bytes(
     hold_picture(store, engine, pending, bytes, name, conversation, leaf).await
 }
 
+/// Counts `text` as a `<file>` block, reports the room left and holds it for
+/// the next send.
+#[allow(clippy::too_many_arguments)]
+pub async fn hold_text(
+    store: &Store,
+    engine: &dyn Engine,
+    pending: &PendingAttachments,
+    filename: String,
+    text: String,
+    byte_size: u32,
+    conversation: Option<ConversationId>,
+    leaf: Option<MessageId>,
+) -> Result<AttachmentInfo> {
+    let tokens = engine.count_tokens(&file_block(&filename, &text)).await?;
+    let PageRoom { room, limit } = service::page_room(store, engine, conversation, leaf).await?;
+    let id = pending.add(Pending {
+        filename: filename.clone(),
+        text,
+        byte_size,
+        tokens,
+        picture: None,
+    });
+    Ok(AttachmentInfo {
+        id,
+        filename,
+        tokens,
+        byte_size,
+        room,
+        limit,
+        picture: None,
+    })
+}
+
 /// Reads `path`, counts its tokens and holds it for the next send.
 ///
 /// `conversation` / `leaf` say which page and branch the file is for, so the
@@ -496,27 +529,18 @@ pub async fn attach(
     let extracted = tokio::task::spawn_blocking(move || extract_bytes(filename, bytes))
         .await
         .map_err(|_| join_failed())??;
-    let tokens = engine
-        .count_tokens(&file_block(&extracted.filename, &extracted.text))
-        .await?;
-    let PageRoom { room, limit } = service::page_room(store, engine, conversation, leaf).await?;
     let byte_size = extracted.byte_size.min(u32::MAX as u64) as u32;
-    let id = pending.add(Pending {
-        filename: extracted.filename.clone(),
-        text: extracted.text,
+    hold_text(
+        store,
+        engine,
+        pending,
+        extracted.filename,
+        extracted.text,
         byte_size,
-        tokens,
-        picture: None,
-    });
-    Ok(AttachmentInfo {
-        id,
-        filename: extracted.filename,
-        tokens,
-        byte_size,
-        room,
-        limit,
-        picture: None,
-    })
+        conversation,
+        leaf,
+    )
+    .await
 }
 
 #[cfg(test)]

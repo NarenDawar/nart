@@ -217,6 +217,7 @@ function tm(
     siblings: siblings ?? { index: 0, count: 1, ids: [message.id] },
     attachments: [],
     sources,
+    canvas: false,
     marker: null,
   };
 }
@@ -698,6 +699,7 @@ function addMarker(id: number, to: string, where: "local" | "remote") {
     siblings: { index: 0, count: 1, ids: [markerId] },
     attachments: [],
     sources: [],
+    canvas: false,
     marker: { switch: "model", to, where },
   });
   t.leafId = markerId;
@@ -1996,6 +1998,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
           siblings: { index: 0, count: 1, ids: [markerId] },
           attachments: [],
           sources: [],
+          canvas: false,
           marker: { switch: "preset", to: next.name, where: "local" },
         });
         t.leafId = markerId;
@@ -2037,6 +2040,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
           siblings: { index: 0, count: 1, ids: [markerId] },
           attachments: [],
           sources: [],
+          canvas: false,
           marker: { switch: "model", to: target.name, where: "local" },
         });
         t.leafId = markerId;

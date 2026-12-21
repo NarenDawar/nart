@@ -2,6 +2,7 @@
 //! the logic lives in the service modules so it can be tested without Tauri.
 
 pub mod about;
+pub mod canvas;
 pub mod chat;
 pub mod compare;
 pub mod connections;

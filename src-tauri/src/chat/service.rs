@@ -16,6 +16,7 @@
 //! before anything is written. Condensing happens at most once per send.
 
 use crate::chat::attachments::{self, Files, PageRoom};
+use crate::chat::canvas;
 use crate::chat::memory::{self, MemoryState, MemoryUsage};
 use crate::chat::titles::{self, DEFAULT_TITLE};
 use crate::chat::{about_suggest, prompt, tree};
@@ -28,6 +29,7 @@ use crate::mcp;
 use crate::net::NetDoor;
 use crate::store::Store;
 use crate::store::about;
+use crate::store::canvas as canvas_store;
 use crate::store::conversations::{
     self, AttachmentRef, ConversationId, Message, MessageId, MessageStatus, NewAttachment,
     NewMessage, Source, SourceRef, SwitchMarker,
@@ -122,13 +124,16 @@ pub enum StreamKind {
     /// A fact about the person worth remembering; `text` is the fact. Comes
     /// after `done` (and after `title`).
     About,
+    /// The reply was put into the page's canvas. Comes right after `done`.
+    Canvas,
 }
 
 /// Payload of the `chat://stream` event. Every event of one reply carries
 /// that reply's id. A reply ends with exactly one `done`, `stopped` or
 /// `error`; `condensed` / `warning` come before the first `token` (and so do
-/// the `thinking` events), `tool` events come between tokens, `title` (if
-/// any) comes after `done`, then `about` (if any).
+/// the `thinking` events), `tool` events come between tokens, `canvas` (if
+/// any) comes right after `done`, then `title` (if any), then `about` (if
+/// any).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatStream {
@@ -189,6 +194,8 @@ pub struct ThreadMessage {
     /// Folder excerpts sent with this user message (where they came from,
     /// never their text). Empty for other messages.
     pub sources: Vec<SourceRef>,
+    /// This reply rewrote the page's canvas; show a short line instead of its text.
+    pub canvas: bool,
     /// Set when this row is a note that the model was switched here. Draw it
     /// as a quiet line from this data, not from `message.content`.
     pub marker: Option<SwitchMarker>,
@@ -481,6 +488,8 @@ pub struct PreparedReply {
     prompt_tokens: u32,
     /// Present when tools are on for this reply.
     tools: Option<ToolPlan>,
+    /// The message being answered carries the page's canvas.
+    pub canvas: bool,
     /// The network door for Web replies; set by the command after preparing.
     door: Option<Arc<NetDoor>>,
 }
@@ -796,6 +805,21 @@ async fn prepare(
             format!("{system}\n\n{WEB_SYSTEM_LINE}")
         };
     }
+    let canvas_on = match &ask {
+        Ask::New { attachments, .. } => attachments
+            .iter()
+            .any(|a| canvas::is_canvas_file(&a.filename)),
+        Ask::Again { user, .. } => conversations::attachments_for(store, user.id)?
+            .iter()
+            .any(|a| canvas::is_canvas_file(&a.filename)),
+    };
+    if canvas_on {
+        system = if system.trim().is_empty() {
+            canvas::CANVAS_SYSTEM_LINE.to_string()
+        } else {
+            format!("{system}\n\n{}", canvas::CANVAS_SYSTEM_LINE)
+        };
+    }
     // Tools are on when the setting is on and the model supports them. The
     // folder tools are only offered on a page whose project has an indexed folder.
     let folder_project = project
@@ -1023,6 +1047,7 @@ async fn prepare(
             title_source,
             prompt_tokens,
             tools,
+            canvas: canvas_on,
             door: None,
         }),
         Err(e) => {
@@ -1434,6 +1459,7 @@ pub async fn run_reply(
         title_source,
         prompt_tokens,
         tools: mut tool_plan,
+        canvas,
         door,
     } = prepared;
     let mut request = request;
@@ -1633,6 +1659,15 @@ pub async fn run_reply(
         };
         (status, ChatStream::new(id, StreamKind::Error, Some(msg)))
     };
+    let mut applied = false;
+    if canvas
+        && status == MessageStatus::Complete
+        && let Ok(Some(cv)) = canvas_store::get(store, result.conversation_id)
+        && let Some(doc) = canvas::reply_document(&content, &cv.content)
+        && canvas_store::apply_reply(store, result.conversation_id, id, &doc).is_ok()
+    {
+        applied = true;
+    }
     let saved = save_reply(
         store,
         id,
@@ -1648,6 +1683,9 @@ pub async fn run_reply(
             StreamKind::Error,
             Some("This reply could not be saved. Copy it now if you need it.".into()),
         ));
+    }
+    if applied {
+        emit(ChatStream::new(id, StreamKind::Canvas, None));
     }
     let streams = guard.streams.clone();
     // Free the page before titling, so the next message is not held up.
@@ -1782,11 +1820,17 @@ pub async fn get_thread(
         } else {
             Vec::new()
         };
+        let canvas = if m.role == Role::Assistant {
+            canvas_store::is_canvas_reply(store, m.id)?
+        } else {
+            false
+        };
         messages.push(ThreadMessage {
             message: m,
             siblings,
             attachments,
             sources,
+            canvas,
             marker,
         });
     }
@@ -3111,5 +3155,185 @@ Done."
             assert!(!names.contains(&"web_search".to_string()));
             assert!(!names.contains(&"read_web_page".to_string()));
         }
+    }
+
+    async fn page_with_canvas(
+        store: &Store,
+        engine: &FakeEngine,
+        streams: &Arc<ActiveStreams>,
+    ) -> (ConversationId, MessageId) {
+        let c = titled_page(store);
+        engine.push_reply("first answer");
+        let first = send_message(
+            store,
+            engine,
+            streams,
+            Some(c),
+            None,
+            "hello",
+            &[],
+            false,
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let first_id = first.result.assistant_message_id;
+        run_reply(store, first, &|_| {}).await;
+        canvas_store::open(store, c, "Draft", None, "old text here").unwrap();
+        (c, first_id)
+    }
+
+    fn canvas_attachment() -> NewAttachment {
+        NewAttachment {
+            filename: "Canvas: Draft".into(),
+            extracted_text: "old text here".into(),
+            byte_size: 13,
+            picture: None,
+        }
+    }
+
+    fn canvas_reply_script() -> Vec<StreamEvent> {
+        vec![
+            StreamEvent::Token("Here:\n```\nnew text here!\n```".into()),
+            StreamEvent::Done {
+                completion_tokens: 8,
+                length_limited: false,
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_canvas_reply_updates_the_canvas() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let streams = Arc::new(ActiveStreams::default());
+        let (c, first_id) = page_with_canvas(&store, &engine, &streams).await;
+        engine.push_script(canvas_reply_script());
+        let events: Arc<Mutex<Vec<ChatStream>>> = Arc::default();
+        let emit = {
+            let events = events.clone();
+            move |e: ChatStream| events.lock().unwrap().push(e)
+        };
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            Some(first_id),
+            "Update it",
+            &[canvas_attachment()],
+            false,
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let reply_id = prepared.result.assistant_message_id;
+        run_reply(&store, prepared, &emit).await;
+
+        let cv = canvas_store::get(&store, c).unwrap().unwrap();
+        assert_eq!(cv.content, "new text here!");
+
+        let events = events.lock().unwrap().clone();
+        let done = events
+            .iter()
+            .position(|e| e.assistant_message_id == reply_id && e.kind == StreamKind::Done)
+            .unwrap();
+        assert_eq!(events[done + 1].kind, StreamKind::Canvas);
+        assert_eq!(events[done + 1].assistant_message_id, reply_id);
+
+        let req = engine.requests().last().unwrap().clone();
+        assert!(req.messages[0].content.contains(canvas::CANVAS_SYSTEM_LINE));
+
+        let thread = get_thread(&store, Some(&engine), c, None).await.unwrap();
+        let reply = thread
+            .messages
+            .iter()
+            .find(|m| m.message.id == reply_id)
+            .unwrap();
+        assert!(reply.canvas);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_canvas_reply_leaves_the_canvas() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let streams = Arc::new(ActiveStreams::default());
+        let (c, first_id) = page_with_canvas(&store, &engine, &streams).await;
+        engine.push_script(vec![
+            StreamEvent::Token("Here:\n```\nnew text here!\n```".into()),
+            StreamEvent::Error(MSG_INTERRUPTED.into()),
+        ]);
+        let events: Arc<Mutex<Vec<ChatStream>>> = Arc::default();
+        let emit = {
+            let events = events.clone();
+            move |e: ChatStream| events.lock().unwrap().push(e)
+        };
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            Some(first_id),
+            "Update it",
+            &[canvas_attachment()],
+            false,
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let reply_id = prepared.result.assistant_message_id;
+        let outcome = run_reply(&store, prepared, &emit).await;
+        assert_eq!(outcome.status, MessageStatus::Interrupted);
+
+        let cv = canvas_store::get(&store, c).unwrap().unwrap();
+        assert_eq!(cv.content, "old text here");
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|e| e.kind != StreamKind::Canvas)
+        );
+        let thread = get_thread(&store, Some(&engine), c, None).await.unwrap();
+        let reply = thread
+            .messages
+            .iter()
+            .find(|m| m.message.id == reply_id)
+            .unwrap();
+        assert!(!reply.canvas);
+    }
+
+    #[tokio::test]
+    async fn no_canvas_line_without_a_canvas_file() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        engine.push_reply("ok");
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "hi",
+            &[],
+            false,
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!prepared.canvas);
+        run_reply(&store, prepared, &|_| {}).await;
+        let req = engine.requests().last().unwrap().clone();
+        assert!(!req.messages[0].content.contains(canvas::CANVAS_SYSTEM_LINE));
     }
 }

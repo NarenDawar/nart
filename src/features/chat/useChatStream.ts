@@ -357,10 +357,11 @@ function withRealIds(t: Thread, r: SendResult): Thread {
     ...t,
     conversationId: r.conversationId,
     leafId: r.assistantMessageId,
-    messages: t.messages.map(({ message, siblings, attachments, sources, marker }) => ({
+    messages: t.messages.map(({ message, siblings, attachments, sources, canvas, marker }) => ({
       marker,
       attachments,
       sources,
+      canvas,
       message: {
         ...message,
         id: swap(message.id),
@@ -615,6 +616,7 @@ export function useChatStream(
                   : { width: f.picture.width, height: f.picture.height },
             })),
             sources: [],
+            canvas: false,
             marker: null,
           },
           {
@@ -622,6 +624,7 @@ export function useChatStream(
             siblings: only(TEMP_REPLY),
             attachments: [],
             sources: [],
+            canvas: false,
             marker: null,
           },
         ],
@@ -663,6 +666,7 @@ export function useChatStream(
             siblings: plusOne(target.siblings, TEMP_REPLY),
             attachments: [],
             sources: [],
+            canvas: false,
             marker: null,
           },
         ],
@@ -694,6 +698,7 @@ export function useChatStream(
             siblings: plusOne(target.siblings, TEMP_USER),
             attachments: target.attachments,
             sources: [],
+            canvas: false,
             marker: null,
           },
           {
@@ -701,6 +706,7 @@ export function useChatStream(
             siblings: only(TEMP_REPLY),
             attachments: [],
             sources: [],
+            canvas: false,
             marker: null,
           },
         ],
