@@ -159,6 +159,9 @@ beforeEach(() => {
     toolsEnabled: true,
     contextOverride: null,
     searxngUrl: null,
+    voiceInputDevice: "",
+    voiceReadVoice: "",
+    voiceReadRate: 1.0,
   });
   vi.mocked(commands.availableUpdate).mockResolvedValue(null);
 });

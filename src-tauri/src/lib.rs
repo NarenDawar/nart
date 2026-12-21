@@ -17,6 +17,7 @@ pub mod store;
 pub mod summon;
 pub mod tools;
 pub mod updater;
+pub mod voice;
 
 use chat::attachments::PendingAttachments;
 use chat::service::{ActiveStreams, ChatStream};
@@ -100,12 +101,16 @@ pub struct AppState {
     pub engine_download: Mutex<Option<CancellationToken>>,
     /// The search model download in progress, if any (cancel = pause).
     pub search_model_download: Mutex<Option<CancellationToken>>,
+    /// The speech model download in progress, if any (cancel = pause).
+    pub speech_model_download: Mutex<Option<CancellationToken>>,
     /// The picture add-on download in progress, if any (cancel = pause).
     pub picture_addon_download: Mutex<Option<CancellationToken>>,
     /// The folder index jobs running now, with their cancel flags.
     pub indexing: rag::Indexing,
     /// The search engine (search model in embedding mode), started on demand.
     pub embedder: rag::embedder::Embedder,
+    /// The in-process speech transcriber, loaded on demand.
+    pub transcriber: Arc<voice::transcribe::Transcriber>,
     /// Local MCP connection processes and their status.
     pub connections: Arc<mcp::Manager>,
 }
@@ -134,9 +139,11 @@ impl Default for AppState {
             engine_on_cuda: Default::default(),
             engine_download: Mutex::default(),
             search_model_download: Mutex::default(),
+            speech_model_download: Mutex::default(),
             picture_addon_download: Mutex::default(),
             indexing: rag::Indexing::default(),
             embedder: rag::embedder::Embedder::default(),
+            transcriber: Arc::new(voice::transcribe::Transcriber::default()),
             connections: Arc::default(),
         }
     }
@@ -289,7 +296,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use commands::{
         about, chat, compare, connections, conversations, faster_engine, first_run, library,
         passphrase, picture_addon, presets, privacy, projects, rag, remote, search_model, settings,
-        updates,
+        updates, voice,
     };
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
@@ -385,6 +392,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             search_model::search_model_status,
             search_model::download_search_model,
             search_model::cancel_search_model_download,
+            voice::speech_model_status,
+            voice::download_speech_model,
+            voice::cancel_speech_model_download,
             picture_addon::picture_addon_status,
             picture_addon::download_picture_addon,
             picture_addon::cancel_picture_addon_download,
@@ -417,6 +427,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::summon::SummonShown,
             crate::rag::index::IndexStatus,
             search_model::SearchModelDownload,
+            voice::SpeechModelDownload,
             picture_addon::PictureAddonDownload,
             connections::ConnectionStatus
         ])
@@ -464,6 +475,7 @@ fn open_store(app: &tauri::App, state: &AppState) {
 pub fn shutdown_engine(state: &AppState) -> bool {
     state.indexing.cancel_all();
     state.embedder.stop_now_blocking();
+    state.transcriber.unload_now();
     state.router.shutdown(engine::router::ENGINE_EXIT_WAIT)
 }
 

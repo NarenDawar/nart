@@ -25,6 +25,12 @@ pub const SHOW_ADVANCED: &str = "show_advanced";
 pub const TOOLS_ENABLED: &str = "tools_enabled";
 pub const WEB_SEARCH_SEARXNG: &str = "web_search_searxng";
 pub const CONTEXT_OVERRIDE: &str = "context_override";
+/// Microphone name for dictation; empty means the system default.
+pub const VOICE_INPUT_DEVICE: &str = "voice_input_device";
+/// Reading voice name for read aloud; empty means automatic.
+pub const VOICE_READ_VOICE: &str = "voice_read_voice";
+/// Reading speed for read aloud (0.5 to 2.0, default 1.0).
+pub const VOICE_READ_RATE: &str = "voice_read_rate";
 /// Not a user setting: a launch found no usable graphics chip, so later
 /// launches use the processor's small prompt batches. Set once, never shown.
 pub const ENGINE_CPU_ONLY: &str = "engine_cpu_only";
@@ -57,7 +63,7 @@ pub enum ReadingWidth {
     Wide,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
     pub theme: ThemeChoice,
@@ -70,12 +76,18 @@ pub struct SettingsView {
     pub context_override: Option<u32>,
     /// The person's own SearXNG server, or null for DuckDuckGo.
     pub searxng_url: Option<String>,
+    /// The dictation microphone name, or empty for the system default.
+    pub voice_input_device: String,
+    /// The read-aloud voice name, or empty for automatic.
+    pub voice_read_voice: String,
+    /// The read-aloud speed (0.5 to 2.0).
+    pub voice_read_rate: f32,
 }
 
 /// What to change. A null field is left as it is.
 /// `context_override`: 0 goes back to automatic; otherwise the size in tokens.
 /// `searxng_url`: an empty address goes back to DuckDuckGo.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
     pub theme: Option<ThemeChoice>,
@@ -86,6 +98,9 @@ pub struct SettingsPatch {
     pub tools_enabled: Option<bool>,
     pub context_override: Option<u32>,
     pub searxng_url: Option<String>,
+    pub voice_input_device: Option<String>,
+    pub voice_read_voice: Option<String>,
+    pub voice_read_rate: Option<f32>,
 }
 
 pub fn msg_bad_context() -> String {
@@ -126,6 +141,22 @@ pub fn parse_searxng(input: &str) -> std::result::Result<Option<url::Url>, Strin
         url.set_path(&path);
     }
     Ok(Some(url))
+}
+
+/// The saved dictation microphone name, or empty for the system default.
+pub fn voice_input_device(store: &Store) -> String {
+    settings::get::<String>(store, VOICE_INPUT_DEVICE)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The saved read-aloud speed, or 1.0.
+pub fn voice_read_rate(store: &Store) -> f32 {
+    settings::get::<f32>(store, VOICE_READ_RATE)
+        .ok()
+        .flatten()
+        .unwrap_or(1.0)
 }
 
 /// Whether the model may use tools. On by default.
@@ -212,6 +243,9 @@ pub fn get_view(store: &Store) -> Result<SettingsView> {
         tools_enabled: tools_enabled(store),
         context_override: context_override(store),
         searxng_url: searxng_url(store).map(|u| u.to_string()),
+        voice_input_device: voice_input_device(store),
+        voice_read_voice: read(store, VOICE_READ_VOICE),
+        voice_read_rate: voice_read_rate(store),
     })
 }
 
@@ -244,6 +278,15 @@ pub fn apply_patch(store: &Store, patch: &SettingsPatch) -> Result<SettingsView>
     }
     if let Some(v) = patch.tools_enabled {
         settings::set(store, TOOLS_ENABLED, &v)?;
+    }
+    if let Some(v) = &patch.voice_input_device {
+        settings::set(store, VOICE_INPUT_DEVICE, v)?;
+    }
+    if let Some(v) = &patch.voice_read_voice {
+        settings::set(store, VOICE_READ_VOICE, v)?;
+    }
+    if let Some(v) = patch.voice_read_rate {
+        settings::set(store, VOICE_READ_RATE, &v.clamp(0.5, 2.0))?;
     }
     match patch.context_override {
         Some(0) => {
@@ -368,6 +411,9 @@ mod tests {
                 tools_enabled: true,
                 context_override: None,
                 searxng_url: None,
+                voice_input_device: String::new(),
+                voice_read_voice: String::new(),
+                voice_read_rate: 1.0,
             }
         );
     }
@@ -544,6 +590,47 @@ mod tests {
         assert_eq!(v.searxng_url, None);
         assert!(searxng_url(&s).is_none());
         assert_eq!(get_view(&s).unwrap().searxng_url, None);
+    }
+
+    #[test]
+    fn voice_settings_round_trip_and_rate_is_clamped() {
+        let (_d, _k, s) = fresh();
+        let v = apply_patch(
+            &s,
+            &SettingsPatch {
+                voice_input_device: Some("Microphone Array".into()),
+                voice_read_voice: Some("Microsoft Zira".into()),
+                voice_read_rate: Some(1.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(v.voice_input_device, "Microphone Array");
+        assert_eq!(v.voice_read_voice, "Microsoft Zira");
+        assert_eq!(v.voice_read_rate, 1.5);
+        assert_eq!(voice_input_device(&s), "Microphone Array");
+        assert_eq!(get_view(&s).unwrap(), v);
+
+        let high = apply_patch(
+            &s,
+            &SettingsPatch {
+                voice_read_rate: Some(3.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(high.voice_read_rate, 2.0);
+        assert_eq!(voice_read_rate(&s), 2.0);
+        let low = apply_patch(
+            &s,
+            &SettingsPatch {
+                voice_read_rate: Some(0.1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(low.voice_read_rate, 0.5);
+        assert_eq!(voice_read_rate(&s), 0.5);
     }
 
     #[test]

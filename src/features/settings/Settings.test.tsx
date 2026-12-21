@@ -65,6 +65,9 @@ const BASE: SettingsView = {
   toolsEnabled: true,
   contextOverride: null,
   searxngUrl: null,
+  voiceInputDevice: "",
+  voiceReadVoice: "",
+  voiceReadRate: 1.0,
 };
 
 /** Every field null: the patch leaves it alone. */

@@ -34,6 +34,7 @@ import type {
   RemoteView,
   SearchModelDownload,
   SearchModelStatus,
+  SpeechModelStatus,
   SendResult,
   ServerSpec,
   Thread,
@@ -1352,6 +1353,9 @@ const settings = {
   showAdvanced: params.get("advanced") === "1",
   toolsEnabled: true,
   contextOverride: null as number | null,
+  voiceInputDevice: "",
+  voiceReadVoice: "",
+  voiceReadRate: 1.0,
 };
 
 let summon: { shortcut: string; active: boolean } = {
@@ -2237,6 +2241,16 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       } satisfies SearchModelStatus) as T;
     case "download_search_model":
       startSearchModelDownload();
+      return null as T;
+    case "speech_model_status":
+      return clone({
+        installed: false,
+        sizeBytes: 59_707_625,
+        downloading: false,
+      } satisfies SpeechModelStatus) as T;
+    case "download_speech_model":
+      return null as T;
+    case "cancel_speech_model_download":
       return null as T;
     case "cancel_search_model_download":
       clearTimeout(searchModelTimer);

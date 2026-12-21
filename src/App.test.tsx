@@ -85,6 +85,9 @@ beforeEach(() => {
     toolsEnabled: true,
     contextOverride: null,
     searxngUrl: null,
+    voiceInputDevice: "",
+    voiceReadVoice: "",
+    voiceReadRate: 1.0,
   });
   vi.mocked(commands.networkLog).mockResolvedValue([]);
   vi.mocked(commands.keyMode).mockResolvedValue({ passphrase: false });
