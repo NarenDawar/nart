@@ -1,4 +1,5 @@
 pub mod about;
+pub mod canvas;
 pub mod compare;
 pub mod conversations;
 pub mod key;
@@ -34,6 +35,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/011_pictures.sql")),
         M::up(include_str!("migrations/012_tool_uses.sql")),
         M::up(include_str!("migrations/013_connections.sql")),
+        M::up(include_str!("migrations/014_canvas.sql")),
     ])
 }
 
@@ -624,7 +626,7 @@ mod tests {
             ]
         );
         // The migration is complete: the latest version, no leftover table.
-        assert_eq!(count(&s, "PRAGMA user_version"), 13);
+        assert_eq!(count(&s, "PRAGMA user_version"), 14);
         assert_eq!(
             count(
                 &s,

@@ -12,6 +12,7 @@
 
 pub mod about_suggest;
 pub mod attachments;
+pub mod canvas;
 pub mod export;
 pub mod images;
 pub mod memory;

@@ -56,6 +56,17 @@ export const commands = {
 	 *  so picked files can be re-checked when the branch changes.
 	 */
 	pageRoom: (conversationId: ConversationId | null, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<PageRoom>("page_room", { conversationId, leafId }, options),
+	getCanvas: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<Canvas | null>("get_canvas", { conversationId }, options),
+	/**
+	 *  Opens or replaces a page's canvas. The title is trimmed and cut to 80
+	 *  characters; an empty title becomes "Canvas".
+	 */
+	openCanvas: (conversationId: ConversationId, title: string, lang: string | null, content: string, options?: InvokeOptions) => __TAURI_INVOKE<Canvas>("open_canvas", { conversationId, title, lang, content }, options),
+	saveCanvas: (conversationId: ConversationId, content: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_canvas", { conversationId, content }, options),
+	setCanvasOpen: (conversationId: ConversationId, open: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_canvas_open", { conversationId, open }, options),
+	undoCanvas: (conversationId: ConversationId, options?: InvokeOptions) => __TAURI_INVOKE<Canvas>("undo_canvas", { conversationId }, options),
+	attachCanvas: (conversationId: ConversationId, leafId: MessageId | null, options?: InvokeOptions) => __TAURI_INVOKE<AttachmentInfo>("attach_canvas", { conversationId, leafId }, options),
+	saveCanvasFile: (conversationId: ConversationId, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_canvas_file", { conversationId, path }, options),
 	/**  Every connection, with its status, tools and token estimate. */
 	listConnections: (options?: InvokeOptions) => __TAURI_INVOKE<ConnectionView[]>("list_connections", undefined, options),
 	/**  Reads pasted config text without saving anything. */
@@ -516,12 +527,24 @@ export type Calibration = {
 	modelParamsB?: number | null,
 };
 
+export type Canvas = {
+	conversationId: ConversationId,
+	title: string,
+	lang: string | null,
+	content: string,
+	/**  True when Undo has something to bring back (`previous` is set). */
+	canUndo: boolean,
+	open: boolean,
+	updatedAt: number,
+};
+
 /**
  *  Payload of the `chat://stream` event. Every event of one reply carries
  *  that reply's id. A reply ends with exactly one `done`, `stopped` or
  *  `error`; `condensed` / `warning` come before the first `token` (and so do
- *  the `thinking` events), `tool` events come between tokens, `title` (if
- *  any) comes after `done`, then `about` (if any).
+ *  the `thinking` events), `tool` events come between tokens, `canvas` (if
+ *  any) comes right after `done`, then `title` (if any), then `about` (if
+ *  any).
  */
 export type ChatStream = {
 	assistantMessageId: MessageId,
@@ -1240,7 +1263,9 @@ export type StreamKind =
  *  A fact about the person worth remembering; `text` is the fact. Comes
  *  after `done` (and after `title`).
  */
-"about";
+"about" | 
+/**  The reply was put into the page's canvas. Comes right after `done`. */
+"canvas";
 
 /**  The tauri-specta event `summon://shown`, sent after the shortcut brought the window forward. */
 export type SummonShown = null;
@@ -1293,6 +1318,8 @@ export type ThreadMessage = {
 	 *  never their text). Empty for other messages.
 	 */
 	sources: SourceRef[],
+	/**  This reply rewrote the page's canvas; show a short line instead of its text. */
+	canvas: boolean,
 	/**
 	 *  Set when this row is a note that the model was switched here. Draw it
 	 *  as a quiet line from this data, not from `message.content`.
