@@ -49,18 +49,21 @@ Release downloads, `latest.json` and GitHub Pages need a public repository. The 
 ## Each release
 
 1. Pick the version. Use `1.2.3` for stable and `1.2.3-beta.1` for the beta. Someone on a stable version is never offered a beta.
-2. Set it in three places: `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`. Run `cargo check` so `Cargo.lock` updates. Commit.
-3. Tag and push:
+2. Write the notes in `docs/releases/v1.2.3.md`: plain text, at most 600 characters. They become both the GitHub release text and the notes Nart shows in Settings. Editing the draft on GitHub later does not change what Settings shows.
+3. Set the version in three places: `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`. Run `cargo check` so `Cargo.lock` updates, then `./scripts/check-release-version.ps1 -Tag v1.2.3`. Commit.
+4. Tag and push:
 
    ```powershell
    git tag v1.2.3
    git push origin main v1.2.3
    ```
 
-4. Wait for the Release workflow. It fails early if the tag and versions differ or the updater key is empty. After the build, it checks that the app's own updater accepts the new installer, that the installer installs silently, and (with code signing on) that every `.exe` and `.dll` it installs is signed.
-5. Open the draft. It should hold `Nart_<version>_x64-setup.exe`, the matching `.sig`, `latest.json` and `Nart-Setup-x64.exe`. Write the notes in the release body. Nart shows them in Settings, so keep them short and plain.
-6. Test on a clean Windows user account: download `Nart-Setup-x64.exe`, install, run a first chat, then use Settings, Updates on an older copy to see the update arrive.
-7. Publish. Mark it as the latest release. Do **not** tick "pre-release", even for a beta: `releases/latest` skips pre-releases, so installed copies would never see it. The version number already keeps betas away from stable users.
+5. Wait for the Release workflow. It fails early if the tag and versions differ, the updater key is empty, or the notes are missing or too long. After the build, it checks that the app's own updater accepts the new installer, that the installer installs silently with every runtime DLL the app needs, and (with code signing on) that every `.exe` and `.dll` it installs is signed.
+6. Open the draft. It should hold `Nart_<version>_x64-setup.exe`, the matching `.sig`, `latest.json` and `Nart-Setup-x64.exe`.
+7. Test the draft on a separate Windows user account. Install the previous release, make a page, then run the draft's installer over it. The page must still be there and a chat must work. The in-app update cannot be tested yet, because it reads the latest published release and a draft is not one.
+8. Publish. Mark it as the latest release. Do **not** tick "pre-release", even for a beta: `releases/latest` skips pre-releases, so installed copies would never see it. The version number already keeps betas away from stable users.
+9. Straight away, in a copy of the previous release, use Settings, Updates, Check now, and install. If that fails, release a fixed version at once.
+10. If the website changed, merge its branch now. `site/` goes live as soon as it reaches `main`, so it must not land before the release does.
 
 ## If something goes wrong
 

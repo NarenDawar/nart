@@ -15,3 +15,6 @@ brand/
 
 # Captured web pages used as test fixtures; kept byte-for-byte.
 src-tauri/tests/fixtures/web/
+
+# Release notes: plain text shown in Settings, with a length limit.
+docs/releases/
