@@ -60,6 +60,19 @@ test("network log lists entries with host, purpose and time", async () => {
   expect(screen.queryByText(/has left this computer/)).not.toBeInTheDocument();
 });
 
+test("says that programs under Connections are not in the log, empty or not", async () => {
+  const note =
+    "Programs you add under Connections make their own requests, and those are not listed here.";
+  vi.mocked(commands.networkLog).mockResolvedValueOnce([]);
+  const { unmount } = render(<NetworkLog now={NOW} />);
+  expect(await screen.findByText(note, { exact: false })).toBeInTheDocument();
+  unmount();
+  vi.mocked(commands.networkLog).mockResolvedValueOnce([entry({})]);
+  render(<NetworkLog now={NOW} />);
+  await screen.findByRole("table");
+  expect(screen.getByText(note, { exact: false })).toBeInTheDocument();
+});
+
 test("empty network log says nothing has left this computer", async () => {
   vi.mocked(commands.networkLog).mockResolvedValue([]);
   render(<NetworkLog now={NOW} />);

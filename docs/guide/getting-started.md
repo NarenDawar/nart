@@ -24,6 +24,17 @@ Each page is a separate conversation. **New page** in the sidebar starts another
 
 Under the message box you can switch the model and the preset for the next message. See [Models](models.md) and [Presets](presets.md).
 
+## More you can do
+
+- [Pictures](pictures.md): ask about a screenshot or photo.
+- [Projects](projects.md): instructions and a folder of files for a group of pages.
+- [Canvas](canvas.md): work on one document beside the chat.
+- [Voice](voice.md): dictate, and have replies read aloud.
+- [Web](web-search.md): let one message search the web.
+- [Connections](connections.md): let the model use other programs.
+- [Compare](compare.md): judge two models without knowing which is which.
+- [Memory](memory.md), [Privacy](privacy.md) and [a bigger model on another computer](remote.md).
+
 ## If something goes wrong
 
 - **"Running on the processor"**: Nart could not use your graphics card, so replies are slower. It still works.

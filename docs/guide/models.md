@@ -17,6 +17,10 @@ Downloads can be paused and resumed.
 
 The model menu under the message box sets the model for that page. A new page uses the default. Changing the model partway through is fine; the next reply comes from the new one.
 
+## Models that read pictures
+
+The Qwen3.5 models in the library can read pictures. See [Pictures](pictures.md).
+
 ## Faster engine for NVIDIA cards
 
 If your PC has an NVIDIA graphics card, **Settings, Advanced** offers **Faster engine for NVIDIA cards**. It is a separate download of a few hundred MB. If it fails to start on your PC, Nart goes back to the standard engine, remembers that, and tells you once. **Try it again** clears that.
