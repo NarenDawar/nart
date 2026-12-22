@@ -295,7 +295,10 @@ test("streaming tokens append to the last assistant message", async () => {
   );
   emit({ assistantMessageId: 4, kind: "done", text: null });
   expect(await screen.findByRole("button", { name: "Send" })).toBeInTheDocument();
-  expect(screen.getByText("Two towns fit.")).toBeInTheDocument();
+  // On the page, and read out in full to screen readers.
+  const page = within(screen.getByRole("list", { name: "Messages" }));
+  expect(page.getByText("Two towns fit.")).toBeInTheDocument();
+  expect(screen.getAllByText("Two towns fit.")).toHaveLength(2);
 
   // The title comes after the reply is done and saved: it must not bring the
   // finished reply back as "still being written".
