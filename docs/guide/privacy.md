@@ -2,7 +2,7 @@
 
 ## What stays on your PC
 
-Everything you write, every reply, your presets and your settings. They are kept in an encrypted database in `%LOCALAPPDATA%\localchat`.
+Everything you write, every reply, pictures and files you attach, the text of project folders, your presets and your settings. These are kept in an encrypted database in `%LOCALAPPDATA%\localchat`. Voice recordings are never saved.
 
 ## How it is protected
 
@@ -16,9 +16,17 @@ For more, set a passphrase in **Settings, Privacy, Lock with a passphrase**. Nar
 
 ## What goes online
 
-Nart goes online only when you start something: downloading or searching for a model, checking for or installing an update, or using a remote engine. Update checks are off unless you turn them on.
+Nart goes online only when you start something:
 
-**Settings, Privacy, Network log** lists every request with the time, the website and the reason. If a request failed, the log says so.
+- downloading a model, an add-on (for pictures, folder search or dictation) or the faster NVIDIA engine
+- searching Hugging Face
+- sending a message with **Web** on: the search goes to DuckDuckGo or your own SearXNG server, and Nart opens the pages the model picks
+- checking for or installing an update; checks are off unless you turn them on
+- using a remote engine: your messages go there, with any files, project passages and "About you" facts that go with them
+
+**Settings, Privacy, Network log** lists every request with the time, the website and the reason. If a request got no answer, or you stopped it first, the log says so. It may still have been sent.
+
+**Connections are different.** A connection is a separate program that you add. It can use the internet on its own, and those requests are not in the log because Nart cannot see them. Nart asks before the model uses a connection, unless you chose **Always allow**. See [Connections](connections.md).
 
 ## Your data
 

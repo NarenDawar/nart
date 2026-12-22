@@ -74,8 +74,8 @@ function BlankPage({
         A blank page
       </h2>
       <p className="blank__body">
-        Write anything below. It stays on this computer. The line on the left fills like ink as the
-        model&rsquo;s memory of this page fills up.
+        Write anything below. The page is kept on this computer. The line on the left fills like ink
+        as the model&rsquo;s memory of this page fills up.
       </p>
       {projectName !== undefined && (
         <p className="blank__project">

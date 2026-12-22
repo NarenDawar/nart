@@ -120,6 +120,15 @@ jobs:
           $conf.bundle | Add-Member -NotePropertyName windows -NotePropertyValue ([pscustomobject]@{ signCommand = $cmd }) -Force
           $conf | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $path
 
+      # The same text becomes the GitHub release body and, through latest.json,
+      # the notes Nart shows in Settings.
+      - name: Read the release notes
+        id: notes
+        shell: pwsh
+        run: |
+          $notes = [IO.File]::ReadAllText("$PWD/docs/releases/${{ github.ref_name }}.md").Replace("`r`n", "`n").Trim()
+          "body<<NART_NOTES_END`n$notes`nNART_NOTES_END" >> $env:GITHUB_OUTPUT
+
       - name: Build and draft the release
         id: build
         uses: tauri-apps/tauri-action@v0
@@ -131,7 +140,7 @@ jobs:
           args: --config src-tauri/tauri.release.conf.json
           tagName: ${{ github.ref_name }}
           releaseName: Nart ${{ github.ref_name }}
-          releaseBody: See the notes below for what changed.
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
@@ -154,12 +163,14 @@ jobs:
           RELEASE_SETUP: ${{ steps.setup.outputs.path }}
         run: cargo test release_installer_verifies -- --ignored
 
-      - name: The installer installs, and with code signing every .exe and .dll is signed
+      - name: The installer installs with every DLL it needs, and with code signing every .exe and .dll is signed
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'nart-install'
           $p = Start-Process -FilePath '${{ steps.setup.outputs.path }}' -ArgumentList '/S', "/D=$dir" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Silent install failed ($($p.ExitCode))" }
+          ./scripts/check-dll-imports.ps1 -Dir $dir
+          if ($LASTEXITCODE -ne 0) { throw 'The installed app is missing runtime DLLs.' }
           if ('${{ steps.signing.outputs.enabled }}' -ne 'true') { return }
           ./scripts/sign-binaries.ps1 -Verify $dir
           ./scripts/sign-binaries.ps1 -Verify (Split-Path '${{ steps.setup.outputs.path }}')

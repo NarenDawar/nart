@@ -68,4 +68,7 @@ foreach ($needed in @('llama-server-x86_64-pc-windows-msvc.exe', 'llama-server-i
     if (-not (Test-Path (Join-Path $binDir $needed))) { throw "$needed was not installed in $binDir" }
 }
 
+# The engine and the app load the Visual C++ runtime; ship it with them.
+& (Join-Path $PSScriptRoot 'copy-vc-runtime.ps1')
+
 Write-Host "llama.cpp $build installed in $binDir"

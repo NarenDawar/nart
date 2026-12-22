@@ -62,6 +62,7 @@ export function NetworkLog({ now }: { now?: Date }) {
       </h3>
       <p className="settings-sub__lead">
         Every time {APP_NAME} uses the internet, it is written here: when, which website, and why.
+        Programs you add under Connections make their own requests, and those are not listed here.
       </p>
       {error !== null && (
         <p className="settings-problem" role="alert">
@@ -103,7 +104,9 @@ export function NetworkLog({ now }: { now?: Date }) {
                   <td className="netlog__host">{r.host}</td>
                   <td>
                     {r.purpose}
-                    {r.status === 0 && <span className="netlog__note">Did not connect</span>}
+                    {r.status === 0 && (
+                      <span className="netlog__note">No answer. It may still have been sent.</span>
+                    )}
                   </td>
                 </tr>
               ))}

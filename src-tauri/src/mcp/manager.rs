@@ -563,6 +563,66 @@ mod tests {
         assert!(m.ready_ids().is_empty());
     }
 
+    /// A server that never quits by itself: it answers the handshake, writes
+    /// its process id, and keeps running after its input closes. An update or
+    /// a normal exit must not leave such a process behind.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stop_all_ends_a_server_that_will_not_quit() {
+        const SERVER: &str = r#"
+[IO.File]::WriteAllText($env:NART_TEST_PID, "$PID")
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  $m = $line | ConvertFrom-Json
+  if ($m.method -eq 'initialize') {
+    $r = '{"protocolVersion":"' + $m.params.protocolVersion + '","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}'
+  } elseif ($m.method -eq 'tools/list') { $r = '{"tools":[]}' } else { continue }
+  [Console]::Out.WriteLine('{"jsonrpc":"2.0","id":' + $m.id + ',"result":' + $r + '}')
+}
+Start-Sleep -Seconds 600
+"#;
+        fn running(pid: sysinfo::Pid) -> bool {
+            let mut sys = sysinfo::System::new();
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+            sys.process(pid).is_some()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("server.ps1");
+        std::fs::write(&script, SERVER).unwrap();
+        let pid_file = dir.path().join("pid");
+        let (_d, _k, s) = fresh();
+        let store = Arc::new(s);
+        let mut server = spec("stubborn", "powershell");
+        server.args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
+            .map(String::from)
+            .to_vec();
+        server.args.push(script.to_string_lossy().into_owned());
+        server.env.insert(
+            "NART_TEST_PID".into(),
+            pid_file.to_string_lossy().into_owned(),
+        );
+        let row = store::add(&store, &server).unwrap();
+        set_enabled(&store, row.id, true).unwrap();
+        store::set_confirmed(&store, row.id, true).unwrap();
+        let m = Arc::new(Manager::default());
+        m.start(Arc::clone(&store), row.id);
+        let status = wait_for(&m, row.id, 60, |s| {
+            matches!(s, Status::Ready | Status::Failed { .. })
+        })
+        .await;
+        assert_eq!(status, Status::Ready);
+        let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+        let pid = sysinfo::Pid::from_u32(pid);
+        assert!(running(pid), "the server was not running to begin with");
+
+        m.stop_all().await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while running(pid) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!running(pid), "the server outlived stop_all");
+    }
+
     #[tokio::test]
     #[ignore = "needs npx and downloads @modelcontextprotocol/server-filesystem"]
     async fn live_filesystem_server_lists_and_reads_a_file() {

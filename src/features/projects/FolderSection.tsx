@@ -6,7 +6,7 @@ import { useSearchModel } from "./useSearchModel";
 
 /** What the folder is for, said once above the controls. */
 const HELP =
-  "Nart reads the text files in this folder so pages in this project can use them. Nothing in the folder is changed, and it never leaves this computer.";
+  "Nart reads the text files in this folder so pages in this project can use them. Nothing in the folder is changed. What Nart reads stays on this computer, unless a page uses an engine on another computer.";
 
 function megabytes(bytes: number): string {
   return `${String(Math.ceil(bytes / 1_000_000))} MB`;

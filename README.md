@@ -11,7 +11,7 @@
   <a href="LICENSE">MIT license</a>
 </p>
 
-Nart is a private AI chat app for Windows: a notebook for writing with a local AI model (LLM) that runs on your own PC. You write on a page, the model answers on the same page, and nothing leaves the computer unless you ask for it: no account, no cloud, no telemetry. It runs offline on [llama.cpp](https://github.com/ggml-org/llama.cpp) with GGUF models from Hugging Face, and it is free and open source under the MIT license.
+Nart is a private AI chat app for Windows: a notebook for writing with a local AI model (LLM) that runs on your own PC. You write on a page, the model answers on the same page, and nothing leaves the computer unless you start something that needs the internet: no account, no cloud, no telemetry. It runs offline on [llama.cpp](https://github.com/ggml-org/llama.cpp) with GGUF models from Hugging Face, and it is free and open source under the MIT license.
 
 ![A page in Nart, with the ink line in the margin showing how much of the model's memory the page uses](docs/images/chat-light.png)
 
@@ -29,23 +29,33 @@ The first run checks what your PC can handle, downloads one model that fits, and
 - **Honest memory.** A line in the margin fills like ink as the page uses up the model's memory. When it gets full, Nart condenses older messages and says so on the page instead of quietly forgetting.
 - **A model library.** A short list of models picked for ordinary PCs, each with a plain note on whether it will run well on yours. You can also search Hugging Face for GGUF models.
 - **Blind compare.** Ask two models the same question without seeing which is which, pick the better answer, then carry on chatting with the winner.
+- **Pictures.** Paste a screenshot or attach a photo and ask about it. The Qwen3.5 models in the library can read pictures, after a one-time download.
+- **Projects.** Give a group of pages their own instructions and a folder. Nart finds the passages in your files that fit each question and shows which files it used.
+- **Canvas.** Keep one document open beside the chat. You edit it directly, and the model rewrites it when you ask.
+- **Voice.** Dictate a message, or have a reply read aloud. Both run on your PC.
+- **Web, one message at a time.** Turn on Web and the model can search and read pages for that message. It is off again for the next one.
+- **Tools and Connections.** The model can do exact sums, check the date and open files in a project's folder. It can also use other programs through MCP, and Nart asks before each use.
 - **A bigger model elsewhere.** If your PC is slow, Nart can connect to an engine on another computer, including a free Kaggle notebook that comes with the repo.
 
-Screenshots of each, in light and dark, are in [docs/images](docs/images).
+Screenshots, in light and dark, are in [docs/images](docs/images).
 
 ## What goes online, and when
 
 Nart works without the internet. It goes online only for things you start:
 
-| When                                         | Where                               | Why                                  |
-| -------------------------------------------- | ----------------------------------- | ------------------------------------ |
-| You download a model                         | huggingface.co and its file servers | Fetch the model file                 |
-| You search Hugging Face                      | huggingface.co                      | List models                          |
-| Update checks are on, or you press Check now | github.com                          | See if a new version exists          |
-| You install an update                        | github.com                          | Download the signed installer        |
-| You use a remote engine                      | the address you gave it             | Send your messages there for replies |
+| When                                                                         | Where                                                                | Why                                                                                         |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| You download a model, or the add-on for pictures, folder search or dictation | huggingface.co and its file servers                                  | Fetch the file                                                                              |
+| You search Hugging Face                                                      | huggingface.co                                                       | List models                                                                                 |
+| You send a message with Web on                                               | DuckDuckGo or your own SearXNG server, and the pages the model opens | Search, and read those pages                                                                |
+| Update checks are on, or you press Check now                                 | github.com                                                           | See if a new version exists                                                                 |
+| You install an update                                                        | github.com                                                           | Download the signed installer                                                               |
+| You download the faster engine for NVIDIA cards                              | github.com                                                           | Fetch llama.cpp's CUDA build                                                                |
+| You use a remote engine                                                      | the address you gave it                                              | Send your messages there for replies, with any files and project passages that go with them |
 
 Update checks are off unless you turn them on. Every request appears in Settings, Privacy, Network log, with the time, the website and the reason. All of them go through one part of the code, and the build fails if anything else tries to make a request.
+
+**Connections are the exception.** They are separate programs that you add, and they can use the internet on their own. Nart cannot see or log what they send. It asks before the model uses one, unless you chose Always allow.
 
 ## Built with Claude Code
 

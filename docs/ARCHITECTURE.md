@@ -1,10 +1,12 @@
 # Architecture
 
 Nart is a Tauri 2 desktop app that chats with language models running on the same computer.
-Nothing leaves the machine unless the user starts it: a model download or search, an update
-check or install, or a remote engine.
+Nothing leaves the machine unless the user starts it: a model, add-on or engine download, a
+Hugging Face search, a message sent with Web on, an update check or install, or a remote engine.
+Connections (MCP servers) are separate programs the user adds; their own traffic is outside
+Nart's control.
 
-## The three processes
+## The processes
 
 1. **Tauri main process (Rust).** Owns storage, encryption, the network door, downloads,
    hardware detection and the engine supervisor. All trust-sensitive work lives here.
@@ -14,6 +16,9 @@ check or install, or a remote engine.
 3. **`llama-server` sidecar.** Started, health-checked, restarted and stopped by the engine
    supervisor. It binds `127.0.0.1` on a random free port with a per-session random `--api-key`.
    Rust talks to it over localhost HTTP and relays streamed tokens to the webview as events.
+
+4. **Connections**, only if the user adds them. Each MCP server is a child process in a Windows job
+   object, so it ends with Nart. Nothing starts until the user has seen the exact command line.
 
 ## Module map
 
@@ -36,6 +41,11 @@ src-tauri/
     library/                model library: catalog fit, Hugging Face search, model folder
     compare/                blind comparisons: two runs, the random A/B mapping, votes
     updater/                opt-in updates: latest.json, minisign check, NSIS install
+    rag/                    project folders: indexing, search model, retrieval
+    tools/                  tools the model can call: sums, date, folder files, web
+    mcp/                    Connections: config, processes, approvals, MCP client
+    voice/                  dictation: recording, speech model, whisper.cpp in-process
+    summon.rs               the global shortcut that shows or hides the window
     chat/                   branch tree, prompt assembly, memory and condensing, titles,
                             attachments
     catalog.rs              loads catalog/models.json
@@ -50,7 +60,7 @@ src/
   design/                   tokens.css, base.css, self-hosted fonts
   app/                      shell, sidebar, status bar, theme
   features/                 chat, conversations, first-run, settings, library, presets,
-                            remote, compare, unlock
+                            remote, compare, unlock, projects, connections, voice, canvas
   dev/mockTauri.ts          mocked backend for MOSS_MOCK_IPC=1 (scenes via ?scene=)
   icons/                    restyled icon subset, one stroke weight
 e2e/                        end-to-end specs
@@ -62,7 +72,8 @@ e2e/                        end-to-end specs
 
 No code outside `net::NetDoor` may make an outbound network call. Every request goes through
 the door with a declared `Purpose`, and every call is written to the network log the user can
-read in Settings. There are no CDNs, remote fonts, telemetry or crash reporting. The only
+read in Settings. Programs added under Connections are outside this rule: they are not our code,
+and the network log says it does not list them. There are no CDNs, remote fonts, telemetry or crash reporting. The only
 other traffic is Rust talking to its own sidecar on `127.0.0.1`. `scripts/check-no-direct-http.ps1`
 fails the build if `reqwest` is used anywhere else. This is also why the updater is our own:
 `tauri-plugin-updater` makes its own requests.

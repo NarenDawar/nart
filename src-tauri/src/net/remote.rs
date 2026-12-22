@@ -23,10 +23,8 @@
 //! engine turns them into plain sentences.
 
 use super::secret::Secret;
-use super::{ActivityGuard, NetActivity, NetDoor, Purpose};
+use super::{ActivityGuard, NetActivity, NetDoor, Purpose, RequestLog};
 use crate::error::AppError;
-use crate::store::network_log::{self, NetLogEntry};
-use crate::store::now_ms;
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use serde_json::Value;
@@ -307,27 +305,10 @@ impl NetDoor {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(text);
         }
+        let log = RequestLog::new(&self.store, &host, purpose, method, bytes_out);
         let sent = tokio::time::timeout(header_wait, req.send()).await;
-        let (status, bytes_in) = match &sent {
-            Ok(Ok(r)) => (
-                i64::from(r.status().as_u16()),
-                r.content_length().unwrap_or(0),
-            ),
-            _ => (0, 0),
-        };
-        network_log::append(
-            &self.store,
-            NetLogEntry {
-                at: now_ms(),
-                host: host.clone(),
-                purpose: purpose.label().to_string(),
-                method: method.into(),
-                bytes_in: i64::try_from(bytes_in).unwrap_or(i64::MAX),
-                bytes_out: i64::try_from(bytes_out).unwrap_or(i64::MAX),
-                status,
-            },
-        )
-        .map_err(RemoteFailure::Internal)?;
+        log.answered(sent.as_ref().ok().and_then(|r| r.as_ref().ok()))
+            .map_err(RemoteFailure::Internal)?;
         let resp = match sent {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => {
@@ -388,6 +369,7 @@ mod tests {
     use super::*;
     use crate::net::tests::door;
     use crate::store::Store;
+    use crate::store::network_log::{self, NetLogEntry};
     use httpmock::prelude::*;
     use serde_json::json;
     use std::sync::Arc;
@@ -643,6 +625,33 @@ mod tests {
             .unwrap();
         assert_eq!(r.status, 500);
         assert_eq!(r.body.len(), ERROR_BODY_MAX);
+        assert_eq!(door.active(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_remote_request_given_up_before_its_answer_is_logged() {
+        let (_d, store, door) = door();
+        let port = raw(Vec::new()).await; // takes the request, never answers
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/x")).unwrap();
+        let body = json!({"text": "a page"});
+        let k = key();
+        let send = door.post_stream(
+            &url,
+            Purpose::RemoteEngine,
+            &k,
+            &body,
+            Duration::from_secs(60),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), send)
+                .await
+                .is_err()
+        );
+        let rows = rows(&store);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].method, "POST");
+        assert_eq!(rows[0].status, 0);
+        assert_eq!(rows[0].bytes_out, body.to_string().len() as i64);
         assert_eq!(door.active(), 0);
     }
 

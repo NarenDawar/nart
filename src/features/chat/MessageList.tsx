@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { CondensationMark, MessageId, ProjectId } from "../../ipc/bindings";
 import { CondensedMark } from "./CondensedMark";
 import { Message } from "./Message";
@@ -33,31 +33,35 @@ function useStreamAnnouncer(messages: ChatMessage[]): string {
   const last = messages.at(-1)?.message;
   const streamingId = last?.role === "assistant" && last.status === "streaming" ? last.id : null;
   const text = last?.role === "assistant" ? last.content : "";
+  const lastId = last?.id ?? null;
   const [said, setSaid] = useState("");
   const spoken = useRef<{ id: MessageId | null; length: number }>({ id: null, length: 0 });
   const latest = useRef(text);
 
-  useEffect(() => {
-    latest.current = text;
-  }, [text]);
+  const flush = useCallback(() => {
+    const all = latest.current;
+    const fresh = all.slice(spoken.current.length).trim();
+    if (fresh !== "") {
+      spoken.current.length = all.length;
+      setSaid(fresh);
+    }
+  }, []);
 
   useEffect(() => {
     if (streamingId === null) return;
     spoken.current = { id: streamingId, length: 0 };
-    const flush = () => {
-      const all = latest.current;
-      const fresh = all.slice(spoken.current.length).trim();
-      if (fresh !== "") {
-        spoken.current.length = all.length;
-        setSaid(fresh);
-      }
-    };
     const t = setInterval(flush, ANNOUNCE_EVERY_MS);
     return () => {
       clearInterval(t);
-      flush(); // the rest, once the reply ends
     };
-  }, [streamingId]);
+  }, [streamingId, flush]);
+
+  // The last words can arrive together with the end of the reply, so the rest
+  // is read once the finished text is here.
+  useEffect(() => {
+    latest.current = text;
+    if (streamingId === null && lastId !== null && spoken.current.id === lastId) flush();
+  }, [text, streamingId, lastId, flush]);
 
   return said;
 }
