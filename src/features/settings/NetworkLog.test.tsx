@@ -80,10 +80,10 @@ test("empty network log says nothing has left this computer", async () => {
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
 });
 
-test("a request that never connected says so, and a failed load says what to do", async () => {
+test("a request without an answer says it may have been sent, and a failed load says what to do", async () => {
   vi.mocked(commands.networkLog).mockResolvedValueOnce([entry({ status: 0 })]);
   const { unmount } = render(<NetworkLog now={NOW} />);
-  expect(await screen.findByText("Did not connect")).toBeInTheDocument();
+  expect(await screen.findByText("No answer. It may still have been sent.")).toBeInTheDocument();
   unmount();
 
   vi.mocked(commands.networkLog).mockRejectedValueOnce({

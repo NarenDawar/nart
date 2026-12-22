@@ -2,7 +2,7 @@
 
 ## What stays on your PC
 
-Everything you write, every reply, pictures and files you attach, the text of project folders, your presets and your settings. Voice recordings are never saved. They are kept in an encrypted database in `%LOCALAPPDATA%\localchat`.
+Everything you write, every reply, pictures and files you attach, the text of project folders, your presets and your settings. These are kept in an encrypted database in `%LOCALAPPDATA%\localchat`. Voice recordings are never saved.
 
 ## How it is protected
 
@@ -24,7 +24,7 @@ Nart goes online only when you start something:
 - checking for or installing an update; checks are off unless you turn them on
 - using a remote engine: your messages go there, with any files, project passages and "About you" facts that go with them
 
-**Settings, Privacy, Network log** lists every request with the time, the website and the reason. If a request failed, the log says so.
+**Settings, Privacy, Network log** lists every request with the time, the website and the reason. If a request got no answer, or you stopped it first, the log says so. It may still have been sent.
 
 **Connections are different.** A connection is a separate program that you add. It can use the internet on its own, and those requests are not in the log because Nart cannot see them. Nart asks before the model uses a connection, unless you chose **Always allow**. See [Connections](connections.md).
 

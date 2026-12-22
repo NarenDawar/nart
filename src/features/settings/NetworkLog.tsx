@@ -104,7 +104,9 @@ export function NetworkLog({ now }: { now?: Date }) {
                   <td className="netlog__host">{r.host}</td>
                   <td>
                     {r.purpose}
-                    {r.status === 0 && <span className="netlog__note">Did not connect</span>}
+                    {r.status === 0 && (
+                      <span className="netlog__note">No answer. It may still have been sent.</span>
+                    )}
                   </td>
                 </tr>
               ))}
