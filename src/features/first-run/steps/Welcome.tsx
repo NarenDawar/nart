@@ -9,7 +9,7 @@ export function Welcome({ onNext }: { onNext: () => void }) {
       </h1>
       <p className="setup-step__lead">
         {APP_NAME} is a notebook where you write with an AI model that runs on this computer.
-        Everything you write stays on this computer. Nothing is sent anywhere.
+        Everything you write stays on this computer unless you choose otherwise.
       </p>
       <p className="setup-step__body">
         Setting up takes a few minutes. {APP_NAME} looks at what this PC can run, downloads one
