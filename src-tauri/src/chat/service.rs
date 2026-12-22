@@ -1598,22 +1598,31 @@ pub async fn run_reply(
                 .push(ChatMessage::tool_result(call.id, output));
         }
         request.thinking_budget = None;
-        let raw_prompt = match engine.count_chat_tokens(&request.messages).await {
-            Ok(n) => Some(n),
-            Err(_) => {
-                let mut sum = prompt;
-                let mut ok = true;
-                for output in &outputs {
-                    match engine.count_tokens(output).await {
-                        Ok(n) => sum = sum.saturating_add(n),
-                        Err(_) => {
-                            ok = false;
-                            break;
+        // Counting sends the page to a remote engine, so it neither starts
+        // nor keeps the person waiting once they have pressed stop.
+        let count = async {
+            match engine.count_chat_tokens(&request.messages).await {
+                Ok(n) => Some(n),
+                Err(_) => {
+                    let mut sum = prompt;
+                    let mut ok = true;
+                    for output in &outputs {
+                        match engine.count_tokens(output).await {
+                            Ok(n) => sum = sum.saturating_add(n),
+                            Err(_) => {
+                                ok = false;
+                                break;
+                            }
                         }
                     }
+                    ok.then_some(sum)
                 }
-                ok.then_some(sum)
             }
+        };
+        let raw_prompt = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break 'rounds (None, None, stream_error),
+            n = count => n,
         };
         let Some(raw_prompt) = raw_prompt else {
             break 'rounds (None, Some(MSG_TOOLS_FULL.to_string()), stream_error);
@@ -2771,6 +2780,54 @@ Done."
         assert_eq!(used.label, "Used read (files)");
         assert_eq!(used.output, MSG_TOOL_STOPPED);
         assert!(!used.ok);
+    }
+
+    #[tokio::test]
+    async fn stopping_during_the_last_tool_sends_nothing_more_to_the_engine() {
+        let (_d, _k, store) = fresh();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        engine.push_script(vec![
+            StreamEvent::ToolCalls(vec![ToolCall {
+                id: "c1".into(),
+                name: "calculate".into(),
+                arguments: r#"{"expression":"2+2"}"#.into(),
+            }]),
+            StreamEvent::Done {
+                completion_tokens: 1,
+                length_limited: false,
+            },
+        ]);
+        let prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "go",
+            &[],
+            false,
+            false,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let reply_id = prepared.result.assistant_message_id;
+        let counted = engine.chat_counts();
+        let stopper = streams.clone();
+        run_reply(&store, prepared, &move |e| {
+            if e.kind == StreamKind::Tool {
+                stopper.stop_all();
+            }
+        })
+        .await;
+        let saved = conversations::get_message(&store, reply_id).unwrap();
+        assert_eq!(saved.status, MessageStatus::Stopped);
+        assert_eq!(saved.tool_uses.len(), 1);
+        assert_eq!(engine.chat_counts(), counted);
+        assert_eq!(engine.requests().len(), 1);
     }
 
     #[tokio::test]

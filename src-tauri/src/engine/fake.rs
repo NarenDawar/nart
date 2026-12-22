@@ -37,6 +37,7 @@ pub struct FakeEngine {
     fail_counts: Arc<Mutex<bool>>,
     requests: Arc<Mutex<Vec<ChatRequest>>>,
     delay: Arc<Mutex<Option<Duration>>>,
+    chat_counts: Arc<Mutex<usize>>,
 }
 
 fn words(text: &str) -> u32 {
@@ -54,7 +55,13 @@ impl FakeEngine {
             fail_counts: Arc::default(),
             requests: Arc::default(),
             delay: Arc::default(),
+            chat_counts: Arc::default(),
         }
+    }
+
+    /// How many times a whole conversation was sent to be counted.
+    pub fn chat_counts(&self) -> usize {
+        *self.chat_counts.lock().unwrap()
     }
 
     pub fn with_vision(mut self, on: bool) -> Self {
@@ -145,6 +152,7 @@ impl Engine for FakeEngine {
     }
 
     async fn count_chat_tokens(&self, msgs: &[ChatMessage]) -> Result<u32> {
+        *self.chat_counts.lock().unwrap() += 1;
         self.check_counts()?;
         Ok(msgs.iter().map(|m| words(&m.content)).sum())
     }
