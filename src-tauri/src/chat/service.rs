@@ -83,6 +83,9 @@ pub const WEB_SYSTEM_LINE: &str =
     "The person turned on web search for this message: search before answering.";
 pub const MSG_NO_WEB: &str = "This model can't search the web.";
 pub const MAX_WEB_CALLS_PER_ROUND: usize = 3;
+/// The result kept for a tool that was still running when the reply was stopped.
+const MSG_TOOL_STOPPED: &str =
+    "The reply was stopped while this was running. It may still have finished.";
 /// Added to the last tool result before the round that has no tools.
 const NO_MORE_TOOLS: &str = "\n\n[No more tools can be used in this reply. Answer now with what you have, and say plainly if something could not be found.]";
 pub const MSG_TOO_MANY_WEB: &str = "Too many web requests at once; use the results you have.";
@@ -1433,7 +1436,13 @@ where
         }
     }
     let args = call_arguments(&call.arguments);
-    let (text, ok) = call_tool(conn.server_id, conn.tool.clone(), args).await;
+    // Stopping does not wait for the program, but the call stays listed: it
+    // may have done something already.
+    let (text, ok) = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => (MSG_TOOL_STOPPED.to_string(), false),
+        r = call_tool(conn.server_id, conn.tool.clone(), args) => r,
+    };
     Some(ToolUse {
         name: call.name.clone(),
         label: format!("Used {} ({})", conn.tool, conn.server),
@@ -1547,16 +1556,17 @@ pub async fn run_reply(
                 };
                 used
             } else {
-                tools::run(
-                    &ToolContext {
-                        store,
-                        folder_project: plan.folder_project,
-                        context_size: engine.context_size(),
-                        web: web_ctx.as_ref(),
-                    },
-                    call,
-                )
-                .await
+                let context = ToolContext {
+                    store,
+                    folder_project: plan.folder_project,
+                    context_size: engine.context_size(),
+                    web: web_ctx.as_ref(),
+                };
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break 'rounds (None, None, stream_error),
+                    used = tools::run(&context, call) => used,
+                }
             };
             tool_uses.push(used.clone());
             let _ = conversations::update_message_tool_uses(store, id, &tool_uses);
@@ -2719,6 +2729,115 @@ Done."
             "The user chose not to run this tool. Don't retry it; answer without it."
         );
         assert!(!used.ok);
+    }
+
+    #[tokio::test]
+    async fn stopping_does_not_wait_for_a_running_connection_tool() {
+        let (_d, _k, store) = fresh();
+        let row = connection_row(&store);
+        mcp::store::set_always_allow(&store, row.id, "read", true).unwrap();
+        let conns = Arc::new(mcp::Manager::default());
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "files__read".into(),
+            arguments: "{}".into(),
+        };
+        let conn = mcp::tools::ConnTool {
+            server_id: row.id,
+            server: "files".into(),
+            tool: "read".into(),
+        };
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let used = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_connection_tool(
+                &store,
+                &conns,
+                MessageId(1),
+                &call,
+                &conn,
+                &cancel,
+                &|_| {},
+                move |_, _, _| async move {
+                    stop.cancel(); // the person presses stop while it runs
+                    std::future::pending().await
+                },
+            ),
+        )
+        .await
+        .expect("stop waited for the tool")
+        .expect("a tool that started must stay listed under the reply");
+        assert_eq!(used.label, "Used read (files)");
+        assert_eq!(used.output, MSG_TOOL_STOPPED);
+        assert!(!used.ok);
+    }
+
+    #[tokio::test]
+    async fn stopping_does_not_wait_for_a_slow_web_search() {
+        let (_d, store, door) = crate::net::tests::door();
+        let server = httpmock::MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.path("/search");
+                then.status(200)
+                    .delay(Duration::from_secs(20))
+                    .body("{\"results\":[]}");
+            })
+            .await;
+        crate::store::settings::set(
+            &store,
+            crate::commands::settings::WEB_SEARCH_SEARXNG,
+            &server.base_url(),
+        )
+        .unwrap();
+        let engine = FakeEngine::new(4096).with_tools(true);
+        let streams = Arc::new(ActiveStreams::default());
+        let c = titled_page(&store);
+        engine.push_script(vec![
+            StreamEvent::ToolCalls(vec![ToolCall {
+                id: "c1".into(),
+                name: "web_search".into(),
+                arguments: r#"{"query":"tides"}"#.into(),
+            }]),
+            StreamEvent::Done {
+                completion_tokens: 1,
+                length_limited: false,
+            },
+        ]);
+        let mut prepared = send_message(
+            &store,
+            &engine,
+            &streams,
+            Some(c),
+            None,
+            "go",
+            &[],
+            false,
+            true,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        prepared.attach_door(Arc::new(door));
+        let reply_id = prepared.result.assistant_message_id;
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            streams.stop_all();
+        };
+        let run = async {
+            tokio::join!(run_reply(&store, prepared, &|_| {}), stop);
+        };
+        tokio::time::timeout(Duration::from_secs(10), run)
+            .await
+            .expect("stop waited for the search");
+        let saved = conversations::get_message(&store, reply_id).unwrap();
+        assert_eq!(saved.status, MessageStatus::Stopped);
+        // The search may have left this computer, so it is in the log.
+        let log = crate::store::network_log::list(&store, 10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].status, 0);
     }
 
     #[tokio::test]

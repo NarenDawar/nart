@@ -257,7 +257,9 @@ impl NetDoor {
             if let Some(from) = range_from {
                 req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
             }
+            let unanswered = UnansweredLog::new(&self.store, &host, purpose);
             let result = req.send().await;
+            unanswered.answered();
             let (status, bytes_in) = match &result {
                 Ok(r) => (
                     i64::from(r.status().as_u16()),
@@ -308,6 +310,51 @@ impl NetDoor {
         Err(AppError::Network(
             "The download address redirected too many times. Try again later.".into(),
         ))
+    }
+}
+
+/// Logs a request that was given up before its answer came (the person
+/// stopped it): it may already have left this computer. Dropped without
+/// `answered`, it writes the same line as a request that failed.
+struct UnansweredLog<'a> {
+    store: &'a Store,
+    host: &'a str,
+    purpose: Purpose,
+    waiting: bool,
+}
+
+impl<'a> UnansweredLog<'a> {
+    fn new(store: &'a Store, host: &'a str, purpose: Purpose) -> Self {
+        Self {
+            store,
+            host,
+            purpose,
+            waiting: true,
+        }
+    }
+
+    fn answered(mut self) {
+        self.waiting = false;
+    }
+}
+
+impl Drop for UnansweredLog<'_> {
+    fn drop(&mut self) {
+        if !self.waiting {
+            return;
+        }
+        let entry = NetLogEntry {
+            at: now_ms(),
+            host: self.host.to_string(),
+            purpose: self.purpose.label().to_string(),
+            method: "GET".into(),
+            bytes_in: 0,
+            bytes_out: 0,
+            status: 0,
+        };
+        if let Err(e) = network_log::append(self.store, entry) {
+            crate::log_error!("could not log a stopped request: {e}");
+        }
     }
 }
 
