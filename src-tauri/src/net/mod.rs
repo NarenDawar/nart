@@ -257,28 +257,9 @@ impl NetDoor {
             if let Some(from) = range_from {
                 req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
             }
-            let unanswered = UnansweredLog::new(&self.store, &host, purpose);
+            let log = RequestLog::new(&self.store, &host, purpose, "GET", 0);
             let result = req.send().await;
-            unanswered.answered();
-            let (status, bytes_in) = match &result {
-                Ok(r) => (
-                    i64::from(r.status().as_u16()),
-                    r.content_length().unwrap_or(0),
-                ),
-                Err(_) => (0, 0),
-            };
-            network_log::append(
-                &self.store,
-                NetLogEntry {
-                    at: now_ms(),
-                    host: host.clone(),
-                    purpose: purpose.label().to_string(),
-                    method: "GET".into(),
-                    bytes_in: bytes_in as i64,
-                    bytes_out: 0,
-                    status,
-                },
-            )?;
+            log.answered(result.as_ref().ok())?;
             let resp = result.map_err(|e| {
                 // The raw reason is for the log only; its address is left out (it may carry a query).
                 crate::log_error!("request to {host} failed: {}", e.without_url());
@@ -313,47 +294,53 @@ impl NetDoor {
     }
 }
 
-/// Logs a request that was given up before its answer came (the person
-/// stopped it): it may already have left this computer. Dropped without
-/// `answered`, it writes the same line as a request that failed.
-struct UnansweredLog<'a> {
+/// One request on its way out, and the one row it leaves in the network log.
+/// `answered` writes the row with the outcome. Dropped before that (the
+/// person stopped it), it writes the same row as a request that failed: the
+/// request may already have left this computer.
+struct RequestLog<'a> {
     store: &'a Store,
-    host: &'a str,
-    purpose: Purpose,
-    waiting: bool,
+    entry: Option<NetLogEntry>,
 }
 
-impl<'a> UnansweredLog<'a> {
-    fn new(store: &'a Store, host: &'a str, purpose: Purpose) -> Self {
-        Self {
-            store,
-            host,
-            purpose,
-            waiting: true,
-        }
-    }
-
-    fn answered(mut self) {
-        self.waiting = false;
-    }
-}
-
-impl Drop for UnansweredLog<'_> {
-    fn drop(&mut self) {
-        if !self.waiting {
-            return;
-        }
+impl<'a> RequestLog<'a> {
+    fn new(store: &'a Store, host: &str, purpose: Purpose, method: &str, bytes_out: usize) -> Self {
         let entry = NetLogEntry {
-            at: now_ms(),
-            host: self.host.to_string(),
-            purpose: self.purpose.label().to_string(),
-            method: "GET".into(),
+            at: 0, // set when the row is written
+            host: host.to_string(),
+            purpose: purpose.label().to_string(),
+            method: method.to_string(),
             bytes_in: 0,
-            bytes_out: 0,
+            bytes_out: i64::try_from(bytes_out).unwrap_or(i64::MAX),
             status: 0,
         };
-        if let Err(e) = network_log::append(self.store, entry) {
-            crate::log_error!("could not log a stopped request: {e}");
+        Self {
+            store,
+            entry: Some(entry),
+        }
+    }
+
+    /// Writes the row. `None` means no answer came.
+    fn answered(mut self, resp: Option<&reqwest::Response>) -> Result<()> {
+        let Some(mut entry) = self.entry.take() else {
+            return Ok(());
+        };
+        if let Some(r) = resp {
+            entry.status = i64::from(r.status().as_u16());
+            entry.bytes_in = i64::try_from(r.content_length().unwrap_or(0)).unwrap_or(i64::MAX);
+        }
+        entry.at = now_ms();
+        network_log::append(self.store, entry)
+    }
+}
+
+impl Drop for RequestLog<'_> {
+    fn drop(&mut self) {
+        if let Some(mut entry) = self.entry.take() {
+            entry.at = now_ms();
+            if let Err(e) = network_log::append(self.store, entry) {
+                crate::log_error!("could not log a stopped request: {e}");
+            }
         }
     }
 }
