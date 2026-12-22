@@ -647,6 +647,98 @@ mod tests {
         );
     }
 
+    /// A notebook as v0.1.0 (the first public release) left it: migrations
+    /// 001 to 010, with the features of that version in use.
+    fn v0_1_0_database(dir: &Path, keys: &MemoryKeySource) {
+        let key = DbKey::generate().unwrap();
+        keys.store(&key).unwrap();
+        let mut conn = Connection::open(dir.join(DB_FILE)).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))
+            .unwrap();
+        Migrations::new(vec![
+            M::up(include_str!("migrations/001_init.sql")),
+            M::up(include_str!("migrations/002_library_presets_remote.sql")),
+            M::up(include_str!("migrations/003_models_autoincrement.sql")),
+            M::up(include_str!("migrations/004_compare.sql")),
+            M::up(include_str!("migrations/005_reasoning.sql")),
+            M::up(include_str!("migrations/006_about_facts.sql")),
+            M::up(include_str!("migrations/007_projects.sql")),
+            M::up(include_str!("migrations/008_project_index.sql")),
+            M::up(include_str!("migrations/009_chunk_vectors.sql")),
+            M::up(include_str!("migrations/010_message_sources.sql")),
+        ])
+        .to_latest(&mut conn)
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, instructions, folder, created_at, indexed_at)
+               VALUES (1, 'Boat', 'Be brief.', 'C:/boat', 1, 2);
+             INSERT INTO project_files (id, project_id, rel_path, size, mtime, status)
+               VALUES (1, 1, 'budget.txt', 40, 3, 'ok');
+             INSERT INTO chunks (id, file_id, ord, start_line, text)
+               VALUES (1, 1, 0, 1, 'the mainsail costs 400'), (2, 1, 1, 9, 'varnish and rope');
+             INSERT INTO chunk_vectors (chunk_id, vec) VALUES (1, zeroblob(1024));
+             INSERT INTO conversations (id, title, created_at, updated_at, active_leaf_id, project_id)
+               VALUES (1, 'Sail money', 10, 20, 2, 1);
+             INSERT INTO messages (id, conversation_id, parent_id, role, content, status, created_at, reasoning, thought_ms)
+               VALUES (1, 1, NULL, 'user', 'what does it cost', 'complete', 11, NULL, NULL),
+                      (2, 1, 1, 'assistant', 'It costs 400.', 'complete', 12, 'look at the budget', 900);
+             INSERT INTO attachments (id, message_id, filename, extracted_text, byte_size)
+               VALUES (1, 1, 'notes.txt', 'file text', 9);
+             INSERT INTO message_sources (message_id, ord, rel_path, start_line, text)
+               VALUES (1, 0, 'budget.txt', 1, 'the mainsail costs 400');
+             INSERT INTO about_facts (id, text, created_at) VALUES (1, 'I sail.', 5);
+             INSERT INTO settings (key, value_json) VALUES ('ctx', '4096');",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn v0_1_0_database_upgrades_without_loss() {
+        let d = tempdir().unwrap();
+        let k = MemoryKeySource::default();
+        v0_1_0_database(d.path(), &k);
+        // The second round is the launch after the upgrade.
+        for _ in 0..2 {
+            let s = open(d.path(), &k);
+            assert_eq!(count(&s, "PRAGMA user_version"), 14);
+            assert_eq!(
+                count(&s, "SELECT count(*) FROM pragma_foreign_key_check"),
+                0
+            );
+
+            // Each query matches the one row only if every value survived.
+            for sql in [
+                "SELECT count(*) FROM projects WHERE id = 1 AND name = 'Boat' AND instructions = 'Be brief.'
+                   AND folder = 'C:/boat' AND created_at = 1 AND indexed_at = 2",
+                "SELECT count(*) FROM project_files WHERE id = 1 AND project_id = 1 AND rel_path = 'budget.txt'
+                   AND size = 40 AND mtime = 3 AND status = 'ok' AND note IS NULL",
+                "SELECT count(*) FROM chunks WHERE id = 1 AND file_id = 1 AND ord = 0 AND start_line = 1
+                   AND text = 'the mainsail costs 400'",
+                "SELECT count(*) FROM chunks WHERE id = 2 AND ord = 1 AND start_line = 9 AND text = 'varnish and rope'",
+                "SELECT count(*) FROM chunk_vectors WHERE chunk_id = 1 AND vec = zeroblob(1024)",
+                "SELECT count(*) FROM conversations WHERE id = 1 AND title = 'Sail money' AND project_id = 1
+                   AND active_leaf_id = 2 AND created_at = 10 AND updated_at = 20",
+                "SELECT count(*) FROM messages WHERE id = 1 AND role = 'user' AND content = 'what does it cost'
+                   AND tool_uses IS NULL",
+                "SELECT count(*) FROM messages WHERE id = 2 AND parent_id = 1 AND content = 'It costs 400.'
+                   AND reasoning = 'look at the budget' AND thought_ms = 900 AND tool_uses IS NULL",
+                "SELECT count(*) FROM attachments WHERE id = 1 AND message_id = 1 AND filename = 'notes.txt'
+                   AND extracted_text = 'file text' AND byte_size = 9 AND image IS NULL AND image_tokens IS NULL",
+                "SELECT count(*) FROM message_sources WHERE message_id = 1 AND ord = 0
+                   AND rel_path = 'budget.txt' AND start_line = 1 AND text = 'the mainsail costs 400'",
+                "SELECT count(*) FROM about_facts WHERE id = 1 AND text = 'I sail.' AND created_at = 5",
+                "SELECT count(*) FROM settings WHERE key = 'ctx' AND value_json = '4096'",
+                "SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'mainsail'",
+            ] {
+                assert_eq!(count(&s, sql), 1, "{sql}");
+            }
+            assert_eq!(list_conversations(&s, Some("cost")).unwrap().len(), 1);
+            for table in ["mcp_servers", "canvases", "canvas_replies"] {
+                assert_eq!(count(&s, &format!("SELECT count(*) FROM {table}")), 0);
+            }
+        }
+    }
+
     #[test]
     fn migration_003_keeps_model_ids_and_never_reuses_them() {
         let d = tempdir().unwrap();
